@@ -1,5 +1,9 @@
 # mosdns-pve — DNS-маршрутизатор mosdns в мини-VM на Proxmox VE
 
+[![Checks](https://github.com/sbezpalov/mosdns-pve/actions/workflows/checks.yml/badge.svg)](https://github.com/sbezpalov/mosdns-pve/actions/workflows/checks.yml)
+[![Release](https://github.com/sbezpalov/mosdns-pve/actions/workflows/release.yml/badge.svg)](https://github.com/sbezpalov/mosdns-pve/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 Комплект разворачивает на Proxmox VE минимальную VM (Alpine Linux + cloud-init, 1 vCPU, 512 МБ, диск 2 ГБ)
 с DNS-сервером [mosdns v5](https://github.com/IrineSistiana/mosdns) для домашней сети и умного дома.
 По умолчанию рассчитан на сегмент `10.10.10.0/24` (Wiren Board `10.10.10.2`, Home Assistant `10.10.10.3`,
@@ -398,6 +402,10 @@ VirtIO-диска до 2 ГиБ, запуск mosdns и Guest Agent через O
 Развёртывание на настоящем узле Proxmox VE 9.2.32 подтверждено (2026-12-05): установщик в режиме Vm собрал шаблон
 и клон, cloud-init завершился, проверки установщика и запросы из LAN (локальная зона, PTR, блокировка рекламы,
 внешние имена через DoH, API только на `127.0.0.1:9099`) прошли.
+
+## Участие и безопасность
+
+Рекомендации по разработке и проверкам — в [CONTRIBUTING.md](CONTRIBUTING.md), политика безопасности — в [SECURITY.md](SECURITY.md).
 
 ## Лицензия
 
