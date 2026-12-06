@@ -86,8 +86,9 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
     docker/mosdns-healthcheck.sh docker/mosdns-restart.sh
   for script in update-lists.sh vm/*.sh vm/openrc-mosdns vm/periodic-mosdns-update-lists \
     installer/remote/ct-prep.sh installer/remote/dns-check.sh \
-    installer/remote/lxc-query.sh installer/remote/probe-host.sh \
-    installer/remote/qm-query.sh \
+    installer/remote/guest-upgrade.sh installer/remote/guest-verify.sh \
+    installer/remote/lxc-query.sh installer/remote/probe-guest.sh \
+    installer/remote/probe-host.sh installer/remote/qm-query.sh \
     mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
     zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
     docker/apply-params.sh docker/entrypoint.sh docker/mosdns-healthcheck.sh \

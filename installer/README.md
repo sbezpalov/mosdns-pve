@@ -4,10 +4,23 @@
 
 ## Какой режим выбрать
 
-Параметр `-Mode Lxc` или `-Mode Vm`. Без него скрипт спрашивает номер.
+Параметр `-Mode Lxc`, `-Mode Vm` или `-Mode Upgrade`. Без него скрипт спрашивает номер.
 
 1. **Lxc** — непривилегированный контейнер Alpine. Меньше ресурсов и быстрее старт, чем VM. Рассчитан на Proxmox VE 9.2.32: другая версия даёт предупреждение, не ошибку. Сеть по возможности macvlan на физическом интерфейсе, иначе обычный veth в мост.
 2. **Vm** — виртуальная машина Alpine через `build-template.sh` и `deploy-clone.sh` (`qm`, cloud-init, гостевой агент). Шаблон можно клонировать ещё раз. Этот режим — если нужна отдельная VM, а не контейнер.
+3. **Upgrade** — безопасное in-place обновление комплекта на уже развёрнутой VM или LXC по SSH. Локальный комплект упаковывается в `.tar.gz` (или берётся готовый архив из `-KitArchive`), проверяется SHA-256 на Windows и на самой VM/LXC, после чего запускается `vm/upgrade-kit.sh` (`mosdns-upgrade`) с сохранением пользовательских конфигов и автоматическим откатом при сбое.
+
+### Режим `Upgrade`
+
+Для обновления укажите адрес развёрнутой VM или контейнера в `-TargetHost` (или `-PveHost`). Логин по умолчанию — `alpine` (для VM; для LXC укажите `-User root`), повышение прав — `doas -n`, `sudo -n` или прямой вход `root`.
+
+Дополнительные параметры режима:
+
+- `-KitArchive` и `-KitSha256` — передать готовый архив комплекта `.tar.gz` и ожидаемый SHA-256 вместо упаковки текущего репозитория (Windows `tar.exe --format ustar`).
+- `-KeepConfig` — не обновлять `/etc/mosdns/config.yaml`.
+- `-WithZabbix` — обновить также хелперы Zabbix (иначе они обновляются только если уже установлены).
+- `-NoRestart` — не перезапускать службу после обновления.
+- `-DryRun` — показать локальный план и ничего не отправлять по SSH; `-RemoteDryRun` — передать архив на VM/LXC и выполнить `mosdns-upgrade --dry-run` без изменения файлов.
 
 ## macvlan
 
@@ -59,6 +72,22 @@ powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
 powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
   -Mode Vm -DryRun -PveHost 10.0.0.2 -TemplateVmid 9053 -Vmid 153 `
   -VmPublicKey $env:USERPROFILE\.ssh\id_ed25519.pub
+```
+
+Обновить существующую VM (`alpine@10.10.10.53`) и LXC (`root@10.10.10.54`) по ключу:
+
+```powershell
+# Сначала проверить план на самой VM (ничего не меняет):
+powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
+  -Mode Upgrade -TargetHost 10.10.10.53 -KeyFile $env:USERPROFILE\.ssh\id_ed25519 -RemoteDryRun
+
+# Применить обновление на VM (пользователь alpine + doas -n):
+powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
+  -Mode Upgrade -TargetHost 10.10.10.53 -KeyFile $env:USERPROFILE\.ssh\id_ed25519
+
+# Применить обновление на LXC (пользователь root) с сохранением config.yaml:
+powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
+  -Mode Upgrade -TargetHost 10.10.10.54 -User root -KeyFile $env:USERPROFILE\.ssh\id_ed25519 -KeepConfig
 ```
 
 `-WhatIf` делает то же, что `-DryRun`: файлы на узел не копируются.

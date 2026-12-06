@@ -24,8 +24,9 @@ jobs:
             docker/mosdns-healthcheck.sh docker/mosdns-restart.sh
           for script in update-lists.sh vm/*.sh vm/openrc-mosdns vm/periodic-mosdns-update-lists \
             installer/remote/ct-prep.sh installer/remote/dns-check.sh \
-            installer/remote/lxc-query.sh installer/remote/probe-host.sh \
-            installer/remote/qm-query.sh \
+            installer/remote/guest-upgrade.sh installer/remote/guest-verify.sh \
+            installer/remote/lxc-query.sh installer/remote/probe-guest.sh \
+            installer/remote/probe-host.sh installer/remote/qm-query.sh \
             mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
             zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
             docker/apply-params.sh docker/entrypoint.sh docker/mosdns-healthcheck.sh \
@@ -80,6 +81,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $ps1 -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $pub -Vlan 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -User root -KeepConfig -WithZabbix -NoRestart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $arch = Join-Path ([System.IO.Path]::GetTempPath()) 'mosdns-ci-kit.tar.gz'
+          tar -czf $arch config.yaml update-lists.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -LiteralPath $arch -Algorithm SHA256).Hash.ToLowerInvariant()
+          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $arch -KitSha256 $hash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $badHash = '0' * 64
+          if ($hash -eq $badHash) { $badHash = '1' * 64 }
+          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $arch -KitSha256 $badHash
+          if ($LASTEXITCODE -eq 0) { throw 'Expected failure on mismatched -KitSha256' }
       - name: Test MCP server (Go)
         run: |
           cd mcp

@@ -183,4 +183,205 @@ if sh "$ROOT/installer/remote/lxc-query.sh" dns 153 wb.home.arpa 1.2.3.4. >/dev/
   fail "lxc-query dns принял плохой IP"
 fi
 
+# --- probe-guest.sh: факты о гостевой VM/LXC и права doas/sudo ----------------
+guest_bin=$WORK/guest-bin
+mkdir -p "$guest_bin"
+cat > "$guest_bin/id" <<'SH'
+#!/bin/sh
+printf '1000\n'
+SH
+cat > "$guest_bin/doas" <<'SH'
+#!/bin/sh
+[ "${1:-}" = "-n" ] && [ "${2:-}" = "true" ] && exit 0
+exit 1
+SH
+cat > "$guest_bin/sudo" <<'SH'
+#!/bin/sh
+exit 1
+SH
+cat > "$guest_bin/rc-service" <<'SH'
+#!/bin/sh
+printf ' * status: started\n'
+SH
+cat > "$guest_bin/dig" <<'SH'
+#!/bin/sh
+printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 100\n'
+SH
+printf '#!/bin/sh\nexit 0\n' > "$guest_bin/restart-ok"
+printf '#!/bin/sh\nexit 0\n' > "$guest_bin/sleep"
+case $(uname -s) in
+  MSYS*|MINGW*|CYGWIN*)
+    if ! command -v flock >/dev/null 2>&1; then
+      cp "$guest_bin/sleep" "$guest_bin/flock"
+    fi ;;
+esac
+chmod +x "$guest_bin/"*
+
+probe_dir=$WORK/probe-etc
+probe_sbin=$WORK/probe-sbin
+mkdir -p "$probe_dir" "$probe_sbin"
+printf 'log:\n  level: info\n' > "$probe_dir/config.yaml"
+printf '#!/bin/sh\necho v5.3.4\n' > "$WORK/mock-mosdns"
+chmod +x "$WORK/mock-mosdns"
+
+probe_out=$(PATH="$guest_bin:$PATH" MOSDNS_DIR="$probe_dir" MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_SBIN_DIR="$probe_sbin" \
+  sh "$ROOT/installer/remote/probe-guest.sh")
+printf '%s\n' "$probe_out" | grep -Fxq 'doas=yes' || fail "probe-guest: не определил doas=yes"
+printf '%s\n' "$probe_out" | grep -Fxq 'sudo=no' || fail "probe-guest: не определил sudo=no"
+printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_dir=yes' || fail "probe-guest: не нашёл MOSDNS_DIR/config.yaml"
+printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_bin=yes' || fail "probe-guest: не нашёл MOSDNS_BIN"
+printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_upgrade=no' || fail "probe-guest: неверный статус mosdns_upgrade"
+printf '%s\n' "$probe_out" | grep -Fxq 'service_status=started' || fail "probe-guest: не определил service_status=started"
+
+probe_missing=$(PATH="$guest_bin:$PATH" MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" \
+  sh "$ROOT/installer/remote/probe-guest.sh")
+printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest: должен сообщать mosdns_dir=no"
+
+# --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
+kit_stage=$WORK/kit-src
+mkdir -p "$kit_stage/zabbix/libexec"
+cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
+cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
+cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
+cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
+
+kit_tgz=$WORK/mosdns-pve-kit.tar.gz
+tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix
+kit_sha=$(sha256sum "$kit_tgz")
+kit_sha=${kit_sha%% *}
+
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" 2>/dev/null; then
+  fail "guest-upgrade принял запуск без --sha256"
+fi
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "not-hex" 2>/dev/null; then
+  fail "guest-upgrade принял некорректный --sha256"
+fi
+bad_sha=0000000000000000000000000000000000000000000000000000000000000000
+if [ "$kit_sha" = "$bad_sha" ]; then
+  bad_sha=1111111111111111111111111111111111111111111111111111111111111111
+fi
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$bad_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с неверным SHA-256"
+fi
+
+# Симлинк (если поддерживается ОС/ФС) и path traversal в архиве отвергаются
+ln -s "$kit_tgz" "$WORK/link.tar.gz" 2>/dev/null || true
+if [ -L "$WORK/link.tar.gz" ]; then
+  if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/link.tar.gz" --sha256 "$kit_sha" 2>/dev/null; then
+    fail "guest-upgrade принял символическую ссылку вместо архива"
+  fi
+fi
+
+mkdir -p "$WORK/trav-sub"
+printf 'evil\n' > "$WORK/evil.txt"
+tar -Pczf "$WORK/bad-traversal.tar.gz" -C "$WORK/trav-sub" ../evil.txt
+bad_trav_sha=$(sha256sum "$WORK/bad-traversal.tar.gz")
+bad_trav_sha=${bad_trav_sha%% *}
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-traversal.tar.gz" --sha256 "$bad_trav_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с path traversal"
+fi
+
+setup_fake_guest() {
+  rm -rf -- "$WORK/g"
+  export MOSDNS_DIR="$WORK/g/etc/mosdns"
+  export MOSDNS_LIB_DIR="$WORK/g/usr/local/lib/mosdns"
+  export MOSDNS_SBIN_DIR="$WORK/g/usr/local/sbin"
+  export INIT_DIR="$WORK/g/etc/init.d"
+  export CONFD_DIR="$WORK/g/etc/conf.d"
+  export SYSCTL_DIR="$WORK/g/etc/sysctl.d"
+  export LOGROTATE_DIR="$WORK/g/etc/logrotate.d"
+  export PERIODIC_DIR="$WORK/g/etc/periodic/daily"
+  export ZABBIX_LIBEXEC_DIR="$WORK/g/usr/local/libexec"
+  export MOSDNS_BIN="$WORK/g/no-mosdns"
+  export MAINTENANCE_LOCK="$WORK/g-upgrade.lock"
+  mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
+    "$MOSDNS_LIB_DIR" "$MOSDNS_SBIN_DIR" "$INIT_DIR" "$CONFD_DIR" "$SYSCTL_DIR" \
+    "$LOGROTATE_DIR" "$PERIODIC_DIR" "$ZABBIX_LIBEXEC_DIR"
+  sed 's/listen: "0\.0\.0\.0:53"/listen: "10.10.10.53:53"/g' "$ROOT/config.yaml" > "$MOSDNS_DIR/config.yaml"
+  printf '# old ctl\n' > "$MOSDNS_SBIN_DIR/mosdns-ctl"
+  printf 'custom.home.arpa 10.10.10.42\n' > "$MOSDNS_DIR/hosts-home.txt"
+  printf '# custom conf\n' > "$MOSDNS_DIR/update-lists.conf"
+}
+
+setup_fake_guest
+dry_guest=$(PATH="$guest_bin:$PATH" sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$kit_sha" --dry-run)
+printf '%s\n' "$dry_guest" | grep -Fq 'Итого [dry-run]:' || fail "guest-upgrade --dry-run не напечатал итог"
+grep -Fxq '# old ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "guest-upgrade --dry-run изменил mosdns-ctl"
+[ ! -e "$MOSDNS_SBIN_DIR/mosdns-upgrade" ] || fail "guest-upgrade --dry-run установил mosdns-upgrade"
+
+setup_fake_guest
+PATH="$guest_bin:$PATH" RESTART_CMD="$guest_bin/restart-ok" \
+  sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$kit_sha" --with-zabbix
+cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "guest-upgrade не установил mosdns-upgrade"
+cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "guest-upgrade не установил inco-enterprise-ca.pem"
+cmp -s "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" || fail "guest-upgrade --with-zabbix не обновил mosdns-metrics.sh"
+[ "$(grep -c 'listen: "10.10.10.53:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] || fail "guest-upgrade не сохранил listen"
+grep -Fq 'http: "127.0.0.1:9099"' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade потерял api.http"
+grep -Fxq 'custom.home.arpa 10.10.10.42' "$MOSDNS_DIR/hosts-home.txt" || fail "guest-upgrade перезаписал hosts-home.txt"
+grep -Fxq '# custom conf' "$MOSDNS_DIR/update-lists.conf" || fail "guest-upgrade перезаписал update-lists.conf"
+
+# Режим через переменные окружения (как вызывает Install-MosdnsPve.ps1) и --keep-config
+setup_fake_guest
+printf '# my manual config\nhttp: "127.0.0.1:9099"\n' > "$MOSDNS_DIR/config.yaml"
+PATH="$guest_bin:$PATH" UPGRADE_ARCHIVE="$kit_tgz" UPGRADE_SHA256="$kit_sha" \
+  UPGRADE_KEEP_CONFIG=1 UPGRADE_NO_RESTART=1 \
+  sh "$ROOT/installer/remote/guest-upgrade.sh"
+grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade UPGRADE_KEEP_CONFIG=1 затёр config.yaml"
+[ -x "$MOSDNS_SBIN_DIR/mosdns-ctl" ] || fail "guest-upgrade через env не обновил mosdns-ctl"
+
+# --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
+verify_bin=$WORK/verify-bin
+mkdir -p "$verify_bin"
+cp "$guest_bin/rc-service" "$verify_bin/rc-service"
+cat > "$verify_bin/curl" <<'SH'
+#!/bin/sh
+printf '# HELP mosdns_up up\nmosdns_up 1\n'
+SH
+cat > "$verify_bin/dig" <<'SH'
+#!/bin/sh
+case "$*" in
+  *probe.home.arpa*)
+    cat <<'OUT'
+;; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1
+OUT
+    ;;
+  *)
+    cat <<'OUT'
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 2
+;; ANSWER SECTION:
+example.com.		60	IN	A	93.184.216.34
+OUT
+    ;;
+esac
+SH
+chmod +x "$verify_bin/"*
+printf '#!/bin/sh\necho up\n' > "$MOSDNS_SBIN_DIR/mosdns-upgrade"
+chmod +x "$MOSDNS_SBIN_DIR/mosdns-upgrade"
+
+verify_out=$(PATH="$verify_bin:$PATH" MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_BIN="$WORK/mock-mosdns" \
+  MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_SBIN_DIR="$MOSDNS_SBIN_DIR" \
+  sh "$ROOT/installer/remote/guest-verify.sh")
+printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_upgrade=yes' || fail "guest-verify: нет mosdns_upgrade=yes"
+printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_version=v5.3.4' || fail "guest-verify: нет mosdns_version=v5.3.4"
+printf '%s\n' "$verify_out" | grep -Fxq 'service=started' || fail "guest-verify: нет service=started"
+printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify: нет api=ok"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NXDOMAIN' || fail "guest-verify: нет dns_local_status=NXDOMAIN"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify: нет dns_external_status=NOERROR"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_answer=93.184.216.34' || fail "guest-verify: нет dns_external_answer"
+
+cat > "$verify_bin/curl" <<'SH'
+#!/bin/sh
+exit 7
+SH
+cat > "$verify_bin/rc-service" <<'SH'
+#!/bin/sh
+printf ' * status: stopped\n'
+SH
+chmod +x "$verify_bin/curl" "$verify_bin/rc-service"
+verify_fail=$(PATH="$verify_bin:$PATH" MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_BIN="$WORK/mock-mosdns" \
+  MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_SBIN_DIR="$MOSDNS_SBIN_DIR" \
+  sh "$ROOT/installer/remote/guest-verify.sh")
+printf '%s\n' "$verify_fail" | grep -Fxq 'api=fail' || fail "guest-verify не сообщил api=fail"
+printf '%s\n' "$verify_fail" | grep -Fxq 'service=stopped' || fail "guest-verify не сообщил service=stopped"
+
 printf 'Проверка installer/remote пройдена.\n'

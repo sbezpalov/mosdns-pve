@@ -322,6 +322,13 @@ mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256>
 или проверки DNS откатывает все изменения. Флаг `--keep-config` оставляет текущий `config.yaml` нетронутым;
 `--with-zabbix` принудительно обновляет хелперы Zabbix (иначе — автоматически, если они уже стоят).
 
+С Windows тот же шаг обновления на живой VM/LXC можно выполнить по SSH из установщика (`installer/README.md`):
+
+```powershell
+powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
+  -Mode Upgrade -TargetHost 10.10.10.53 -KeyFile $env:USERPROFILE\.ssh\id_ed25519
+```
+
 ## Откат
 
 - **Списки:** предыдущие файлы хранятся в `/etc/mosdns/lists/.prev/` (скопируйте нужные файлы в `/etc/mosdns/lists/`, затем выполните `mosdns-ctl reload`);
@@ -371,7 +378,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/upgrade-kit-test.sh` | Обновление комплекта на VM (`mosdns-upgrade`), сохранение пользовательских конфигов и откат при сбоях |
 | `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
-| `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`) |
+| `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`, `probe-guest.sh`, `guest-upgrade.sh`, `guest-verify.sh`) |
 | `bash tests/docker-test.sh` | Docker: shellcheck, hadolint, render из `params.env`, API на `127.0.0.1:9099`, `docker compose config`; при доступном демоне — сборка образа и smoke |
 | `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |
