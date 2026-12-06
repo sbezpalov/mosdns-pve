@@ -46,6 +46,14 @@ Docker, только вариант compose: `docker.ping`, `docker.containers.d
 `docker.container_info`, `docker.container_stats`. В шаблоне эти элементы выключены.
 Агент контейнеры не останавливает и не создаёт.
 
+Списки и фиды безопасности (Threat Intelligence): UserParameter `mosdns.lists` отдаёт JSON
+с размером (число активных правил без комментариев), признаком включения и возрастом
+`/etc/mosdns/lists/{ru-domains,ads-domains,geoip-ru,threat-domains,threat-ips}.txt`.
+Для `threat-domains` и `threat-ips` состояние включения читается только через `awk` из
+`/etc/mosdns/update-lists.conf` (файл не исполняется как shell и не читает `THREAT_TOKEN_FILE`),
+а возраст берётся по кэшу последнего удачного скачивания `/etc/mosdns/lists/.threat-cache/*.txt`,
+чтобы временный stale-fallback не скрывал устаревание фида. Пока TI-фид выключен, его триггеры молчат.
+
 Журнал запросов mosdns для мониторинга не включается.
 
 ## Установка на госте (Alpine, OpenRC)
@@ -113,7 +121,11 @@ doas rc-service zabbix-agent2 start
 | `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
 | `Plugins.Docker.Endpoint` | закомментирован. На хосте compose снимите комментарий: `unix:///var/run/docker.sock` |
-| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld` |
+| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists` |
+
+> На ранее настроенных агентах после обновления скрипта (`mosdns-upgrade`) добавьте
+> `UserParameter=mosdns.lists,/usr/local/libexec/mosdns-metrics.sh lists` в `/etc/zabbix/zabbix_agent2.d/mosdns.conf`
+> и перезапустите службу: `rc-service zabbix-agent2 restart`.
 
 `UnsafeUserParameters` не нужен: ключи не принимают аргументы из данных элемента.
 
@@ -158,6 +170,9 @@ doas rc-service zabbix-agent2 start
 | `{$MOSDNS.FS.PUSED.MAX}` | `80` | занятость файловой системы, проценты |
 | `{$MOSDNS.DOCKER.MONITOR}` | `0` | `1` разрешает триггеры Docker |
 | `{$MOSDNS.DOCKER.NAME.MATCHES}` | `^/?mosdns(-pve)?$` | какие контейнеры обнаруживать |
+| `{$MOSDNS.LISTS.INTERVAL}` | `15m` | интервал опроса состояния списков (`mosdns.lists`) |
+| `{$MOSDNS.LISTS.STALE.SEC}` | `259200` | порог устаревания `ru-domains`, `ads-domains`, `geoip-ru`, с (3 суток) |
+| `{$MOSDNS.THREAT.STALE.SEC}` | `172800` | порог устаревания включённых TI-фидов `threat-domains`, `threat-ips`, с (2 суток) |
 
 ## Триггеры
 
@@ -177,6 +192,10 @@ doas rc-service zabbix-agent2 start
 | Zabbix agent: нет данных | нет `agent.ping` дольше макроса |
 | Docker: сервис недоступен | `{$MOSDNS.DOCKER.MONITOR}=1` и `docker.ping=0` |
 | mosdns: контейнер {name} не запущен | тот же макрос и контейнер не running |
+| mosdns: список {ru-domains,ads-domains,geoip-ru} пуст или отсутствует | число правил в списке равно нулю |
+| mosdns: список {ru-domains,ads-domains,geoip-ru} устарел | возраст файла списка больше `{$MOSDNS.LISTS.STALE.SEC}` |
+| mosdns: TI-фид {threat-domains,threat-ips} включён, но пуст | URL фида задан в `update-lists.conf`, но правил `0` |
+| mosdns: TI-фид {threat-domains,threat-ips} устарел | URL задан и возраст по `.threat-cache` больше `{$MOSDNS.THREAT.STALE.SEC}` |
 
 Средняя задержка считается по отношению скоростей `CHANGE_PER_SECOND` рядов `_sum` и `_count` (что устойчиво к сбросу счётчиков при перезапуске mosdns).
 Если новых ответов не было или счётчик только что сбросился, вычисляемый элемент не поддерживается, и триггер задержки не открывается.

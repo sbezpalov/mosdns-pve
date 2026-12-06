@@ -203,6 +203,7 @@ decode_path() {
 }
 decode_path /etc/zabbix/zabbix_agent2.d/mosdns.conf > "$WORK/agent.conf"
 grep -Fq 'UserParameter=mosdns.metrics' "$WORK/agent.conf" || fail "в user-data нет UserParameter"
+grep -Fq 'UserParameter=mosdns.lists,/usr/local/libexec/mosdns-metrics.sh lists' "$WORK/agent.conf" || fail "в user-data нет UserParameter mosdns.lists"
 grep -Eq '^[[:space:]]*TLSPSK' "$WORK/agent.conf" && fail "PSK не должен быть включён в поставке"
 grep -Fq 'BEGIN ' "$WORK/user-data.yaml" && fail "в user-data попал ключ"
 
@@ -216,5 +217,75 @@ bash -c '
   render_vm_user_data "$4"
 ' bash "$ROOT" "$WORK/key.pub" "$WORK/params" "$WORK/via-host.yaml"
 grep -Fq 'mosdns-zabbix-install' "$WORK/via-host.yaml" || fail "render_vm_user_data не пробросил INSTALL_ZABBIX_AGENT"
+
+# --- Команда lists: размеры, свежесть, TI-фиды и безопасность conf ----------
+lists_etc=$WORK/lists-etc
+mkdir -p "$lists_etc/lists/.threat-cache"
+now_epoch=1700000000
+cat > "$lists_etc/lists/ru-domains.txt" <<'TXT'
+# comment
+yandex.ru
+
+vk.com
+TXT
+cat > "$lists_etc/lists/ads-domains.txt" <<'TXT'
+doubleclick.net
+TXT
+cat > "$lists_etc/lists/geoip-ru.txt" <<'TXT'
+5.255.255.0/24
+77.88.0.0/18
+TXT
+printf '# stub\n' > "$lists_etc/lists/threat-domains.txt"
+printf '# stub\n' > "$lists_etc/lists/threat-ips.txt"
+cat > "$lists_etc/update-lists.conf" <<'CONF'
+#THREAT_DOMAIN_URLS="https://hub.mscs.ru/feeds/domain-blocklist"
+#THREAT_IP_URLS="https://hub.mscs.ru/feeds/ip-blocklist"
+CONF
+touch -d "@$((now_epoch - 3600))" "$lists_etc/lists/ru-domains.txt"
+touch -d "@$((now_epoch - 1200))" "$lists_etc/lists/ads-domains.txt"
+touch -d "@$((now_epoch - 7200))" "$lists_etc/lists/geoip-ru.txt"
+
+lists_json=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+python3 - "$lists_json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["ru_domains"] == {"present": 1, "enabled": 1, "rules": 2, "age_sec": 3600}, d["ru_domains"]
+assert d["ads_domains"] == {"present": 1, "enabled": 1, "rules": 1, "age_sec": 1200}, d["ads_domains"]
+assert d["geoip_ru"] == {"present": 1, "enabled": 1, "rules": 2, "age_sec": 7200}, d["geoip_ru"]
+assert d["threat_domains"]["enabled"] == 0 and d["threat_domains"]["rules"] == 0, d["threat_domains"]
+assert d["threat_ips"]["enabled"] == 0 and d["threat_ips"]["rules"] == 0, d["threat_ips"]
+PY
+
+# Включён только THREAT_DOMAIN_URLS, а возраст должен браться из .threat-cache
+cat > "$lists_etc/update-lists.conf" <<'CONF'
+THREAT_DOMAIN_URLS="https://hub.mscs.ru/feeds/domain-blocklist"
+THREAT_IP_URLS=""
+CONF
+printf 'evil.example\nbad.example\nphish.example\n' > "$lists_etc/lists/threat-domains.txt"
+cp "$lists_etc/lists/threat-domains.txt" "$lists_etc/lists/.threat-cache/threat-domains.txt"
+touch -d "@$((now_epoch - 10))" "$lists_etc/lists/threat-domains.txt"
+touch -d "@$((now_epoch - 90000))" "$lists_etc/lists/.threat-cache/threat-domains.txt"
+
+lists_ti=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+python3 - "$lists_ti" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["threat_domains"] == {"present": 1, "enabled": 1, "rules": 3, "age_sec": 90000}, d["threat_domains"]
+assert d["threat_ips"]["enabled"] == 0, d["threat_ips"]
+PY
+
+# Отсутствующие файлы дают present=0 и не ломают JSON; conf не исполняется как shell
+lists_empty=$WORK/lists-empty
+mkdir -p "$lists_empty"
+printf 'THREAT_DOMAIN_URLS=$(touch %s/pwned)\n' "$WORK" > "$lists_empty/update-lists.conf"
+lists_missing=$(MOSDNS_DIR="$lists_empty" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+[ ! -e "$WORK/pwned" ] || fail "update-lists.conf был выполнен вместо разбора awk"
+python3 - "$lists_missing" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["ru_domains"] == {"present": 0, "enabled": 1, "rules": 0, "age_sec": 0}, d["ru_domains"]
+assert d["threat_domains"] == {"present": 0, "enabled": 1, "rules": 0, "age_sec": 0}, d["threat_domains"]
+assert d["threat_ips"] == {"present": 0, "enabled": 0, "rules": 0, "age_sec": 0}, d["threat_ips"]
+PY
 
 printf '%s\n' "ok zabbix metrics"

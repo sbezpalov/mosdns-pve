@@ -57,6 +57,19 @@ REQUIRED_KEYS = {
     "mosdns.forward.latency.sum.rate",
     "mosdns.forward.latency.count.rate",
     "mosdns.forward.latency.ms",
+    "mosdns.lists",
+    "mosdns.lists.ru_domains.rules",
+    "mosdns.lists.ru_domains.age",
+    "mosdns.lists.ads_domains.rules",
+    "mosdns.lists.ads_domains.age",
+    "mosdns.lists.geoip_ru.rules",
+    "mosdns.lists.geoip_ru.age",
+    "mosdns.lists.threat_domains.enabled",
+    "mosdns.lists.threat_domains.rules",
+    "mosdns.lists.threat_domains.age",
+    "mosdns.lists.threat_ips.enabled",
+    "mosdns.lists.threat_ips.rules",
+    "mosdns.lists.threat_ips.age",
     "system.cpu.util[,user]",
     "system.cpu.util[,system]",
     "system.cpu.util[,idle]",
@@ -79,6 +92,16 @@ REQUIRED_TRIGGER_NAMES = {
     "mosdns: ошибки upstream выше порога",
     "mosdns: размер кеша равен нулю",
     "mosdns: высокая задержка ответов",
+    "mosdns: список ru-domains пуст или отсутствует",
+    "mosdns: список ru-domains устарел",
+    "mosdns: список ads-domains пуст или отсутствует",
+    "mosdns: список ads-domains устарел",
+    "mosdns: список geoip-ru пуст или отсутствует",
+    "mosdns: список geoip-ru устарел",
+    "mosdns: TI-фид threat-domains включён, но пуст",
+    "mosdns: TI-фид threat-domains устарел",
+    "mosdns: TI-фид threat-ips включён, но пуст",
+    "mosdns: TI-фид threat-ips устарел",
 }
 
 REQUIRED_MACROS = {
@@ -90,6 +113,9 @@ REQUIRED_MACROS = {
     "{$MOSDNS.DOCKER.MONITOR}",
     "{$MOSDNS.MEMORY.PUSED.MAX}",
     "{$MOSDNS.FS.PUSED.MAX}",
+    "{$MOSDNS.LISTS.INTERVAL}",
+    "{$MOSDNS.LISTS.STALE.SEC}",
+    "{$MOSDNS.THREAT.STALE.SEC}",
 }
 
 
@@ -227,7 +253,17 @@ def main():
         if key.startswith("docker.") and "prototype" not in item.get("name", "").lower():
             if item.get("status") != "DISABLED" and "{#" not in key:
                 fail(f"элемент Docker должен быть выключен: {key}")
-        if item.get("type") == "DEPENDENT" and key.startswith("mosdns.") and "{#" not in key:
+        if item.get("type") == "DEPENDENT" and key.startswith("mosdns.lists."):
+            master = (item.get("master_item") or {}).get("key")
+            if master != "mosdns.lists":
+                fail(f"{key} зависит не от mosdns.lists")
+            json_steps = [s for s in (item.get("preprocessing") or []) if s.get("type") == "JSONPATH"]
+            if len(json_steps) != 1:
+                fail(f"{key} должен иметь один шаг JSONPATH")
+            jparams = json_steps[0].get("parameters") or []
+            if len(jparams) != 1 or not str(jparams[0]).startswith("$.lists."):
+                fail(f"{key}: неверный JSONPATH {jparams!r}")
+        elif item.get("type") == "DEPENDENT" and key.startswith("mosdns.") and "{#" not in key:
             master = (item.get("master_item") or {}).get("key")
             if master != "mosdns.metrics":
                 fail(f"{key} зависит не от mosdns.metrics")
