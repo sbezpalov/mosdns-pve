@@ -20,6 +20,17 @@ type Client struct {
 	ReadyFor time.Duration
 }
 
+var defaultMetricsClient = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:    8,
+		IdleConnTimeout: 30 * time.Second,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 // ParseBase принимает адрес вида http://127.0.0.1:9099.
 // Другой хост отклоняется: у API нет авторизации.
 func ParseBase(raw string) (string, error) {
@@ -55,13 +66,7 @@ func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
 	}
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{
-			Timeout:   5 * time.Second,
-			Transport: &http.Transport{Proxy: nil},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		client = defaultMetricsClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

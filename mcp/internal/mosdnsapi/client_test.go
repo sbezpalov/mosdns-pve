@@ -2,9 +2,11 @@ package mosdnsapi
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -41,5 +43,28 @@ func TestMetricsAndReady(t *testing.T) {
 	}
 	if err := client.Ready(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMetricsReusesDefaultConnection(t *testing.T) {
+	var connections atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("mosdns_cache_hit_total 1\n"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	client := &Client{BaseURL: srv.URL}
+	for i := 0; i < 3; i++ {
+		if _, err := client.Metrics(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("три запроса открыли %d соединений, ожидалось одно", got)
 	}
 }
