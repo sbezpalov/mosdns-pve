@@ -201,4 +201,25 @@ grep -Fxq 'domain:fresh.example' "$MOSDNS_DIR/lists/threat-domains.txt" \
 [ "$(grep -c 'listen: "10.10.10.54:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] \
   || fail "план обновления вернул прежний listen после получения блокировки"
 
+# 8. PTR из впервые добавленного hosts-home.txt тоже подлежит откату.
+for ptr_before in absent existing; do
+  setup_vm
+  rm -- "$MOSDNS_DIR/hosts-home.txt"
+  ptr_file="$MOSDNS_DIR/generated/ptr-home.txt"
+  if [ "$ptr_before" = existing ]; then
+    printf '99.10.10.10.in-addr.arpa. 300 IN PTR old.home.arpa.\n' > "$WORK/old-ptr.txt"
+    cp "$WORK/old-ptr.txt" "$ptr_file"
+  fi
+  if RESTART_SCENARIO=fail upgrade --from "$ROOT" 2>/dev/null; then
+    fail "сбой перезапуска не остановил обновление без исходного hosts-home.txt"
+  fi
+  [ ! -e "$MOSDNS_DIR/hosts-home.txt" ] || fail "откат не удалил новый hosts-home.txt"
+  if [ "$ptr_before" = existing ]; then
+    cmp -s "$WORK/old-ptr.txt" "$ptr_file" || fail "откат не восстановил прежний ptr-home.txt"
+  else
+    [ ! -e "$ptr_file" ] || fail "откат не удалил новый ptr-home.txt"
+  fi
+  [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "сервис не был перезапущен после отката PTR"
+done
+
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

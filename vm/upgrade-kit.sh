@@ -418,7 +418,8 @@ while [ "$idx" -le "$plan_count" ]; do
   fi
   idx=$((idx + 1))
 done
-if [ -r "$MOSDNS_DIR/hosts-home.txt" ]; then
+# При первом добавлении hosts-home.txt обновление также публикует производный PTR.
+if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; then
   ptr_path=$MOSDNS_DIR/generated/ptr-home.txt
   ptr_idx=$((plan_count + 1))
   printf '%s' "$ptr_path" > "$BACKUP/path-$ptr_idx"
