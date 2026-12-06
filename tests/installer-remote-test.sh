@@ -176,10 +176,20 @@ chmod +x "$lxc_kit/lib/render-user-data.sh"
 # Удалённый Bash вызывает функции даже после добавления системных каталогов в PATH.
 # shellcheck disable=SC2329
 lxc_storage_plan() (
-  pct() { [ "$1" = status ] && return 1; return 99; }
+  export lxc_kit lxc_target="$1"
+  pct() {
+    if [ "$1" = status ]; then
+      # После первой проверки этот CTID может занять другой оператор.
+      [ ! -e "$lxc_kit/$lxc_target.checked" ] || return 0
+      : > "$lxc_kit/$lxc_target.checked"
+      return 1
+    fi
+    printf '%s\n' "$*" >> "$lxc_kit/pct-unexpected"
+    return 99
+  }
   qm() { return 1; }
   pveam() { return 99; }
-  ip() { return 99; }
+  ip() { printf '%s\n' "$*" >> "$lxc_kit/ip-unexpected"; return 99; }
   pvesm() {
     printf 'Name Type Status Total Used Available\n'
     case "$*" in
@@ -204,6 +214,8 @@ lxc_status=0
 lxc_out=$(lxc_storage_plan vm-only 2>&1) || lxc_status=$?
 [ "$lxc_status" -eq 1 ] || fail "lxc-deploy не отклонил хранилище только для дисков VM: $lxc_out"
 printf '%s\n' "$lxc_out" | grep -Fq 'rootdir' || fail "lxc-deploy не сообщил, что хранилищу нужен тип rootdir"
+[ ! -e "$lxc_kit/ip-unexpected" ] || fail "lxc-deploy тронул пробный интерфейс, который не создавал"
+[ ! -e "$lxc_kit/pct-unexpected" ] || fail "lxc-deploy обратился внутрь контейнера, который не запускал"
 
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin

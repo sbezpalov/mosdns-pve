@@ -62,14 +62,18 @@ pvesm status --content rootdir 2>/dev/null | awk 'NR>1 && $3 == "active" {print 
 pvesm status --content vztmpl 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$VZTMPL_STORAGE" \
   || fail "в активном хранилище '$VZTMPL_STORAGE' нет типа vztmpl (туда pveam кладёт шаблон Alpine)"
 
-work=$(mktemp -d)
-probe_if="mvprobe$$"
+work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-lxc.XXXXXXXX")
+probe_if="mv${work##*.}"
+probe_created=0
+started=0
 cleanup() {
   rc=$?
   trap - EXIT
-  ip link del "$probe_if" >/dev/null 2>&1 || true
+  if [ "$probe_created" -eq 1 ]; then
+    ip link del "$probe_if" >/dev/null 2>&1 || msg "ПРЕДУПРЕЖДЕНИЕ: не удалось убрать интерфейс проверки $probe_if"
+  fi
   rm -rf -- "$work"
-  if [ "$rc" -ne 0 ] && pct status "$CTID" >/dev/null 2>&1; then
+  if [ "$rc" -ne 0 ] && [ "$started" -eq 1 ]; then
     pct exec "$CTID" -- tail -n 40 /var/log/mosdns-firstboot.log >&2 || true
   fi
   exit "$rc"
@@ -138,13 +142,13 @@ if [ -n "$parent" ] && [ -n "$VLAN_TAG" ]; then
   fi
 fi
 if [ -n "$parent" ]; then
-  ip link del "$probe_if" >/dev/null 2>&1 || true
   if ip link add "$probe_if" link "$parent" type macvlan mode bridge; then
-    ip link del "$probe_if" >/dev/null 2>&1 || true
+    probe_created=1
+    ip link del "$probe_if" || fail "не удалось убрать интерфейс проверки $probe_if"
+    probe_created=0
     net_mode=macvlan
     msg "сеть: macvlan mode=bridge на $parent"
   else
-    ip link del "$probe_if" >/dev/null 2>&1 || true
     msg "ПРЕДУПРЕЖДЕНИЕ: macvlan на $parent не создаётся, используется veth в $BRIDGE"
   fi
 else
@@ -200,6 +204,7 @@ fi
 
 msg "запуск контейнера $CTID"
 pct start "$CTID"
+started=1
 
 if [ "$net_mode" = macvlan ]; then
   cat > "$work/interfaces" <<EOF
