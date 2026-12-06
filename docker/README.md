@@ -92,7 +92,7 @@ docker compose --project-directory docker -f docker/docker-compose.bridge.yml up
 
 Отметка «параметры уже подставлены» — файл `docker/data/cache/.params-applied`. Пока `MOSDNS_APPLY_PARAMS=once` и отметка на месте, правка `forward-local.yaml` внутри тома переживает перезапуск. Чтобы заново взять `LOCAL_DNS` из `params.env`, удалите отметку или один раз запустите с `MOSDNS_APPLY_PARAMS=always`.
 
-Владелец файлов после старта — uid `10053`. Entrypoint делает `chown`, потому что каталоги на хосте создаёт пользователь, который вызвал Docker.
+Владелец файлов после старта — uid `10053`. Entrypoint выставляет владельца в доступных каталогах томов. Закрытые каталоги, которые уже принадлежат `mosdns`, сохраняются без обхода содержимого.
 
 Остановить контейнер, не удаляя каталоги: `./docker/mosdns-docker.sh down`. Каталоги `docker/data` при этом остаются.
 

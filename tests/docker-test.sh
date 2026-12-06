@@ -310,18 +310,18 @@ trap 'cleanup_smoke; rm -rf -- "$WORK"' EXIT
   --mount type=volume,dst=/var/lib/mosdns \
   "$image" >/dev/null
 
-ready=0
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  if "${DOCKER[@]}" exec "$name" /usr/local/sbin/mosdns-healthcheck; then
-    ready=1
-    break
-  fi
-  sleep 5
-done
-if [ "$ready" != 1 ]; then
+wait_smoke() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if "${DOCKER[@]}" exec "$name" /usr/local/sbin/mosdns-healthcheck; then
+      return 0
+    fi
+    [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name")" = true ] || break
+    sleep 5
+  done
   "${DOCKER[@]}" logs "$name" >&2 || true
   fail "контейнер не прошёл healthcheck"
-fi
+}
+wait_smoke
 
 "${DOCKER[@]}" exec "$name" sh -c 'grep -q "http: \"127.0.0.1:9099\"" /etc/mosdns/config.yaml'
 metrics=$("${DOCKER[@]}" exec "$name" curl -fsS --max-time 3 http://127.0.0.1:9099/metrics)
@@ -363,6 +363,14 @@ ok "smoke: DNS по UDP/TCP из соседнего контейнера и API 
 
 tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/1/status)
 [ "$tini_uid" = 10053 ] || fail "tini запущен от uid $tini_uid, ожидался 10053"
+"${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  mkdir -m 0700 /etc/mosdns/lists/.update.fixture
+  printf "pending\n" > /etc/mosdns/lists/.update.fixture/pending
+'
+mkdir -m 0700 "$WORK/ownership"
+printf 'operator\n' > "$WORK/ownership/file"
+chmod 0600 "$WORK/ownership/file"
+"${DOCKER[@]}" cp "$WORK/ownership" "$name:/etc/mosdns/ownership"
 "${DOCKER[@]}" stop --time 10 "$name" >/dev/null
 exit_code=$("${DOCKER[@]}" inspect -f '{{.State.ExitCode}}' "$name")
 if [ "$exit_code" != 0 ]; then
@@ -370,3 +378,11 @@ if [ "$exit_code" != 0 ]; then
   fail "контейнер завершился с кодом $exit_code после docker stop"
 fi
 ok "штатная остановка контейнера"
+
+"${DOCKER[@]}" start "$name" >/dev/null
+wait_smoke
+"${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  grep -Fxq pending /etc/mosdns/lists/.update.fixture/pending
+  grep -Fxq operator /etc/mosdns/ownership/file
+'
+ok "повторный запуск с закрытым каталогом списков и новым файлом оператора"

@@ -6,7 +6,17 @@ die() { printf 'ОШИБКА: %s\n' "$*" >&2; exit 1; }
 
 if [ "$(id -u)" -eq 0 ]; then
   mkdir -p /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns
-  chown -R mosdns:mosdns /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns
+  owners=$(mktemp)
+  trap 'rm -f -- "$owners"' EXIT
+  # Закрытые каталоги пользователя mosdns, например остатки обновления списков, уже принадлежат службе.
+  find /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns \
+    -type d -user mosdns ! -perm -0005 -prune -o \
+    \( ! -user mosdns -o ! -group mosdns \) -print0 > "$owners"
+  # Сначала передаём файлы, затем родительские каталоги, которые после chown могут стать закрытыми для root.
+  LC_ALL=C sort -z -r -o "$owners" "$owners"
+  xargs -0 -r chown -h -- mosdns:mosdns < "$owners"
+  rm -f -- "$owners"
+  trap - EXIT
   exec su-exec mosdns:mosdns /sbin/tini -- "$0" "$@"
 fi
 
