@@ -134,6 +134,7 @@ add_file "$ROOT/vm/inco-enterprise-ca.pem" /usr/local/lib/mosdns/inco-enterprise
 add_file "$ROOT/vm/install-mosdns.sh" /usr/local/sbin/mosdns-install 0755
 add_file "$ROOT/vm/mosdns-ctl.sh" /usr/local/sbin/mosdns-ctl 0755
 add_file "$ROOT/vm/firstboot.sh" /usr/local/sbin/mosdns-firstboot 0755
+add_file "$ROOT/vm/upgrade-kit.sh" /usr/local/sbin/mosdns-upgrade 0755
 add_file "$ROOT/update-lists.sh" /usr/local/sbin/mosdns-update-lists 0755
 add_file "$ROOT/vm/openrc-mosdns" /etc/init.d/mosdns 0755
 add_file "$ROOT/vm/confd-mosdns" /etc/conf.d/mosdns 0644
