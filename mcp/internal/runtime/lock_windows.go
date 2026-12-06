@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -24,4 +25,8 @@ func lockDir(dir string) (func(), error) {
 	}
 	_ = file.Close()
 	return releaseMem, nil
+}
+
+func tryMaintenanceLock(path string) (func(), error) {
+	return nil, fmt.Errorf("файловая блокировка обслуживания %s требует Unix", path)
 }

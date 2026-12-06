@@ -96,6 +96,9 @@ func (c Command) output(ctx context.Context, dir string, timeout time.Duration, 
 		cmd.Dir = dir
 	}
 	cmd.Env = sanitizedEnv(dir)
+	if lock, ok := ctx.Value(ctlLockKey{}).(string); ok {
+		cmd.Env = append(cmd.Env, "MAINTENANCE_LOCK="+lock)
+	}
 	var buf limitedBuffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf

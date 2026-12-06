@@ -23,11 +23,12 @@ const maxBackupVersionsPerFile = 20
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
 type Service struct {
-	Dir           string
-	API           *mosdnsapi.Client
-	Check         runtime.Checker
-	Reloader      runtime.Reloader
-	ServiceStatus func(context.Context) (string, error)
+	Dir             string
+	MaintenanceLock string
+	API             *mosdnsapi.Client
+	Check           runtime.Checker
+	Reloader        runtime.Reloader
+	ServiceStatus   func(context.Context) (string, error)
 }
 
 // ChangeResult — итог инструмента, который умеет dry_run.
@@ -387,7 +388,7 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 	if err := s.requireReload(); err != nil {
 		return ChangeResult{}, err
 	}
-	unlock, err := runtime.Lock(s.Dir)
+	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -524,7 +525,7 @@ func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool,
 	if s.Check == nil {
 		return ChangeResult{}, fmt.Errorf("проверка конфигурации не настроена")
 	}
-	unlock, err := runtime.Lock(s.Dir)
+	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
 	if err != nil {
 		return ChangeResult{}, err
 	}

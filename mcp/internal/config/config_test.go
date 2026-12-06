@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"path/filepath"
+	"runtime"
+	"testing"
+)
 
 func TestValidateTransport(t *testing.T) {
 	base := Config{Transport: "stdio", Dir: "/etc/mosdns", Listen: "127.0.0.1:8765", SocketMode: 0o660}
@@ -55,5 +59,21 @@ func TestFromEnvDefaults(t *testing.T) {
 	}
 	if cfg.SocketMode != 0o660 {
 		t.Fatalf("режим %o", cfg.SocketMode)
+	}
+	if runtime.GOOS == "linux" && cfg.MaintenanceLock != "/run/mosdns-maintenance.flock" {
+		t.Fatalf("путь блокировки %q", cfg.MaintenanceLock)
+	}
+}
+
+func TestMaintenanceLockOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance.flock")
+	cfg, err := FromEnv(func(key string) string {
+		if key == "MAINTENANCE_LOCK" {
+			return path
+		}
+		return ""
+	})
+	if err != nil || cfg.MaintenanceLock != path {
+		t.Fatalf("путь блокировки %q: %v", cfg.MaintenanceLock, err)
 	}
 }

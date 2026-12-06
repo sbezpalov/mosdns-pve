@@ -41,7 +41,7 @@ func Apply(ctx context.Context, dir string, check Checker, changes []Change) (ma
 }
 
 // ApplyLocked записывает файлы атомарно без повторного захвата блокировки каталога.
-// Вызывающий обязан удерживать Lock(dir).
+// Вызывающий обязан удерживать блокировку этого каталога.
 func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Change) (map[string]string, error) {
 	if check == nil {
 		return nil, fmt.Errorf("проверка конфигурации не настроена")
@@ -90,9 +90,41 @@ func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Chang
 	return backups, nil
 }
 
-// Lock удерживает межпроцессную блокировку каталога на время правки или reload.
-func Lock(dir string) (func(), error) {
-	return lockDir(dir)
+type ctlLockKey struct{}
+
+// Lock удерживает блокировку каталога и общую блокировку обслуживания на время правки или reload.
+func Lock(ctx context.Context, dir, maintenance string) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return ctx, nil, err
+	}
+	releaseDir, err := lockDir(dir)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if maintenance == "" {
+		return ctx, releaseDir, nil
+	}
+	backupDir, err := filepath.Abs(filepath.Join(dir, ".mcp-backup"))
+	if err != nil {
+		releaseDir()
+		return ctx, nil, err
+	}
+	ctlLock := filepath.Join(backupDir, "mosdns-ctl.lock")
+	if path := filepath.Clean(maintenance); path == ctlLock || path == filepath.Join(backupDir, "lock") {
+		releaseDir()
+		return ctx, nil, fmt.Errorf("общая блокировка обслуживания должна отличаться от внутренних блокировок MCP")
+	}
+	releaseMaintenance, err := tryMaintenanceLock(maintenance)
+	if err != nil {
+		releaseDir()
+		return ctx, nil, err
+	}
+	// mosdns-ctl проверяет и перезапускает службу внутри уже защищённой операции.
+	ctx = context.WithValue(ctx, ctlLockKey{}, ctlLock)
+	return ctx, func() {
+		releaseMaintenance()
+		releaseDir()
+	}, nil
 }
 
 // BackupFiles копирует перечисленные файлы, не меняя их и не беря блокировку.
@@ -128,7 +160,7 @@ func Rollback(dir string, backups map[string]string) error {
 }
 
 // SaveLastGood сохраняет снимок подтверждённой рабочей конфигурации в .mcp-backup/last-good.
-// Вызывающий удерживает Lock(dir) до завершения ротации снимков.
+// Вызывающий удерживает блокировку каталога до завершения ротации снимков.
 func SaveLastGood(dir string) error {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
 	if err := os.MkdirAll(backupRoot, 0o700); err != nil {

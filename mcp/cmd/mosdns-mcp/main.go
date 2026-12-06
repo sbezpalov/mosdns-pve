@@ -67,11 +67,12 @@ func run(logger *slog.Logger) error {
 
 	command := runtime.Command{Path: cfg.Ctl, Dir: cfg.Dir}
 	service := &tools.Service{
-		Dir:           cfg.Dir,
-		API:           &mosdnsapi.Client{BaseURL: cfg.APIURL, ReadyFor: 10 * time.Second},
-		Check:         command,
-		Reloader:      command,
-		ServiceStatus: command.Status,
+		Dir:             cfg.Dir,
+		MaintenanceLock: cfg.MaintenanceLock,
+		API:             &mosdnsapi.Client{BaseURL: cfg.APIURL, ReadyFor: 10 * time.Second},
+		Check:           command,
+		Reloader:        command,
+		ServiceStatus:   command.Status,
 	}
 	server := tools.NewServer(service)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -6,23 +6,26 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
 // Config — параметры процесса mosdns-mcp.
 type Config struct {
-	Transport  string
-	Listen     string
-	SocketMode os.FileMode
-	ACL        string
-	Token      string
-	TokenFile  string
-	TLSCert    string
-	TLSKey     string
-	Dir        string
-	Ctl        string
-	APIURL     string
+	Transport       string
+	Listen          string
+	SocketMode      os.FileMode
+	ACL             string
+	Token           string
+	TokenFile       string
+	TLSCert         string
+	TLSKey          string
+	Dir             string
+	Ctl             string
+	APIURL          string
+	MaintenanceLock string
 }
 
 // FromEnv собирает конфигурацию. Неизвестные значения не подставляются молча
@@ -43,6 +46,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		Ctl:        value(getenv, "MOSDNS_MCP_CTL", "/usr/local/sbin/mosdns-ctl"),
 		APIURL:     value(getenv, "MOSDNS_MCP_API_URL", "http://127.0.0.1:9099"),
 		SocketMode: 0o660,
+	}
+	cfg.MaintenanceLock = getenv("MAINTENANCE_LOCK")
+	if cfg.MaintenanceLock == "" && runtime.GOOS == "linux" {
+		cfg.MaintenanceLock = "/run/mosdns-maintenance.flock"
+	}
+	if cfg.MaintenanceLock != "" && !filepath.IsAbs(cfg.MaintenanceLock) {
+		return Config{}, fmt.Errorf("MAINTENANCE_LOCK должен быть абсолютным путём")
 	}
 	if raw := getenv("MOSDNS_MCP_SOCKET_MODE"); raw != "" {
 		mode, err := strconv.ParseUint(raw, 8, 32)
