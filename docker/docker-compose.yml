@@ -1,0 +1,56 @@
+# Рекомендуемый режим: macvlan, у контейнера свой адрес в LAN (VM_IP).
+# Порт 53 наружу не пробрасывается — клиенты ходят на адрес контейнера.
+# Порт API не публикуется и не входит в этот файл.
+# Запуск: ./docker/mosdns-docker.sh up
+name: mosdns-pve
+
+services:
+  mosdns:
+    image: mosdns-pve:5.3.4
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: mosdns-pve
+    environment:
+      LOCAL_DNS: "${LOCAL_DNS:-77.88.8.8 77.88.8.1}"
+      PTR_NETS: "${PTR_NETS:-10.10.10.0/24}"
+      BLOCK_AAAA: "${BLOCK_AAAA:-no}"
+      ENABLE_LAN_ZONE: "${ENABLE_LAN_ZONE:-no}"
+      VM_IP: "${VM_IP:-10.10.10.53}"
+      GATEWAY: "${GATEWAY:-10.10.10.1}"
+      MOSDNS_APPLY_PARAMS: "${MOSDNS_APPLY_PARAMS:-once}"
+      UPDATE_LISTS_INTERVAL: "${UPDATE_LISTS_INTERVAL:-86400}"
+    dns:
+      - "${VM_NAMESERVER:-77.88.8.8}"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - CHOWN
+    volumes:
+      - "${MOSDNS_CONFIG_DIR:-./data/config}:/etc/mosdns"
+      - "${MOSDNS_LISTS_DIR:-./data/lists}:/etc/mosdns/lists"
+      - "${MOSDNS_CACHE_DIR:-./data/cache}:/var/lib/mosdns"
+    networks:
+      lan:
+        ipv4_address: "${VM_IP:-10.10.10.53}"
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: "${DOCKER_PARENT:-vmbr0}"
+    ipam:
+      config:
+        - subnet: "${DOCKER_SUBNET:-10.10.10.0/24}"
+          gateway: "${GATEWAY:-10.10.10.1}"
+          ip_range: "${DOCKER_IP_RANGE:-10.10.10.53/32}"

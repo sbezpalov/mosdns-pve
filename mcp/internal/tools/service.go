@@ -1,0 +1,641 @@
+// Package tools — инструменты MCP поверх файлов /etc/mosdns и loopback API.
+package tools
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/validate"
+)
+
+const maxBackupVersionsPerFile = 20
+
+// Service выполняет работу инструментов. Транспорт MCP его не знает.
+type Service struct {
+	Dir           string
+	API           *mosdnsapi.Client
+	Check         runtime.Checker
+	Reloader      runtime.Reloader
+	ServiceStatus func(context.Context) (string, error)
+}
+
+// ChangeResult — итог инструмента, который умеет dry_run.
+type ChangeResult struct {
+	DryRun   bool              `json:"dry_run"`
+	Applied  bool              `json:"applied"`
+	Reloaded bool              `json:"reloaded"`
+	Files    []string          `json:"files,omitempty"`
+	Preview  map[string]string `json:"preview,omitempty"`
+	Backups  map[string]string `json:"backups,omitempty"`
+	Message  string            `json:"message"`
+}
+
+// HostView — локальная зона и PTR, который из неё собирается.
+type HostView struct {
+	Hosts      []store.HostRecord `json:"hosts"`
+	Zones      []store.Zone       `json:"zones"`
+	PTRNets    []string           `json:"ptr_nets"`
+	PTRPreview string             `json:"ptr_preview"`
+	Note       string             `json:"note"`
+}
+
+// RoutesView — резолверы и списки. Файлы lists/ только считаются: их подменяет обновлятор.
+type RoutesView struct {
+	Upstreams []store.Upstream `json:"upstreams"`
+	Rules     []RuleSummary    `json:"rules"`
+	Zones     []store.Zone     `json:"zones"`
+	Note      string           `json:"note"`
+}
+
+// RuleSummary — размер одного списка.
+type RuleSummary struct {
+	List     string `json:"list"`
+	File     string `json:"file"`
+	Count    int    `json:"count"`
+	Editable bool   `json:"editable"`
+}
+
+// RuleView — содержимое редактируемого списка.
+type RuleView struct {
+	List    string   `json:"list"`
+	File    string   `json:"file"`
+	Domains []string `json:"domains"`
+}
+
+// ForwardZonesView — суффиксы ad-zones.txt и upstream группы ad.
+type ForwardZonesView struct {
+	Zones     []string         `json:"zones"`
+	Upstreams []store.Upstream `json:"upstreams"`
+	File      string           `json:"file"`
+	Note      string           `json:"note"`
+}
+
+// FileInfo — размер и возраст файла конфигурации.
+type FileInfo struct {
+	Name     string `json:"name"`
+	Bytes    int64  `json:"bytes"`
+	Lines    int    `json:"lines"`
+	Modified string `json:"modified"`
+}
+
+// StatusView — то, что администратор смотрит перед правкой.
+type StatusView struct {
+	ConfigDir    string                 `json:"config_dir"`
+	Service      string                 `json:"service,omitempty"`
+	ServiceError string                 `json:"service_error,omitempty"`
+	Listen       *store.ListenAddresses `json:"listen,omitempty"`
+	Files        []FileInfo             `json:"files"`
+}
+
+// HealthView — проверка GET /metrics. Отдельного health-метода у mosdns v5.3.4 нет.
+type HealthView struct {
+	OK      bool             `json:"ok"`
+	API     string           `json:"api"`
+	Detail  string           `json:"detail"`
+	Summary *metrics.Summary `json:"summary,omitempty"`
+}
+
+// ShowHosts читает hosts-home.txt, зоны и сети PTR.
+func (s *Service) ShowHosts(context.Context) (HostView, error) {
+	hosts, err := s.read("hosts-home.txt")
+	if err != nil {
+		return HostView{}, err
+	}
+	zonesText, err := s.read("local-zones.txt")
+	if err != nil {
+		return HostView{}, err
+	}
+	nets, err := s.read("ptr-nets.txt")
+	if err != nil {
+		return HostView{}, err
+	}
+	return HostView{
+		Hosts:      store.ParseHosts(string(hosts)),
+		Zones:      store.ParseZones(string(zonesText)),
+		PTRNets:    store.ListPTRNets(string(nets)),
+		PTRPreview: store.GeneratePTR(string(hosts)),
+		Note:       "PTR в generated/ptr-home.txt собирается из hosts-home.txt. Строки #lan в PTR не входят, пока зона выключена. Запись применяется после reload.",
+	}, nil
+}
+
+// SetHost меняет соответствие имя→IPv4 и пересобирает текст PTR.
+func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	if err := validate.OneOf("действие", action, "add", "update", "delete"); err != nil {
+		return ChangeResult{}, err
+	}
+	checked, err := validate.HostName(name)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		hosts, err := s.read("hosts-home.txt")
+		if err != nil {
+			return nil, err
+		}
+		disabled := false
+		if action != "delete" {
+			zones, err := s.read("local-zones.txt")
+			if err != nil {
+				return nil, err
+			}
+			zone, ok := store.ZoneFor(checked, store.ParseZones(string(zones)))
+			if !ok {
+				return nil, fmt.Errorf("имя %s не входит в зоны из local-zones.txt", checked)
+			}
+			disabled = !zone.Active
+		}
+		next, err := store.MutateHosts(string(hosts), action, checked, ip, disabled)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{
+			{Rel: "hosts-home.txt", Data: []byte(next)},
+			{Rel: "generated/ptr-home.txt", Data: []byte(store.GeneratePTR(next))},
+		}, nil
+	})
+}
+
+// SetPTRNet меняет сети, на PTR которых mosdns отвечает сам.
+func (s *Service) SetPTRNet(ctx context.Context, action, cidr string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		current, err := s.read("ptr-nets.txt")
+		if err != nil {
+			return nil, err
+		}
+		next, err := store.MutatePTRNet(string(current), action, cidr)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{{Rel: "ptr-nets.txt", Data: []byte(next)}}, nil
+	})
+}
+
+// ShowListen читает адреса DNS и API. API этим сервером не переносится с loopback.
+func (s *Service) ShowListen(context.Context) (store.ListenAddresses, error) {
+	data, err := s.read("config.yaml")
+	if err != nil {
+		return store.ListenAddresses{}, err
+	}
+	return store.ReadListen(data)
+}
+
+// SetListen меняет listen UDP и TCP. api.http не трогает.
+func (s *Service) SetListen(ctx context.Context, addr string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		data, err := s.read("config.yaml")
+		if err != nil {
+			return nil, err
+		}
+		next, err := store.SetDNSListen(data, addr)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{{Rel: "config.yaml", Data: next}}, nil
+	})
+}
+
+// ShowRoutes читает upstream и сводку списков.
+func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
+	local, err := s.read("conf.d/forward-local.yaml")
+	if err != nil {
+		return RoutesView{}, err
+	}
+	foreign, err := s.read("conf.d/forward-foreign.yaml")
+	if err != nil {
+		return RoutesView{}, err
+	}
+	zones, err := s.read("local-zones.txt")
+	if err != nil {
+		return RoutesView{}, err
+	}
+	localUp, err := store.ReadUpstreams(local, map[string]string{"forward_local": "local"})
+	if err != nil {
+		return RoutesView{}, err
+	}
+	foreignUp, err := store.ReadUpstreams(foreign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
+	if err != nil {
+		return RoutesView{}, err
+	}
+	upstreams := append(localUp, foreignUp...)
+	ad, err := s.read("conf.d/forward-ad.yaml")
+	switch {
+	case err == nil:
+		adUp, err := store.ReadUpstreams(ad, map[string]string{"forward_ad": "ad"})
+		if err != nil {
+			return RoutesView{}, err
+		}
+		upstreams = append(upstreams, adUp...)
+	case errors.Is(err, os.ErrNotExist):
+		// Файл появится после обновления конфигурации комплекта.
+	default:
+		return RoutesView{}, err
+	}
+	view := RoutesView{
+		Upstreams: upstreams,
+		Zones:     store.ParseZones(string(zones)),
+		Note:      "Редактируются allow-domains.txt, force-block.txt, extra-block.txt и extra-ru.txt. Файлы lists/ обновлятор заменяет целиком, этот сервер их не переписывает. Смена адреса VM делается на хосте Proxmox через deploy-clone.sh, не через API 9099.",
+	}
+	for _, kind := range []string{store.RuleAllow, store.RuleForceBlock, store.RuleExtraBlock, store.RuleExtraRU} {
+		rel, err := store.RulePath(kind)
+		if err != nil {
+			return RoutesView{}, err
+		}
+		body, err := s.read(rel)
+		if err != nil {
+			return RoutesView{}, err
+		}
+		view.Rules = append(view.Rules, RuleSummary{List: kind, File: rel, Count: len(store.ListRules(string(body))), Editable: true})
+	}
+	for _, item := range []RuleSummary{
+		{List: "ads", File: "lists/ads-domains.txt", Editable: false},
+		{List: "ru", File: "lists/ru-domains.txt", Editable: false},
+	} {
+		count, err := store.CountRulesFile(filepath.Join(s.Dir, item.File))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return RoutesView{}, fmt.Errorf("%s: %w", item.File, err)
+		}
+		item.Count = count
+		view.Rules = append(view.Rules, item)
+	}
+	return view, nil
+}
+
+// ShowForwardZones читает ad-zones.txt и upstream группы ad.
+// Отсутствие файлов не ошибка: они появятся после обновления конфигурации комплекта.
+func (s *Service) ShowForwardZones(context.Context) (ForwardZonesView, error) {
+	note := "Зоны из ad-zones.txt пересылаются на upstream группы ad (conf.d/forward-ad.yaml) до развилки RU/foreign; обратные зоны in-addr.arpa пересылаются после локальных PTR. Изменения применяются после reload."
+	view := ForwardZonesView{Zones: []string{}, Upstreams: []store.Upstream{}, File: store.ForwardZonesFile, Note: note}
+	zones, err := s.read(store.ForwardZonesFile)
+	switch {
+	case err == nil:
+		view.Zones = store.ListForwardZones(string(zones))
+	case errors.Is(err, os.ErrNotExist):
+		view.Note = note + " Файл появится после обновления конфигурации комплекта."
+	default:
+		return ForwardZonesView{}, err
+	}
+	ad, err := s.read("conf.d/forward-ad.yaml")
+	switch {
+	case err == nil:
+		upstreams, err := store.ReadUpstreams(ad, map[string]string{"forward_ad": "ad"})
+		if err != nil {
+			return ForwardZonesView{}, err
+		}
+		view.Upstreams = upstreams
+	case errors.Is(err, os.ErrNotExist):
+		view.Note = note + " Файл появится после обновления конфигурации комплекта."
+	default:
+		return ForwardZonesView{}, err
+	}
+	return view, nil
+}
+
+// SetForwardZone добавляет или удаляет суффикс в ad-zones.txt.
+func (s *Service) SetForwardZone(ctx context.Context, action, zone string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		current, err := s.read(store.ForwardZonesFile)
+		if err != nil {
+			return nil, err
+		}
+		next, err := store.MutateForwardZone(string(current), action, zone)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{{Rel: store.ForwardZonesFile, Data: []byte(next)}}, nil
+	})
+}
+
+// SetUpstream меняет один адрес в forward-local.yaml или forward-foreign.yaml.
+func (s *Service) SetUpstream(ctx context.Context, group, action, tag, addr, dial string, dryRun, confirm, reload bool, clearDial ...bool) (ChangeResult, error) {
+	rel, _, err := store.UpstreamFile(group)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		current, err := s.read(rel)
+		if err != nil {
+			return nil, err
+		}
+		next, err := store.MutateUpstream(current, group, action, tag, addr, dial, clearDial...)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{{Rel: rel, Data: next}}, nil
+	})
+}
+
+// ListRules возвращает домены одного редактируемого списка.
+func (s *Service) ListRules(_ context.Context, kind string) (RuleView, error) {
+	rel, err := store.RulePath(kind)
+	if err != nil {
+		return RuleView{}, err
+	}
+	body, err := s.read(rel)
+	if err != nil {
+		return RuleView{}, err
+	}
+	return RuleView{List: kind, File: rel, Domains: store.ListRules(string(body))}, nil
+}
+
+// SetRule добавляет или удаляет домен в редактируемом списке.
+func (s *Service) SetRule(ctx context.Context, kind, action, domain string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	rel, err := store.RulePath(kind)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		current, err := s.read(rel)
+		if err != nil {
+			return nil, err
+		}
+		next, err := store.MutateRule(string(current), action, domain)
+		if err != nil {
+			return nil, err
+		}
+		return []runtime.Change{{Rel: rel, Data: []byte(next)}}, nil
+	})
+}
+
+// Reload проверяет конфигурацию, перезапускает службу через mosdns-ctl и читает /metrics.
+// При неудаче возвращает последнюю подтверждённую конфигурацию (или снимок) и повторяет reload.
+func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResult, error) {
+	if dryRun {
+		return ChangeResult{
+			DryRun:  true,
+			Message: "Будет выполнено: mosdns-ctl check на 127.0.0.1:15353, затем mosdns-ctl reload (сборка PTR и перезапуск OpenRC), затем GET http://127.0.0.1:9099/metrics. У mosdns v5.3.4 нет HTTP-метода перезагрузки.",
+		}, nil
+	}
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("reload не выполнен: передайте confirm=true или dry_run=true")
+	}
+	if err := s.requireReload(); err != nil {
+		return ChangeResult{}, err
+	}
+	unlock, err := runtime.Lock(s.Dir)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer unlock()
+	present, err := runtime.Present(s.Dir)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	backups, err := runtime.BackupFiles(s.Dir, present)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	if err := s.Check.Check(ctx, s.Dir); err != nil {
+		return ChangeResult{}, err
+	}
+	if err := s.reloadVerified(ctx); err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		restoredGood, rerr := runtime.RestoreLastGood(s.Dir)
+		if rerr != nil {
+			return ChangeResult{}, fmt.Errorf("%w; откат не удался: %v", err, rerr)
+		}
+		if !restoredGood {
+			if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
+				return ChangeResult{}, fmt.Errorf("%w; откат не удался: %v", err, rerr)
+			}
+		}
+		if rerr := s.reloadVerified(rctx); rerr != nil {
+			return ChangeResult{}, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %v", err, rerr)
+		}
+		return ChangeResult{}, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
+	}
+	_ = runtime.SaveLastGood(s.Dir)
+	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
+	return ChangeResult{Applied: true, Reloaded: true, Backups: backups, Message: "конфигурация проверена, служба перезагружена, /metrics отвечает"}, nil
+}
+
+// Status собирает сведения о файлах и, если настроено, текст mosdns-ctl status.
+func (s *Service) Status(ctx context.Context) (StatusView, error) {
+	view := StatusView{ConfigDir: s.Dir}
+	if listen, err := s.ShowListen(ctx); err == nil {
+		view.Listen = &listen
+	}
+	for _, rel := range append(runtime.Editable(), "lists/ads-domains.txt", "lists/ru-domains.txt", "lists/geoip-ru.txt") {
+		full := filepath.Join(s.Dir, rel)
+		info, err := os.Stat(full)
+		if err != nil {
+			continue
+		}
+		lines, err := countLinesFile(full)
+		if err != nil {
+			return StatusView{}, err
+		}
+		view.Files = append(view.Files, FileInfo{
+			Name:     rel,
+			Bytes:    info.Size(),
+			Lines:    lines,
+			Modified: info.ModTime().UTC().Format(time.RFC3339),
+		})
+	}
+	if s.ServiceStatus != nil {
+		text, err := s.ServiceStatus(ctx)
+		if err != nil {
+			view.ServiceError = err.Error()
+		} else {
+			view.Service = strings.TrimSpace(text)
+		}
+	}
+	return view, nil
+}
+
+// Health читает /metrics. Это единственная проверка живости, которую отдаёт API v5.3.4.
+func (s *Service) Health(ctx context.Context) (HealthView, error) {
+	view := HealthView{API: "http://127.0.0.1:9099/metrics"}
+	if s.API != nil && s.API.BaseURL != "" {
+		view.API = strings.TrimRight(s.API.BaseURL, "/") + "/metrics"
+	}
+	summary, err := s.Metrics(ctx)
+	if err != nil {
+		view.OK = false
+		view.Detail = err.Error()
+		return view, nil
+	}
+	view.OK = true
+	view.Detail = "GET /metrics ответил"
+	view.Summary = &summary
+	return view, nil
+}
+
+// Metrics скачивает и сжимает Prometheus-текст.
+func (s *Service) Metrics(ctx context.Context) (metrics.Summary, error) {
+	if s.API == nil {
+		return metrics.Summary{}, fmt.Errorf("адрес API mosdns не задан")
+	}
+	body, err := s.API.Metrics(ctx)
+	if err != nil {
+		return metrics.Summary{}, err
+	}
+	samples, err := metrics.Parse(strings.NewReader(string(body)))
+	if err != nil {
+		return metrics.Summary{}, err
+	}
+	return metrics.Summarize(samples), nil
+}
+
+func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool, build func() ([]runtime.Change, error)) (ChangeResult, error) {
+	if dryRun {
+		changes, err := build()
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		return ChangeResult{
+			DryRun:  true,
+			Files:   relsOf(changes),
+			Preview: previewOf(changes),
+			Message: "план без записи на диск",
+		}, nil
+	}
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("изменение не применено: передайте confirm=true или dry_run=true")
+	}
+	if reload {
+		if err := s.requireReload(); err != nil {
+			return ChangeResult{}, err
+		}
+	}
+	if s.Check == nil {
+		return ChangeResult{}, fmt.Errorf("проверка конфигурации не настроена")
+	}
+	unlock, err := runtime.Lock(s.Dir)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer unlock()
+	changes, err := build()
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	return s.commitLocked(ctx, reload, changes)
+}
+
+func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runtime.Change) (ChangeResult, error) {
+	result := ChangeResult{Files: relsOf(changes), Preview: previewOf(changes)}
+	backups, err := runtime.ApplyLocked(ctx, s.Dir, s.Check, changes)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	result.Applied = true
+	result.Backups = backups
+	if !reload {
+		_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
+		result.Message = "файлы записаны, mosdns-ctl check прошёл; служба не перезагружалась"
+		return result, nil
+	}
+	if err := s.reloadVerified(ctx); err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
+			return result, fmt.Errorf("%w; откат не удался: %v", err, rerr)
+		}
+		result.Applied = false
+		if rerr := s.reloadVerified(rctx); rerr != nil {
+			return result, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %v", err, rerr)
+		}
+		return result, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
+	}
+	result.Reloaded = true
+	_ = runtime.SaveLastGood(s.Dir)
+	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
+	result.Message = "файлы записаны, проверка прошла, служба перезагружена"
+	return result, nil
+}
+
+func countLinesFile(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	buf := make([]byte, 32*1024)
+	lines := 0
+	var lastByte byte
+	hasData := false
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			hasData = true
+			chunk := buf[:n]
+			lines += bytes.Count(chunk, []byte{'\n'})
+			lastByte = chunk[n-1]
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return 0, err
+		}
+	}
+	if hasData && lastByte != '\n' {
+		lines++
+	}
+	return lines, nil
+}
+
+func (s *Service) requireReload() error {
+	if s.Reloader == nil {
+		return fmt.Errorf("перезагрузка не настроена: нет mosdns-ctl")
+	}
+	if s.Check == nil {
+		return fmt.Errorf("проверка конфигурации не настроена")
+	}
+	if s.API == nil {
+		return fmt.Errorf("после reload нечем проверить /metrics")
+	}
+	return nil
+}
+
+func (s *Service) reloadVerified(ctx context.Context) error {
+	if err := s.Reloader.Reload(ctx); err != nil {
+		return err
+	}
+	if err := s.API.Ready(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) read(rel string) ([]byte, error) {
+	if s.Dir == "" {
+		return nil, fmt.Errorf("каталог конфигурации не задан")
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, rel))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
+	return data, nil
+}
+
+func relsOf(changes []runtime.Change) []string {
+	out := make([]string, 0, len(changes))
+	for _, change := range changes {
+		out = append(out, change.Rel)
+	}
+	return out
+}
+
+func previewOf(changes []runtime.Change) map[string]string {
+	out := make(map[string]string, len(changes))
+	for _, change := range changes {
+		out[change.Rel] = string(change.Data)
+	}
+	return out
+}

@@ -1,0 +1,3 @@
+# Сети, PTR-запросы которых mosdns отвечает сам (из generated/ptr-home.txt, строится
+# из hosts-home.txt командой mosdns-ctl gen-ptr). Нет записи -> NXDOMAIN.
+10.10.10.0/24

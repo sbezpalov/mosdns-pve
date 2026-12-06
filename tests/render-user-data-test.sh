@@ -1,0 +1,195 @@
+#!/bin/bash
+# Проверяет параметры клона без Proxmox и без доступа к сети.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin" || true
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+printf '%s comment: [example] # comment\n' "$KEY" > "$WORK/key.pub"
+cat > "$WORK/params.env" <<'PARAMS'
+MOSDNS_VERSION=v5.1.2
+LOCAL_DNS="192.0.2.1 tcp://192.0.2.2"
+PTR_NETS="192.0.2.0/24 198.51.100.0/24"
+BLOCK_AAAA=yes
+ENABLE_LAN_ZONE=yes
+VLAN_TAG=20
+VM_NAMESERVER=192.0.2.53
+SEARCH_DOMAIN="office.example home.arpa"
+PARAMS
+
+mkdir -p "$WORK/bin" "$WORK/snippets"
+export MOCK_PVE_SNIPPETS="$WORK/snippets" MOCK_PVE_CALLS="$WORK/pve-calls"
+export MOCK_IMAGE="$WORK/test-image.qcow2"
+printf 'fixture for checksum verification\n' > "$MOCK_IMAGE"
+cat > "$WORK/bin/qm" <<'SH'
+#!/bin/sh
+printf 'qm %s\n' "$*" >> "$MOCK_PVE_CALLS"
+case "$1" in
+  config)
+    if [ "$2" = 9053 ]; then printf 'template: 1\n'
+    else printf 'net0: virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=10\n'; fi ;;
+  status) exit 1 ;;
+  create|clone|set|template) ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$WORK/bin/pvesm" <<'SH'
+#!/bin/sh
+printf 'pvesm %s\n' "$*" >> "$MOCK_PVE_CALLS"
+case "$1" in
+  status) printf 'Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n' ;;
+  path) printf '%s/%s\n' "$MOCK_PVE_SNIPPETS" "${2##*/}" ;;
+  *) exit 2 ;;
+esac
+SH
+printf '#!/bin/sh\nprintf "0\\n"\n' > "$WORK/bin/id"
+printf '#!/bin/sh\nprintf "0 700\\n"\n' > "$WORK/bin/stat"
+cat > "$WORK/bin/qemu-img" <<'SH'
+#!/bin/sh
+cat <<'JSON'
+{
+    "children": [
+        {
+            "name": "file",
+            "info": {
+                "virtual-size": 160235520,
+                "format": "file"
+            }
+        }
+    ],
+    "virtual-size": 2147483648,
+    "format": "qcow2"
+}
+JSON
+SH
+cat > "$WORK/bin/curl" <<'SH'
+#!/bin/sh
+printf 'curl %s\n' "$*" >> "$MOCK_PVE_CALLS"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    https://*/cloud/)
+      printf '<a href="alpine-3.25.0-x86_64-cloudinit-r0.qcow2">image</a>\n'; exit ;;
+    https://*.qcow2.sha512)
+      sha512sum "$MOCK_IMAGE"; exit ;;
+    https://*.qcow2)
+      [ "$2" = -o ] && cp "$MOCK_IMAGE" "$3"; exit ;;
+  esac
+  shift
+done
+exit 2
+SH
+chmod +x "$WORK/bin/"*
+export PATH="$WORK/bin:$PATH"
+
+deploy() {
+  "$ROOT/deploy-clone.sh" --params "$WORK/params.env" \
+    --vmid 153 --ssh-key-file "$WORK/key.pub" "$@"
+}
+
+snippet=$MOCK_PVE_SNIPPETS/mosdns-user-data-153.yaml
+extract() {
+  awk -v file="$1" '$1 == "-" && $2 == "path:" { found = $3 == file }
+    found && $1 == "content:" { print $2; exit }' "$snippet" | tr -d "'" | base64 -d
+}
+
+dry_run() {
+  WORKDIR="$WORK/unused" "$@" --dry-run --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub" > "$WORK/preview"
+  grep -Fq '[dry-run] qm' "$WORK/preview" || fail "не показаны команды PVE"
+  [ ! -e "$WORK/unused" ] && [ ! -e "$MOCK_PVE_CALLS" ] && [ ! -e "$snippet" ] \
+    || fail "dry-run вызвал PVE или изменил файлы"
+}
+dry_run "$ROOT/build-template.sh"
+dry_run "$ROOT/deploy-clone.sh" --vmid 153 --start
+grep -Fq '[dry-run] qm start 153' "$WORK/preview" || fail "не показан запуск VM"
+
+mkdir "$WORK/cache"
+WORKDIR="$WORK/cache" "$ROOT/build-template.sh" --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
+cmp "$MOCK_IMAGE" "$WORK/cache/alpine-3.25.0-x86_64-cloudinit-r0.qcow2" || fail "в кеше нет проверенного образа"
+grep -Fxq 'qm template 9053' "$MOCK_PVE_CALLS" || fail "шаблон не создан"
+if grep -Eq '^qm (disk resize|resize) ' "$MOCK_PVE_CALLS"; then
+  fail "размер backend-файла принят за виртуальный размер диска"
+fi
+[ -s "$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9053.yaml" ] || fail "нет сниппета шаблона"
+
+deploy
+grep -Fq -- '--net0 virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=20' "$MOCK_PVE_CALLS" \
+  || fail "VLAN из файла должен сохранять остальные параметры интерфейса"
+grep -Fq -- "- '$KEY'" "$snippet" || fail "SSH-ключ должен быть одним YAML-скаляром без комментария"
+grep -Fq '"v5.1.2"' "$snippet" || fail "потеряна версия из --params"
+grep -Fxq 'manage_resolv_conf: true' "$snippet" || fail "не включена настройка DNS Alpine"
+grep -Fxq "    - '192.0.2.53'" "$snippet" || fail "потерян VM_NAMESERVER из --params"
+grep -Fxq "    - 'office.example'" "$snippet" || fail "потерян первый SEARCH_DOMAIN"
+grep -Fxq "    - 'home.arpa'" "$snippet" || fail "потерян второй SEARCH_DOMAIN"
+extract /etc/mosdns/conf.d/forward-local.yaml > "$WORK/forward"
+grep -Fq 'addr: 192.0.2.1' "$WORK/forward" || fail "потерян первый DNS из --params"
+grep -Fq 'addr: tcp://192.0.2.2' "$WORK/forward" || fail "потерян второй DNS из --params"
+grep -Fxq '198.51.100.0/24' <<< "$(extract /etc/mosdns/ptr-nets.txt)" || fail "потеряна PTR-сеть из --params"
+extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" - \
+  || fail "потеряна политика AAAA из --params"
+grep -Eq '^wb\.lan[[:space:]]' <<< "$(extract /etc/mosdns/hosts-home.txt)" || fail "не включена зона .lan из --params"
+
+printf 'custom.home.arpa 198.51.100.7\n' > "$WORK/custom-hosts"
+deploy --mosdns-version v5.3.4 --block-aaaa no --local-dns 203.0.113.1 --hosts-file "$WORK/custom-hosts" \
+  --bridge vmbr2 --vlan '' --nameserver 203.0.113.53
+grep -Eq -- '--net0 virtio=02:00:00:00:00:53,firewall=1,mtu=1450,bridge=vmbr2$' "$MOCK_PVE_CALLS" \
+  || fail "флаги моста и пустого VLAN не применены"
+grep -Fq '"v5.3.4"' "$snippet" || fail "флаг версии не переопределил --params"
+grep -Fxq "    - '203.0.113.53'" "$snippet" || fail "флаг --nameserver не переопределил --params"
+grep -Fq 'addr: 203.0.113.1' <<< "$(extract /etc/mosdns/conf.d/forward-local.yaml)" || fail "потерян флаг --local-dns"
+extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" - \
+  || fail "флаг --block-aaaa не переопределил --params"
+extract /etc/mosdns/hosts-home.txt | cmp "$WORK/custom-hosts" - || fail "потерян флаг --hosts-file"
+
+cp "$snippet" "$WORK/expected.yaml"
+if deploy --mosdns-version v4.0.0; then fail "принята версия вне ветки v5"; fi
+cmp "$WORK/expected.yaml" "$snippet" || fail "ошибка затронула существующий сниппет"
+
+(
+  export PVE_KIT_ROOT=$ROOT
+  # shellcheck source=lib/host-common.sh
+  source "$ROOT/lib/host-common.sh"
+  unset HOSTS_FILE WORKDIR
+  PARAMS_FILE=$WORK/literal.env
+  # shellcheck disable=SC2016  # Проверяется буквальная строка.
+  literal='$(touch${IFS}params-executed)'
+  printf '%s\r\n' 'WORKDIR="path with spaces" # comment' "HOSTS_FILE=$literal" > "$PARAMS_FILE"
+  cd "$WORK"
+  load_params
+  [ "$WORKDIR" = 'path with spaces' ] || fail "не прочитано значение в кавычках"
+  [ "$HOSTS_FILE" = "$literal" ] || fail "параметр должен быть литеральным"
+  [ ! -e params-executed ] || fail "выполнена команда из файла параметров"
+)
+if WORKDIR=$WORK "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/missing.env" --vmid 153; then
+  fail "отсутствующий --params принят"
+fi
+
+# Пустой SEARCH_DOMAIN, CRLF HOSTS_FILE и проверка YAML
+printf 'wb.home.arpa 10.10.10.2\r\n' > "$WORK/crlf-hosts"
+cat > "$WORK/empty-search.env" <<'PARAMS'
+SEARCH_DOMAIN=""
+HOSTS_FILE=""
+PARAMS
+SEARCH_DOMAIN="" HOSTS_FILE="$WORK/crlf-hosts" "$ROOT/build-template.sh" --dry-run --params "$WORK/empty-search.env" --ssh-key-file "$WORK/key.pub" > "$WORK/tpl-empty-sd"
+if grep -Fq -- '--searchdomain' "$WORK/tpl-empty-sd"; then
+  fail "пустой SEARCH_DOMAIN не должен передавать --searchdomain в build-template"
+fi
+SEARCH_DOMAIN="" HOSTS_FILE="$WORK/crlf-hosts" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/empty-search.env" --vmid 154 --ssh-key-file "$WORK/key.pub" > "$WORK/clone-empty-sd"
+grep -Fq -- '--delete searchdomain' "$WORK/clone-empty-sd" || fail "пустой SEARCH_DOMAIN должен передавать --delete searchdomain в deploy-clone"
+if PTR_NETS="999.0.0.1/24" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/empty-search.env" --vmid 154 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "принят некорректный PTR_NETS"
+fi
+if VM_IP="010.0.0.1" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/empty-search.env" --vmid 154 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "принят IPv4 с ведущим нулём"
+fi
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+  python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$snippet"
+fi
+printf 'Проверка cloud-init пройдена.\n'

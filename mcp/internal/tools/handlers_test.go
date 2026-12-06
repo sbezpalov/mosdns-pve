@@ -1,0 +1,560 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
+)
+
+const configFixture = `# API только локально.
+api:
+  http: "127.0.0.1:9099"
+plugins:
+  - tag: udp_server
+    type: udp_server
+    args:
+      listen: "0.0.0.0:53"
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      listen: "0.0.0.0:53"
+`
+
+const localFixture = `plugins:
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: local_1
+          addr: 10.10.10.1
+`
+
+const adFixture = `plugins:
+  - tag: forward_ad
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: ad_1
+          addr: 172.16.50.1
+`
+
+func TestToolsAgainstMockAPI(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.yaml", configFixture)
+	write("hosts-home.txt", "dns.home.arpa  10.10.10.53\nwb.home.arpa  10.10.10.2\n")
+	write("local-zones.txt", "home.arpa\n#lan: lan\n")
+	write("ptr-nets.txt", "# сети\n10.10.10.0/24\n")
+	write("allow-domains.txt", "# белый\naqara.com\n")
+	write("force-block.txt", "metrics.apple.com\n")
+	write("extra-block.txt", "# свои\n")
+	write("extra-ru.txt", "# ru\n")
+	write("ad-zones.txt", "# AD-зоны\ncorp.example\n")
+	write("conf.d/forward-local.yaml", localFixture)
+	write("conf.d/forward-ad.yaml", adFixture)
+	write("conf.d/forward-foreign.yaml", `plugins:
+  - tag: forward_doh
+    type: forward
+    args:
+      upstreams:
+        - tag: cloudflare_doh
+          addr: https://cloudflare-dns.com/dns-query
+          dial_addr: 1.1.1.1
+  - tag: forward_dot
+    type: forward
+    args:
+      upstreams:
+        - tag: cloudflare_dot
+          addr: tls://one.one.one.one
+          dial_addr: 1.1.1.1
+`)
+	metricsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = ioWrite(w, "mosdns_cache_query_total{tag=\"cache_main\"} 10\nmosdns_cache_hit_total{tag=\"cache_main\"} 4\nmosdns_metrics_collector_query_total{name=\"main\"} 10\n")
+	}))
+	t.Cleanup(metricsSrv.Close)
+
+	checks := 0
+	reloads := 0
+	service := &Service{
+		Dir: dir,
+		API: &mosdnsapi.Client{BaseURL: metricsSrv.URL, HTTP: metricsSrv.Client()},
+		Check: checkFunc(func(context.Context, string) error {
+			checks++
+			return nil
+		}),
+		Reloader: reloadFunc(func(context.Context) error {
+			reloads++
+			return nil
+		}),
+		ServiceStatus: func(context.Context) (string, error) {
+			return "mosdns started", nil
+		},
+	}
+	session := startSession(t, service)
+	ctx := context.Background()
+
+	health := call[HealthView](t, ctx, session, "mosdns_health", nil)
+	if !health.OK || health.Summary == nil || health.Summary.Queries != 10 || health.Summary.CacheHits != 4 {
+		t.Fatalf("health %+v", health)
+	}
+	gotMetrics := call[metricsSummary](t, ctx, session, "mosdns_metrics", nil)
+	if gotMetrics.Summary.CacheHitRatio != 0.4 {
+		t.Fatalf("metrics %+v", gotMetrics.Summary)
+	}
+	routes := call[RoutesView](t, ctx, session, "mosdns_show_routes", nil)
+	if len(routes.Upstreams) != 4 {
+		t.Fatalf("routes %+v", routes.Upstreams)
+	}
+	forwardZones := call[ForwardZonesView](t, ctx, session, "mosdns_show_forward_zones", nil)
+	if len(forwardZones.Zones) != 1 || forwardZones.Zones[0] != "corp.example" {
+		t.Fatalf("forward zones %+v", forwardZones)
+	}
+	if len(forwardZones.Upstreams) != 1 || forwardZones.Upstreams[0].Addr != "172.16.50.1" {
+		t.Fatalf("forward upstreams %+v", forwardZones.Upstreams)
+	}
+	status := call[StatusView](t, ctx, session, "mosdns_status", nil)
+	if status.Service != "mosdns started" || status.Listen == nil || status.Listen.API != "127.0.0.1:9099" {
+		t.Fatalf("status %+v", status)
+	}
+	hosts := call[HostView](t, ctx, session, "mosdns_show_hosts", nil)
+	if len(hosts.Hosts) != 2 || !strings.Contains(hosts.PTRPreview, "53.10.10.10.in-addr.arpa") {
+		t.Fatalf("hosts %+v", hosts)
+	}
+
+	dry := call[ChangeResult](t, ctx, session, "mosdns_set_host", map[string]any{
+		"action": "add", "name": "ha.home.arpa", "ip": "10.10.10.3", "dry_run": true,
+	})
+	if !dry.DryRun || dry.Applied {
+		t.Fatalf("dry_run %+v", dry)
+	}
+	if strings.Contains(readFile(t, dir, "hosts-home.txt"), "ha.home.arpa") {
+		t.Fatal("dry_run записал файл")
+	}
+	if _, failed := callErr(t, ctx, session, "mosdns_set_host", map[string]any{
+		"action": "add", "name": "ha.home.arpa", "ip": "10.10.10.3",
+	}); !failed {
+		t.Fatal("запись без confirm прошла")
+	}
+	if _, failed := callErr(t, ctx, session, "mosdns_set_host", map[string]any{
+		"action": "add", "name": "ha.home.arpa", "ip": "999.1.1.1", "confirm": true,
+	}); !failed {
+		t.Fatal("плохой IP принят")
+	}
+	if strings.Contains(readFile(t, dir, "hosts-home.txt"), "ha.home.arpa") {
+		t.Fatal("отклонённый вызов записал файл")
+	}
+
+	added := call[ChangeResult](t, ctx, session, "mosdns_set_host", map[string]any{
+		"action": "add", "name": "ha.home.arpa", "ip": "10.10.10.3", "confirm": true,
+	})
+	if !added.Applied || added.Reloaded {
+		t.Fatalf("add %+v", added)
+	}
+	body := readFile(t, dir, "hosts-home.txt")
+	if !strings.Contains(body, "ha.home.arpa") || !strings.Contains(body, "wb.home.arpa") {
+		t.Fatalf("hosts после записи:\n%s", body)
+	}
+	ptr := readFile(t, dir, "generated/ptr-home.txt")
+	if !strings.Contains(ptr, "3.10.10.10.in-addr.arpa. 300 IN PTR ha.home.arpa.") {
+		t.Fatalf("PTR:\n%s", ptr)
+	}
+	if checks == 0 {
+		t.Fatal("проверка конфигурации не вызывалась")
+	}
+
+	service.Check = checkFunc(func(context.Context, string) error {
+		return errors.New("проба не взлетела")
+	})
+	if _, failed := callErr(t, ctx, session, "mosdns_set_host", map[string]any{
+		"action": "update", "name": "ha.home.arpa", "ip": "10.10.10.8", "confirm": true,
+	}); !failed {
+		t.Fatal("сбой проверки не вернулся клиенту")
+	}
+	if strings.Contains(readFile(t, dir, "hosts-home.txt"), "10.10.10.8") {
+		t.Fatal("после сбоя проверки новый адрес остался на диске")
+	}
+
+	rules := call[RuleView](t, ctx, session, "mosdns_list_rules", map[string]any{"list": "allow"})
+	if len(rules.Domains) != 1 || rules.Domains[0] != "aqara.com" {
+		t.Fatalf("rules %+v", rules)
+	}
+	service.Check = checkFunc(func(context.Context, string) error { return nil })
+	blocked := call[ChangeResult](t, ctx, session, "mosdns_set_rule", map[string]any{
+		"list": "extra_block", "action": "add", "domain": "tracker.example", "confirm": true,
+	})
+	if !blocked.Applied || !strings.Contains(readFile(t, dir, "extra-block.txt"), "tracker.example") {
+		t.Fatalf("block %+v", blocked)
+	}
+
+	upstream := call[ChangeResult](t, ctx, session, "mosdns_set_upstream", map[string]any{
+		"group": "local", "action": "add", "tag": "local_2", "addr": "77.88.8.8", "confirm": true,
+	})
+	if !upstream.Applied || !strings.Contains(readFile(t, dir, "conf.d/forward-local.yaml"), "77.88.8.8") {
+		t.Fatalf("upstream %+v\n%s", upstream, readFile(t, dir, "conf.d/forward-local.yaml"))
+	}
+
+	zoneRes := call[ChangeResult](t, ctx, session, "mosdns_set_forward_zone", map[string]any{
+		"action": "add", "zone": "50.16.172.in-addr.arpa", "confirm": true,
+	})
+	if !zoneRes.Applied || !strings.Contains(readFile(t, dir, "ad-zones.txt"), "50.16.172.in-addr.arpa") {
+		t.Fatalf("forward_zone %+v\n%s", zoneRes, readFile(t, dir, "ad-zones.txt"))
+	}
+	if _, failed := callErr(t, ctx, session, "mosdns_set_forward_zone", map[string]any{
+		"action": "delete", "zone": "nope.example", "confirm": true,
+	}); !failed {
+		t.Fatal("удаление отсутствующей зоны прошло")
+	}
+	adUpstream := call[ChangeResult](t, ctx, session, "mosdns_set_upstream", map[string]any{
+		"group": "ad", "action": "add", "tag": "ad_2", "addr": "172.16.50.2", "confirm": true,
+	})
+	if !adUpstream.Applied || !strings.Contains(readFile(t, dir, "conf.d/forward-ad.yaml"), "172.16.50.2") {
+		t.Fatalf("ad upstream %+v\n%s", adUpstream, readFile(t, dir, "conf.d/forward-ad.yaml"))
+	}
+
+	listen := call[ChangeResult](t, ctx, session, "mosdns_set_listen", map[string]any{
+		"listen": "10.10.10.53:53", "confirm": true,
+	})
+	if !listen.Applied {
+		t.Fatalf("listen %+v", listen)
+	}
+	cfg := readFile(t, dir, "config.yaml")
+	if !strings.Contains(cfg, "10.10.10.53:53") || !strings.Contains(cfg, "127.0.0.1:9099") || !strings.Contains(cfg, "# API только локально.") {
+		t.Fatalf("config.yaml:\n%s", cfg)
+	}
+
+	reloaded := call[ChangeResult](t, ctx, session, "mosdns_reload", map[string]any{"confirm": true})
+	if !reloaded.Reloaded || reloads == 0 {
+		t.Fatalf("reload %+v calls=%d", reloaded, reloads)
+	}
+
+	ptrRes := call[ChangeResult](t, ctx, session, "mosdns_set_ptr_net", map[string]any{
+		"action": "add", "cidr": "192.168.50.0/24", "confirm": true,
+	})
+	if !ptrRes.Applied || !strings.Contains(readFile(t, dir, "ptr-nets.txt"), "192.168.50.0/24") {
+		t.Fatalf("ptr_net %+v", ptrRes)
+	}
+	listenView := call[storeListenView](t, ctx, session, "mosdns_show_listen", nil)
+	if listenView.UDP != "10.10.10.53:53" || listenView.API != "127.0.0.1:9099" {
+		t.Fatalf("show_listen %+v", listenView)
+	}
+	clearUpstream := call[ChangeResult](t, ctx, session, "mosdns_set_upstream", map[string]any{
+		"group": "doh", "action": "update", "tag": "cloudflare_doh",
+		"addr": "https://cloudflare-dns.com/dns-query", "clear_dial_addr": true, "confirm": true,
+	})
+	foreignText := readFile(t, dir, "conf.d/forward-foreign.yaml")
+	if !clearUpstream.Applied || strings.Count(foreignText, "dial_addr") != 1 {
+		t.Fatalf("clear_dial_addr %+v\n%s", clearUpstream, foreignText)
+	}
+}
+
+type storeListenView struct {
+	API string `json:"api"`
+	UDP string `json:"udp"`
+	TCP string `json:"tcp"`
+}
+
+type checkFunc func(context.Context, string) error
+
+func (f checkFunc) Check(ctx context.Context, dir string) error { return f(ctx, dir) }
+
+type reloadFunc func(context.Context) error
+
+func (f reloadFunc) Reload(ctx context.Context) error { return f(ctx) }
+
+func startSession(t *testing.T, service *Service) *mcp.ClientSession {
+	t.Helper()
+	ctx := context.Background()
+	server := NewServer(service)
+	left, right := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, left, nil); err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(ctx, right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func call[T any](t *testing.T, ctx context.Context, session *mcp.ClientSession, name string, args map[string]any) T {
+	t.Helper()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if res.IsError {
+		t.Fatalf("%s: %+v", name, res.Content)
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("%s decode %s: %v", name, raw, err)
+	}
+	return out
+}
+
+func callErr(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string, args map[string]any) (*mcp.CallToolResult, bool) {
+	t.Helper()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return res, true
+	}
+	return res, res.IsError
+}
+
+func readFile(t *testing.T, dir, rel string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(dir, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func ioWrite(w http.ResponseWriter, body string) (int, error) {
+	return w.Write([]byte(body))
+}
+
+func TestReloadRestoresFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts-home.txt")
+	const original = "dns.home.arpa  10.10.10.53\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	metricsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = ioWrite(w, "# HELP mosdns_up up\n")
+	}))
+	t.Cleanup(metricsSrv.Close)
+	attempts := 0
+	service := &Service{
+		Dir: dir,
+		API: &mosdnsapi.Client{BaseURL: metricsSrv.URL, HTTP: metricsSrv.Client()},
+		Check: checkFunc(func(context.Context, string) error {
+			return nil
+		}),
+		Reloader: reloadFunc(func(context.Context) error {
+			attempts++
+			if attempts == 1 {
+				if err := os.WriteFile(path, []byte("broken.home.arpa  10.10.10.99\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return errors.New("служба не подтвердила готовность")
+			}
+			return nil
+		}),
+	}
+	_, err := service.Reload(context.Background(), false, true)
+	if err == nil {
+		t.Fatal("сбой reload не вернулся")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != original {
+		t.Fatalf("после отката файл %q, попыток reload %d", body, attempts)
+	}
+	if attempts != 2 {
+		t.Fatalf("повторный reload после отката не выполнен: %d", attempts)
+	}
+}
+
+func TestReloadRestoresLastGoodAndConcurrentSetRule(t *testing.T) {
+	dir := t.TempDir()
+	for rel, content := range map[string]string{
+		"config.yaml":                 configFixture,
+		"hosts-home.txt":              "dns.home.arpa  10.10.10.53\n",
+		"local-zones.txt":             "home.arpa\n",
+		"ptr-nets.txt":                "10.10.10.0/24\n",
+		"allow-domains.txt":           "aqara.com\n",
+		"force-block.txt":             "metrics.apple.com\n",
+		"extra-block.txt":             "# block\n",
+		"extra-ru.txt":                "# ru\n",
+		"conf.d/forward-local.yaml":   localFixture,
+		"conf.d/forward-foreign.yaml": "plugins:\n  - tag: forward_doh\n    type: forward\n    args:\n      upstreams:\n        - tag: cf\n          addr: https://cloudflare-dns.com/dns-query\n",
+		"conf.d/aaaa-policy.yaml":     "plugins:\n  - tag: aaaa_policy\n    type: sequence\n    args:\n      - exec: noop\n",
+		"generated/ptr-home.txt":      "53.10.10.10.in-addr.arpa. 300 IN PTR dns.home.arpa.\n",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metricsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = ioWrite(w, "# HELP mosdns_up up\n")
+	}))
+	t.Cleanup(metricsSrv.Close)
+
+	failFirstReload := false
+	service := &Service{
+		Dir:   dir,
+		API:   &mosdnsapi.Client{BaseURL: metricsSrv.URL, HTTP: metricsSrv.Client()},
+		Check: checkFunc(func(context.Context, string) error { return nil }),
+		Reloader: reloadFunc(func(context.Context) error {
+			if failFirstReload {
+				failFirstReload = false
+				return errors.New("reload broken")
+			}
+			return nil
+		}),
+	}
+	if _, err := service.Reload(context.Background(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SetHost(context.Background(), "add", "temp.home.arpa", "10.10.10.44", false, true, false); err != nil {
+		t.Fatal(err)
+	}
+	failFirstReload = true
+	if _, err := service.Reload(context.Background(), false, true); err == nil {
+		t.Fatal("ожидалась ошибка reload")
+	}
+	if strings.Contains(readFile(t, dir, "hosts-home.txt"), "temp.home.arpa") {
+		t.Fatal("mosdns_reload не откатил staged-изменение до last-good")
+	}
+
+	var wg sync.WaitGroup
+	for _, dom := range []string{"one.example", "two.example", "three.example", "four.example"} {
+		dom := dom
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := service.SetRule(context.Background(), "extra_block", "add", dom, false, true, false); err != nil {
+				t.Errorf("concurrent SetRule(%s): %v", dom, err)
+			}
+		}()
+	}
+	wg.Wait()
+	finalBlock := readFile(t, dir, "extra-block.txt")
+	for _, dom := range []string{"one.example", "two.example", "three.example", "four.example"} {
+		if !strings.Contains(finalBlock, dom) {
+			t.Fatalf("потеряно обновление %s при конкурентной записи:\n%s", dom, finalBlock)
+		}
+	}
+
+	// Проверка отката при отменённом контексте (rollback использует WithoutCancel).
+	cctx, cancel := context.WithCancel(context.Background())
+	rollbackReloaded := false
+	service.Reloader = reloadFunc(func(ctx context.Context) error {
+		if !rollbackReloaded {
+			cancel()
+			rollbackReloaded = true
+			return errors.New("упало с отменой контекста")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	})
+	res, err := service.SetRule(cctx, "extra_block", "add", "cancel.example", false, true, true)
+	if err == nil || res.Applied {
+		t.Fatalf("ожидался откат с Applied=false: res=%+v err=%v", res, err)
+	}
+	if strings.Contains(readFile(t, dir, "extra-block.txt"), "cancel.example") {
+		t.Fatal("отменённый запрос не откатил файл")
+	}
+}
+
+func TestForwardZonesWithoutADFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("local-zones.txt", "home.arpa\n")
+	write("allow-domains.txt", "# белый\n")
+	write("force-block.txt", "# block\n")
+	write("extra-block.txt", "# block\n")
+	write("extra-ru.txt", "# ru\n")
+	write("conf.d/forward-local.yaml", localFixture)
+	write("conf.d/forward-foreign.yaml", `plugins:
+  - tag: forward_doh
+    type: forward
+    args:
+      upstreams:
+        - tag: cloudflare_doh
+          addr: https://cloudflare-dns.com/dns-query
+`)
+	service := &Service{Dir: dir}
+
+	routes, err := service.ShowRoutes(context.Background())
+	if err != nil {
+		t.Fatalf("show_routes без ad-файлов: %v", err)
+	}
+	for _, up := range routes.Upstreams {
+		if up.Group == "ad" {
+			t.Fatalf("upstream ad без файла: %+v", up)
+		}
+	}
+	view, err := service.ShowForwardZones(context.Background())
+	if err != nil {
+		t.Fatalf("show_forward_zones без ad-файлов: %v", err)
+	}
+	if len(view.Zones) != 0 || len(view.Upstreams) != 0 {
+		t.Fatalf("ожидались пустые списки: %+v", view)
+	}
+	if !strings.Contains(view.Note, "появится после обновления конфигурации комплекта") {
+		t.Fatalf("note %+v", view)
+	}
+
+	write("conf.d/forward-ad.yaml", adFixture)
+	view, err = service.ShowForwardZones(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Upstreams) != 1 || view.Upstreams[0].Group != "ad" || view.Upstreams[0].Addr != "172.16.50.1" {
+		t.Fatalf("upstreams ad: %+v", view.Upstreams)
+	}
+	routes, err = service.ShowRoutes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, up := range routes.Upstreams {
+		if up.Group == "ad" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("routes без upstream ad: %+v", routes.Upstreams)
+	}
+}

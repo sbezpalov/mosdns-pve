@@ -1,0 +1,9 @@
+/var/log/mosdns-mcp/mosdns-mcp.log {
+    weekly
+    rotate 4
+    maxsize 20M
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

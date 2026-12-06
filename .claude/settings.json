@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "//": "Командные настройки Claude Code для mosdns-pve. Личные — settings.local.json (не коммитить). Запреты — ограждение, а не песочница: см. .claude/README.md.",
+  "permissions": {
+    "allow": ["Read", "Edit"],
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(params.env)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/.ssh/**)",
+      "Read(**/.aws/**)",
+      "Read(**/.kube/**)",
+      "Bash(rm -rf:*)",
+      "Bash(rm -fr:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(qm destroy:*)",
+      "Bash(qm rollback:*)"
+    ]
+  }
+}

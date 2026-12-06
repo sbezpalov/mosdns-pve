@@ -1,0 +1,12 @@
+# Только для tests/local-test.sh: на тестовой машине исходящий UDP/53 может быть закрыт,
+# поэтому «локальный резолвер» здесь — Яндекс DNS по DoH. В боевой конфигурации
+# используется conf.d/forward-local.yaml (обычный UDP).
+plugins:
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 1
+      upstreams:
+        - tag: yandex_doh_test
+          addr: https://common.dot.dns.yandex.net/dns-query
+          dial_addr: 77.88.8.8

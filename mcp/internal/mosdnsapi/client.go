@@ -1,0 +1,109 @@
+// Package mosdnsapi читает HTTP API mosdns. В v5.3.4 для наблюдения есть GET /metrics.
+// Смена конфигурации, маршрутов и адреса через этот API не выполняется.
+package mosdnsapi
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Client ходит только на loopback и только за /metrics.
+type Client struct {
+	BaseURL  string
+	HTTP     *http.Client
+	ReadyFor time.Duration
+}
+
+// ParseBase принимает адрес вида http://127.0.0.1:9099.
+// Другой хост отклоняется: у API нет авторизации.
+func ParseBase(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("API mosdns должен быть http://127.0.0.1:порт")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("API mosdns указывается без пути")
+	}
+	host := u.Hostname()
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", fmt.Errorf("API mosdns остаётся на loopback, получено %s", raw)
+		}
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// Metrics выполняет GET /metrics.
+func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
+	if c == nil || c.BaseURL == "" {
+		return nil, fmt.Errorf("адрес API mosdns не задан")
+	}
+	base, err := ParseBase(c.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/metrics", nil)
+	if err != nil {
+		return nil, err
+	}
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GET /metrics: %w", err)
+	}
+	defer resp.Body.Close()
+	const maxMetricsBytes = 2 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetricsBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxMetricsBytes {
+		return nil, fmt.Errorf("ответ /metrics превышает %d байт", maxMetricsBytes)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET /metrics вернул %s", resp.Status)
+	}
+	if !strings.Contains(string(body), "mosdns_") && !strings.Contains(string(body), "# HELP") {
+		return nil, fmt.Errorf("ответ /metrics не похож на Prometheus")
+	}
+	return body, nil
+}
+
+// Ready повторяет GET /metrics, пока служба не ответит или не выйдет срок.
+func (c *Client) Ready(ctx context.Context) error {
+	deadline := time.Now().Add(c.ReadyFor)
+	var last error
+	for {
+		_, err := c.Metrics(ctx)
+		if err == nil {
+			return nil
+		}
+		last = err
+		if c.ReadyFor <= 0 || time.Now().After(deadline) {
+			return fmt.Errorf("API mosdns не подтвердил /metrics: %w", last)
+		}
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}

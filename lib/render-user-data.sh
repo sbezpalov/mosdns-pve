@@ -1,0 +1,184 @@
+#!/bin/bash
+# Собирает cloud-init user-data (snippet для PVE) из cloud-init/user-data.yaml.tpl и файлов комплекта.
+# Файлы встраиваются в write_files (base64), поэтому снимок самодостаточен.
+#
+# Использование:
+#   lib/render-user-data.sh [--out FILE] [--params FILE] [--hostname NAME] [--ip IP] [--gw IP] [--ssh-key-file FILE]
+# Без --out результат печатается в stdout. Параметры — см. params.env.example.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+export PVE_KIT_ROOT=$ROOT
+# shellcheck source=lib/host-common.sh
+source "$ROOT/lib/host-common.sh"
+
+OUT=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; OUT=$2; shift 2 ;;
+    --params) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; PARAMS_FILE=$2; shift 2 ;;
+    --hostname) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; VM_HOSTNAME=$2; shift 2 ;;
+    --ip) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; VM_IP=$2; shift 2 ;;
+    --gw) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; GATEWAY=$2; shift 2 ;;
+    --ssh-key-file) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; SSH_PUBKEY_FILE=$2; shift 2 ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    *) fail "неизвестный аргумент: $1" ;;
+  esac
+done
+
+need base64 sed awk
+load_params
+validate_params
+PUBKEY=$(read_pubkey)
+
+TMP=$(mktemp -d)
+output_tmp=
+cleanup() {
+  rm -rf "$TMP"
+  if [ -n "$output_tmp" ]; then rm -f -- "$output_tmp"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+STAGE=$TMP/stage
+mkdir -p "$STAGE"
+
+# ---- файлы, зависящие от параметров ----------------------------------------
+hosts_src=${HOSTS_FILE:-$ROOT/mosdns/hosts-home.txt}
+[ -r "$hosts_src" ] || fail "нет файла hosts: $hosts_src"
+cp "$hosts_src" "$STAGE/hosts-home.txt"
+cp "$ROOT/mosdns/local-zones.txt" "$STAGE/local-zones.txt"
+sed -i 's/\r$//' "$STAGE/hosts-home.txt" "$STAGE/local-zones.txt"
+# IP самой VM и шлюза — в служебных записях dns/gw
+sed -i -E \
+  -e "s/^((#lan: )?dns\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$VM_IP/" \
+  -e "s/^((#lan: )?gw\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$GATEWAY/" \
+  "$STAGE/hosts-home.txt"
+if [ "$ENABLE_LAN_ZONE" = yes ]; then
+  sed -i -E 's/^#lan: (.*)$/\1 #lan/' "$STAGE/hosts-home.txt" "$STAGE/local-zones.txt"
+fi
+
+IFS=$' \t' read -r -a ptr_nets_list <<< "$PTR_NETS"
+{
+  echo "# Сети, PTR-запросы которых mosdns отвечает сам (из generated/ptr-home.txt, строится"
+  echo "# из hosts-home.txt командой mosdns-ctl gen-ptr). Нет записи -> NXDOMAIN."
+  for n in "${ptr_nets_list[@]}"; do
+    [ -n "$n" ] && echo "$n"
+  done
+} > "$STAGE/ptr-nets.txt"
+
+IFS=$' \t' read -r -a local_dns_list <<< "$LOCAL_DNS"
+{
+  echo "# Локальные резолверы для российских доменов (сгенерировано из LOCAL_DNS)."
+  echo "plugins:"
+  echo "  - tag: forward_local"
+  echo "    type: forward"
+  echo "    args:"
+  n=${#local_dns_list[@]}
+  conc=2
+  [ "$n" -ge 2 ] || conc=1
+  echo "      concurrent: $conc"
+  echo "      upstreams:"
+  i=0
+  for d in "${local_dns_list[@]}"; do
+    [ -n "$d" ] || continue
+    i=$((i + 1))
+    echo "        - tag: local_$i"
+    echo "          addr: $d"
+  done
+} > "$STAGE/forward-local.yaml"
+
+if [ "$BLOCK_AAAA" = yes ]; then
+  cp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$STAGE/aaaa-policy.yaml"
+else
+  cp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$STAGE/aaaa-policy.yaml"
+fi
+
+# ---- write_files ------------------------------------------------------------
+WF=$TMP/write_files.yaml
+: > "$WF"
+add_file() { # add_file ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
+  local src=$1 dest=$2 mode=$3 encoded
+  [ -r "$src" ] || fail "нет файла комплекта: $src"
+  encoded=$(base64 < "$src" | tr -d '\r\n')
+  {
+    printf '  - path: %s\n' "$dest"
+    printf "    owner: root:root\n"
+    printf "    permissions: '%s'\n" "$mode"
+    printf '    encoding: b64\n'
+    printf "    content: '%s'\n" "$encoded"
+  } >> "$WF"
+}
+
+add_file "$ROOT/config.yaml" /etc/mosdns/config.yaml 0644
+add_file "$STAGE/forward-local.yaml" /etc/mosdns/conf.d/forward-local.yaml 0644
+add_file "$ROOT/mosdns/conf.d/forward-foreign.yaml" /etc/mosdns/conf.d/forward-foreign.yaml 0644
+add_file "$ROOT/mosdns/conf.d/forward-ad.yaml" /etc/mosdns/conf.d/forward-ad.yaml 0644
+add_file "$STAGE/aaaa-policy.yaml" /etc/mosdns/conf.d/aaaa-policy.yaml 0644
+add_file "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" /etc/mosdns/conf.d/aaaa-policy.pass.yaml 0644
+add_file "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" /etc/mosdns/conf.d/aaaa-policy.block.yaml 0644
+add_file "$STAGE/hosts-home.txt" /etc/mosdns/hosts-home.txt 0644
+add_file "$STAGE/local-zones.txt" /etc/mosdns/local-zones.txt 0644
+add_file "$STAGE/ptr-nets.txt" /etc/mosdns/ptr-nets.txt 0644
+for f in allow-domains bogus-ips extra-block extra-ru force-block lan-clients private-nets ad-zones; do
+  add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
+done
+add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644
+for f in ru-domains ads-domains geoip-ru; do
+  add_file "$ROOT/mosdns/lists/$f.txt" "/etc/mosdns/lists/$f.txt" 0644
+done
+add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
+add_file "$ROOT/vm/flatten-dlc.py" /usr/local/lib/mosdns/flatten-dlc.py 0644
+add_file "$ROOT/vm/install-mosdns.sh" /usr/local/sbin/mosdns-install 0755
+add_file "$ROOT/vm/mosdns-ctl.sh" /usr/local/sbin/mosdns-ctl 0755
+add_file "$ROOT/vm/firstboot.sh" /usr/local/sbin/mosdns-firstboot 0755
+add_file "$ROOT/update-lists.sh" /usr/local/sbin/mosdns-update-lists 0755
+add_file "$ROOT/vm/openrc-mosdns" /etc/init.d/mosdns 0755
+add_file "$ROOT/vm/confd-mosdns" /etc/conf.d/mosdns 0644
+add_file "$ROOT/vm/sysctl-mosdns.conf" /etc/sysctl.d/90-mosdns.conf 0644
+add_file "$ROOT/vm/logrotate-mosdns" /etc/logrotate.d/mosdns 0644
+add_file "$ROOT/vm/periodic-mosdns-update-lists" /etc/periodic/daily/mosdns-update-lists 0755
+if [ "$INSTALL_ZABBIX_AGENT" = yes ]; then
+  add_file "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" /etc/zabbix/zabbix_agent2.d/mosdns.conf 0644
+  add_file "$ROOT/zabbix/libexec/mosdns-metrics.sh" /usr/local/libexec/mosdns-metrics.sh 0755
+  add_file "$ROOT/zabbix/install-agent.sh" /usr/local/sbin/mosdns-zabbix-install 0755
+fi
+
+# ---- подстановка в шаблон ----------------------------------------------------
+render() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '@@WRITE_FILES@@') cat "$WF" ;;
+      '@@ZABBIX_RUNCMD@@')
+        if [ "$INSTALL_ZABBIX_AGENT" = yes ]; then
+          printf '  - [ /usr/local/sbin/mosdns-zabbix-install ]\n'
+        fi
+        ;;
+      '@@RESOLV_SEARCH_DOMAINS@@')
+        if [ "${#RESOLVER_SEARCH_DOMAINS[@]}" -gt 0 ]; then
+          printf '  searchdomains:\n'
+          printf "    - '%s'\n" "${RESOLVER_SEARCH_DOMAINS[@]}"
+        fi ;;
+      *)
+        line=${line//@@HOSTNAME@@/$VM_HOSTNAME}
+        line=${line//@@MOSDNS_VERSION@@/$MOSDNS_VERSION}
+        line=${line//@@VM_NAMESERVER@@/$VM_NAMESERVER}
+        if [[ $line == *@@SSH_PUBKEY@@* ]]; then
+          line=${line//@@SSH_PUBKEY@@/$PUBKEY}
+        fi
+        printf '%s\n' "$line"
+        ;;
+    esac
+  done < "$ROOT/cloud-init/user-data.yaml.tpl"
+}
+
+if [ -n "$OUT" ]; then
+  [ ! -d "$OUT" ] || fail "путь user-data указывает на каталог: $OUT"
+  output_tmp=$(mktemp -- "$(dirname -- "$OUT")/.mosdns-user-data.XXXXXX")
+  render > "$output_tmp"
+  mv -fT -- "$output_tmp" "$OUT"
+  msg "user-data записан: $OUT ($(wc -c < "$OUT") байт)"
+else
+  render
+fi

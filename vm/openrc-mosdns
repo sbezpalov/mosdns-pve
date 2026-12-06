@@ -1,0 +1,35 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# OpenRC-сервис mosdns. Работает от пользователя mosdns, порт 53 открыт через
+# sysctl net.ipv4.ip_unprivileged_port_start (см. /etc/sysctl.d/90-mosdns.conf).
+
+name="mosdns"
+description="mosdns DNS router"
+
+command="/usr/local/bin/mosdns"
+command_args="start -c /etc/mosdns/config.yaml -d /etc/mosdns"
+command_user="mosdns:mosdns"
+
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=0
+output_log="/var/log/mosdns/mosdns.log"
+error_log="/var/log/mosdns/mosdns.log"
+rc_ulimit="-n 65535"
+
+depend() {
+	need net
+	after firewall chronyd
+	provide dns
+}
+
+start_pre() {
+	checkpath -d -m 0750 -o mosdns:mosdns /var/lib/mosdns /var/log/mosdns
+	checkpath -f -m 0640 -o mosdns:mosdns /var/log/mosdns/mosdns.log
+	if [ ! -s /etc/mosdns/generated/ptr-home.txt ]; then
+		/usr/local/sbin/mosdns-ctl gen-ptr || return 1
+	fi
+	if [ ! -e /etc/mosdns/state ]; then
+		ln -sfn /var/lib/mosdns /etc/mosdns/state
+	fi
+}

@@ -1,0 +1,26 @@
+# Локальные проверки, повторяющие .github/workflows/checks.yml. Установка: pre-commit install
+# Запуск вручную: pre-commit run --all-files
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: mixed-line-ending
+        args: [--fix=no]
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.37.1
+    hooks:
+      - id: yamllint
+        args: [-c, .yamllint.yaml]
+        files: ^(config\.yaml|mosdns/conf\.d/.*\.yaml|tests/.*\.yaml|zabbix/templates/.*\.yaml|docker/docker-compose.*\.yml|\.github/workflows/.*\.yml|\.pre-commit-config\.yaml|\.yamllint\.yaml)$
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        # Тот же набор файлов и ключ -x, что в шаге «Check shell scripts» в checks.yml
+        args: [-x]
+        types: [file]
+        files: ^(build-template\.sh|deploy-clone\.sh|update-lists\.sh|lib/.*\.sh|vm/.*\.sh|vm/openrc-mosdns|vm/periodic-mosdns-update-lists|tests/.*\.sh|installer/remote/.*\.sh|mcp/scripts/.*\.sh|mcp/openrc/mosdns-mcp|zabbix/libexec/.*\.sh|zabbix/install-agent\.sh|docker/.*\.sh)$

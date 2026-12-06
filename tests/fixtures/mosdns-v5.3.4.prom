@@ -1,0 +1,28 @@
+# HELP mosdns_cache_hit_total The total number of queries that hit the cache
+# TYPE mosdns_cache_hit_total counter
+mosdns_cache_query_total{tag="cache_main"} 100
+mosdns_cache_hit_total{tag="cache_main"} 40
+mosdns_cache_lazy_hit_total{tag="cache_main"} 10
+mosdns_cache_size_current{tag="cache_main"} 7
+# TYPE mosdns_metrics_collector_query_total counter
+mosdns_metrics_collector_query_total{name="main"} 120
+mosdns_metrics_collector_err_total{name="main"} 2
+mosdns_metrics_collector_thread{name="main"} 0
+mosdns_metrics_collector_response_latency_millisecond_sum{name="main"} 500
+mosdns_metrics_collector_response_latency_millisecond_count{name="main"} 20
+mosdns_metrics_collector_response_latency_millisecond_bucket{le="100",name="main"} 15
+mosdns_forward_query_total{tag="forward_local",upstream="local_1"} 30
+mosdns_forward_err_total{tag="forward_local",upstream="local_1"} 1
+mosdns_forward_thread{tag="forward_local",upstream="local_1"} 0
+mosdns_forward_response_latency_millisecond_sum{tag="forward_local",upstream="local_1"} 90
+mosdns_forward_response_latency_millisecond_count{tag="forward_local",upstream="local_1"} 3
+mosdns_forward_response_latency_millisecond_bucket{le="100",tag="forward_local",upstream="local_1"} 3
+mosdns_forward_conn_opened_total{tag="forward_local",upstream="local_1"} 2
+mosdns_forward_conn_closed_total{tag="forward_local",upstream="local_1"} 1
+mosdns_forward_query_total{tag="forward_doh",upstream="cloudflare_doh"} 15
+mosdns_forward_err_total{tag="forward_doh",upstream="cloudflare_doh"} 4
+mosdns_forward_query_total{tag="forward_doh",upstream="quad9_doh"} 12
+mosdns_forward_query_total{tag="forward_dot",upstream="cloudflare_dot"} 5
+mosdns_forward_query_total{tag="forward_local",upstream="local_2"} 8
+go_goroutines 12
+process_open_fds 10

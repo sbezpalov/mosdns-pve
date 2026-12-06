@@ -1,0 +1,44 @@
+# Запасной режим: bridge. Наружу только 53/udp и 53/tcp хоста.
+# Порт API не публикуется. Запуск: ./docker/mosdns-docker.sh --bridge up
+# Секция сервиса совпадает с docker-compose.yml, кроме сети и ports.
+name: mosdns-pve
+
+services:
+  mosdns:
+    image: mosdns-pve:5.3.4
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: mosdns-pve
+    environment:
+      LOCAL_DNS: "${LOCAL_DNS:-77.88.8.8 77.88.8.1}"
+      PTR_NETS: "${PTR_NETS:-10.10.10.0/24}"
+      BLOCK_AAAA: "${BLOCK_AAAA:-no}"
+      ENABLE_LAN_ZONE: "${ENABLE_LAN_ZONE:-no}"
+      VM_IP: "${VM_IP:-10.10.10.53}"
+      GATEWAY: "${GATEWAY:-10.10.10.1}"
+      MOSDNS_APPLY_PARAMS: "${MOSDNS_APPLY_PARAMS:-once}"
+      UPDATE_LISTS_INTERVAL: "${UPDATE_LISTS_INTERVAL:-86400}"
+    dns:
+      - "${VM_NAMESERVER:-77.88.8.8}"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - CHOWN
+    ports:
+      - "${DOCKER_PUBLISH_IP:-0.0.0.0}:53:53/udp"
+      - "${DOCKER_PUBLISH_IP:-0.0.0.0}:53:53/tcp"
+    volumes:
+      - "${MOSDNS_CONFIG_DIR:-./data/config}:/etc/mosdns"
+      - "${MOSDNS_LISTS_DIR:-./data/lists}:/etc/mosdns/lists"
+      - "${MOSDNS_CACHE_DIR:-./data/cache}:/var/lib/mosdns"
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

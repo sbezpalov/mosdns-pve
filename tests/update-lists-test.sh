@@ -1,0 +1,151 @@
+#!/bin/bash
+# Офлайн-тест замены списков с имитацией сбоев файловой системы и OpenRC.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin"
+
+mkdir -p "$WORK/bin" "$WORK/source/fixture/data"
+printf 'ru.example\n' > "$WORK/source/fixture/data/category-ru"
+printf 'ads.example\n' > "$WORK/source/fixture/data/category-ads-all"
+tar -czf "$WORK/dlc.tgz" -C "$WORK/source" fixture
+printf 'tracker.example\r\n||ad.example^\r\n@@||allowed.example^\r\n0.0.0.0 localhost\r\n127.0.0.1 adhost.example # comment\r\n||com^\r\n||1.2.3.4^\r\n' > "$WORK/adguard"
+printf 'extra-ad.example\n' > "$WORK/extra-ads"
+printf '192.0.2.0/24\n' > "$WORK/geo4"
+printf '2001:0DB8::/32 # comment\r\n' > "$WORK/geo6"
+printf '192.0.2.0/24\n' > "$WORK/geo6-wrong-family"
+printf '# empty feed\n' > "$WORK/geo6-empty"
+
+export REAL_MV REAL_SLEEP RESTART_STATE="$WORK/restart-count"
+REAL_MV=$(command -v mv)
+REAL_SLEEP=$(command -v sleep)
+cat > "$WORK/bin/curl" <<'SH'
+#!/bin/sh
+[ "$#" -eq 4 ] && [ "$1" = -- ] && [ "$3" = -o ] || exit 2
+cp "$2" "$4"
+SH
+cat > "$WORK/bin/mosdns" <<'SH'
+#!/bin/sh
+while :; do "$REAL_SLEEP" 0.1; done
+SH
+cat > "$WORK/bin/dig" <<'SH'
+#!/bin/sh
+status=NOERROR
+if [ "$6" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] \
+  && [ "$(cat "$RESTART_STATE")" = 1 ]; then
+  status=SERVFAIL
+fi
+printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 100\n' "$status"
+SH
+cat > "$WORK/bin/restart-test" <<'SH'
+#!/bin/sh
+count=$(cat "$RESTART_STATE")
+printf '%s\n' "$((count + 1))" > "$RESTART_STATE"
+[ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
+SH
+cat > "$WORK/bin/mv" <<'SH'
+#!/bin/sh
+if [ "${PUBLISH_SCENARIO:-}" = fail ] && [ "${3:-}" = "$MOSDNS_DIR/lists/ads-domains.txt" ]; then
+  case "$2" in
+    */previous/*) ;;
+    */.update.*/ads-domains.txt) exit 1 ;;
+  esac
+fi
+exec "$REAL_MV" "$@"
+SH
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
+# Git Bash на Windows не поставляет flock. В Linux тест использует реальную утилиту.
+case $(uname -s) in
+  MSYS*|MINGW*|CYGWIN*)
+    if ! command -v flock >/dev/null 2>&1; then
+      printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/flock"
+    fi ;;
+esac
+chmod +x "$WORK/bin/"*
+
+export PATH="$WORK/bin:$PATH" RESTART_CMD=restart-test CHECK_PORT=15553
+export DLC_URL="$WORK/dlc.tgz" ADGUARD_URL="$WORK/adguard" EXTRA_ADS_URLS="$WORK/extra-ads" GEOIP_RU_V4_URLS="$WORK/geo4"
+export GEOIP_RU_V6_URLS="$WORK/geo6-wrong-family $WORK/geo6"
+export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=--
+export MOSDNS_DIR="$WORK/config" MOSDNS_UPDATE_CONF=/dev/null MOSDNS_LIB="$ROOT/vm/common.sh"
+export MOSDNS_BIN="$WORK/bin/mosdns" LOCK_FILE="$WORK/update.lock"
+
+prepare() {
+  mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists/.prev"
+  cp "$ROOT/config.yaml" "$MOSDNS_DIR/"
+  cp "$ROOT/mosdns/conf.d/"*.yaml "$MOSDNS_DIR/conf.d/"
+  printf 'domain:old-ru.example\n' > "$MOSDNS_DIR/lists/ru-domains.txt"
+  printf '198.51.100.0/24\n' > "$MOSDNS_DIR/lists/geoip-ru.txt"
+  printf 'domain:old-ads.example\n' > "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+  printf '0\n' > "$RESTART_STATE"
+}
+
+updater() { sh "$ROOT/update-lists.sh" "$@"; }
+unchanged() {
+  grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+  [ ! -e "$MOSDNS_DIR/lists/ads-domains.txt" ]
+  grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
+}
+
+if [ ! -e "$WORK/bin/flock" ]; then
+  prepare
+  (
+    exec 8>>"$LOCK_FILE"
+    flock -n 8
+    if updater; then exit 1; fi
+  )
+  unchanged
+fi
+
+prepare
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 0 ]
+
+prepare
+if PUBLISH_SCENARIO=fail updater; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 0 ]
+
+prepare
+if RESTART_SCENARIO=fail updater; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 2 ]
+
+prepare
+if DNS_SCENARIO=servfail updater; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 2 ]
+
+prepare
+if MIN_RU_DOMAINS=10 updater; then exit 1; fi
+unchanged
+grep -Fxq 'domain:old-ads.example' "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+[ "$(cat "$RESTART_STATE")" = 0 ]
+
+prepare
+updater
+grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+grep -Fxq 'domain:tracker.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+grep -Fxq 'domain:ad.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+grep -Fxq 'domain:adhost.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+grep -Fxq 'domain:extra-ad.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+if grep -Eq '^domain:(allowed\.example|localhost|com|1\.2\.3\.4)$' "$MOSDNS_DIR/lists/ads-domains.txt"; then
+  exit 1
+fi
+grep -Fxq '2001:db8::/32' "$MOSDNS_DIR/lists/geoip-ru.txt"
+grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/.prev/ru-domains.txt"
+[ ! -e "$MOSDNS_DIR/lists/.prev/ads-domains.txt" ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+
+# Неизменившиеся списки не вызывают перезапуск; --force перепубликует
+updater
+[ "$(cat "$RESTART_STATE")" = 1 ]
+updater --force
+[ "$(cat "$RESTART_STATE")" = 2 ]
+printf 'Проверка замены и отката списков пройдена.\n'

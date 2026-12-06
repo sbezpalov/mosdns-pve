@@ -1,0 +1,8 @@
+# Политика AAAA: отвечать NOERROR без данных (клиент использует IPv4).
+# Переключатель: mosdns-ctl aaaa block|pass
+plugins:
+  - tag: aaaa_policy
+    type: sequence
+    args:
+      - matches: qtype 28
+        exec: reject 0

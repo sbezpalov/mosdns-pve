@@ -1,0 +1,65 @@
+# Белый список: эти домены НЕ блокируются списками рекламы/трекеров (кроме force-block.txt).
+# Суффиксное соответствие: запись example.com покрывает и *.example.com.
+# Список собран по публичной документации и обсуждениям; точный набор для ваших устройств
+# проверяйте по логу запросов (log.level: info) и дополняйте здесь же.
+
+# ===== Aqara / Lumi (хабы M3, M1S, облако, приложение) =====
+# Регионы облака: Россия — rpc-ru / coap-ru / open-ru, Европа — rpc-ger / coap-ger / open-ger,
+# США — aiot-rpc-usa / aiot-coap-usa. Все они лежат внутри aqara.com.
+aqara.com
+aqara.cn
+ankasa.cn
+lumiunited.com
+
+# ===== Xiaomi / Mi Home (то, что реально нужно для работы устройств и интеграций) =====
+io.mi.com                 # api.io.mi.com, ru.api.io.mi.com, de.api.io.mi.com, ha.api.io.mi.com, ha.mqtt.io.mi.com
+miot-spec.org             # спецификации устройств MIoT
+account.xiaomi.com        # авторизация (OAuth) Xiaomi/Mi Home
+micloud.xiaomi.net        # api.micloud.xiaomi.net, find.api.micloud.xiaomi.net
+update.miui.com           # прошивки
+update.intl.miui.com
+
+# ===== Tuya / Smart Life (WBE2R-R-ZIGBEE и прочие Tuya-устройства) =====
+# MQTT: m1.tuyaeu.com, m1-weaz.tuyaeu.com (порт 8883); API: a1/a2/a3.tuyaeu.com, openapi.tuyaeu.com
+tuya.com
+tuyaeu.com
+tuyacn.com
+tuyaus.com
+tuyain.com
+tuyacloud.com
+tuyaedge.com
+iotbing.com
+iot334.com
+lifeaiot.com
+smart-life.com
+smartlifeconnect.com
+
+# ===== Apple Home / iCloud / HomeKit / push =====
+apple.com
+icloud.com
+icloud-content.com
+apple-cloudkit.com
+apple-dns.net
+push.apple.com
+cdn-apple.com
+mzstatic.com
+aaplimg.com
+
+# ===== Wiren Board (облако, обновления, репозитории) =====
+wirenboard.com
+wirenboard.cloud
+
+# ===== Home Assistant (проверка версий, Nabu Casa) =====
+home-assistant.io
+nabucasa.com
+nabu.casa
+
+# ===== Время (NTP) =====
+ntp.org
+pool.ntp.org
+time.cloudflare.com
+time.google.com
+time.windows.com
+ntp.ubuntu.com
+vniiftri.ru
+ntp.msk-ix.ru

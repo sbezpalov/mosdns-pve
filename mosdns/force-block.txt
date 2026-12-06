@@ -1,0 +1,26 @@
+# Блокируется ВСЕГДА, даже если родительский домен есть в allow-domains.txt.
+# Здесь — реклама и телеметрия внутри разрешённых доменов Apple (они присутствуют в
+# списках category-ads-all и AdGuard DNS filter, а apple.com/icloud.com разрешены целиком).
+# Строки — суффиксное соответствие; правьте под себя.
+advertising.apple.com
+api-adservices.apple.com
+iad.apple.com
+iadsdk.apple.com
+graffiti-tags.apple.com
+metrics.apple.com
+securemetrics.apple.com
+supportmetrics.apple.com
+securemvt.apple.com
+drupalmetrics.ppg.apple.com
+news-app-events.apple.com
+news-events.apple.com
+news-sports-events.apple.com
+books-analytics-events.apple.com
+notes-analytics-events.apple.com
+stocks-analytics-events.apple.com
+weather-analytics-events.apple.com
+news.apple-dns.net
+metrics.icloud.com
+metrics-config.icloud.com
+metrics.mzstatic.com
+securemetrics-z.v.aaplimg.com

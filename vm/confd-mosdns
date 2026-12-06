@@ -1,0 +1,3 @@
+# /etc/conf.d/mosdns — переменные окружения сервиса mosdns.
+# Журнал запросов (для подбора белого списка). Управляется командой: mosdns-ctl querylog on|off
+#export MOSDNS_QUERY_LOG=1

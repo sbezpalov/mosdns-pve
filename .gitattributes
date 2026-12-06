@@ -1,0 +1,2 @@
+# Shell scripts and the files embedded in cloud-init must retain LF on Windows.
+* text=auto eol=lf

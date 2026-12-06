@@ -1,0 +1,6 @@
+# Условная пересылка зон на AD DNS (плагин forward_ad из conf.d/forward-ad.yaml).
+# По одному суффиксу на строку: прямые зоны (corp.example — имя и все поддомены)
+# и обратные (50.16.172.in-addr.arpa). Пустой список = пересылка выключена,
+# адрес-заглушка в forward-ad.yaml не используется.
+# Управление: MCP mosdns_set_forward_zone / mosdns_set_upstream (группа ad)
+# или правка файла + mosdns-ctl reload.

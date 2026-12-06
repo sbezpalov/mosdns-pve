@@ -1,0 +1,7 @@
+# Политика AAAA: пропускать (по умолчанию). Переключатель: mosdns-ctl aaaa block|pass
+# или параметр BLOCK_AAAA=yes при сборке user-data.
+plugins:
+  - tag: aaaa_policy
+    type: sequence
+    args:
+      - exec: return

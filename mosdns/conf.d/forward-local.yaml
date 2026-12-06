@@ -1,0 +1,13 @@
+# Локальные резолверы: DNS провайдера / роутера и Яндекс DNS.
+# Файл перегенерируется render-user-data.sh из параметра LOCAL_DNS (см. params.env.example).
+# Формат адреса: IP (UDP) либо tcp://IP, tls://host с dial_addr.
+plugins:
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: local_1
+          addr: 10.10.10.1
+        - tag: local_2
+          addr: 77.88.8.8

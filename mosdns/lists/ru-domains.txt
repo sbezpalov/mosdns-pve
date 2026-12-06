@@ -1,0 +1,7 @@
+# Начальный набор (до первого запуска mosdns-update-lists): национальные домены верхнего уровня.
+domain:ru
+domain:su
+domain:xn--p1ai
+domain:xn--p1acf
+domain:moscow
+domain:tatar

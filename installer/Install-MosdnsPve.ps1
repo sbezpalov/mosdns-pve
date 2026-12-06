@@ -1,0 +1,1419 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Установщик mosdns-pve с Windows на узел Proxmox VE.
+.DESCRIPTION
+  Копирует комплект на узел и запускает уже существующие скрипты.
+  Режим Vm: build-template.sh и deploy-clone.sh.
+  Режим Lxc: шаблон Alpine через pveam, контейнер через pct, файлы из lib/render-user-data.sh.
+  Пароль узла запрашивается через Read-Host -AsSecureString и никуда не записывается.
+#>
+[CmdletBinding(SupportsShouldProcess = $true)]
+param(
+  [string]$Mode,
+  [string]$PveHost,
+  [ValidateRange(1, 65535)]
+  [int]$Port = 22,
+  [string]$User = 'root',
+  [string]$KeyFile,
+  [string]$Vmid,
+  [string]$TemplateVmid,
+  [string]$Storage,
+  [string]$SnippetStorage,
+  [string]$Bridge,
+  [string]$Vlan,
+  [string]$Ip,
+  [string]$Cidr,
+  [string]$Gateway,
+  [string]$LocalDns,
+  [string]$Hostname,
+  [string]$PtrNets,
+  [string]$VmPublicKey,
+  [string]$ParentNic,
+  [string]$VztmplStorage,
+  [switch]$Force,
+  [switch]$DryRun
+)
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
+
+$script:RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$script:ExpectedPveVersion = '9.2.32'
+$script:LocalName = 'wb.home.arpa'
+$script:LocalExpected = '10.10.10.2'
+$script:ExternalName = 'example.com'
+$script:Checks = New-Object System.Collections.Generic.List[object]
+$script:Secrets = New-Object System.Collections.Generic.List[Security.SecureString]
+$script:ExitCode = 0
+$script:Session = $null
+$script:Credential = $null
+$script:UseSudo = $false
+$script:Stage = ''
+$script:UploadPath = ''
+$script:RemoteFinal = ''
+$script:RemotePromoted = $false
+$script:Transport = ''
+$script:OpenSshAsksPassword = $false
+$script:Cfg = @{}
+$script:Bound = @{}
+foreach ($boundName in @($PSBoundParameters.Keys)) {
+  $script:Bound[$boundName] = $true
+}
+
+function Write-InstallerLine {
+  [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'Ход установки показывается оператору в консоли.')]
+  param(
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyString()]
+    [string]$Message,
+    [ValidateSet('Info', 'Warn', 'Fail')]
+    [string]$Level = 'Info'
+  )
+  $color = 'Cyan'
+  if ($Level -eq 'Warn') { $color = 'Yellow' }
+  if ($Level -eq 'Fail') { $color = 'Red' }
+  Write-Host $Message -ForegroundColor $color
+}
+
+function Add-Check {
+  param(
+    [Parameter(Mandatory = $true)][string]$Name,
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
+    [Parameter(Mandatory = $true)][string]$Status
+  )
+  [void]$script:Checks.Add([pscustomobject]@{
+      Проверка = $Name
+      Значение = $Value
+      Статус   = $Status
+    })
+}
+
+function Get-TailText {
+  param([string]$Text, [int]$Max = 2500)
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  $clean = $Text.Trim()
+  if ($clean.Length -le $Max) { return $clean }
+  return $clean.Substring($clean.Length - $Max, $Max)
+}
+
+function Test-ConsoleInteractive {
+  if (-not [Environment]::UserInteractive) { return $false }
+  try {
+    if ([Console]::IsInputRedirected) { return $false }
+  }
+  catch {
+    return $false
+  }
+  return $true
+}
+
+function Protect-Secret {
+  param([Security.SecureString]$Secret)
+  if ($null -ne $Secret) {
+    [void]$script:Secrets.Add($Secret)
+  }
+  return $Secret
+}
+
+function Clear-InstallerSecret {
+  foreach ($secret in $script:Secrets) {
+    if ($null -ne $secret) { $secret.Dispose() }
+  }
+  $script:Secrets.Clear()
+  $script:Credential = $null
+}
+
+function Read-OrDefault {
+  param([string]$Label, [string]$Current)
+  $suffix = ''
+  if ($Current.Length -gt 0) { $suffix = " [$Current]" }
+  $entered = Read-Host ($Label + $suffix)
+  if ([string]::IsNullOrWhiteSpace($entered)) { return $Current }
+  return $entered.Trim()
+}
+
+function Read-YesNo {
+  param([string]$Prompt, [bool]$DefaultYes)
+  $hint = 'y/N'
+  if ($DefaultYes) { $hint = 'Y/n' }
+  $entered = Read-Host "$Prompt [$hint]"
+  if ([string]::IsNullOrWhiteSpace($entered)) { return $DefaultYes }
+  switch ($entered.Trim().ToLowerInvariant()) {
+    { $_ -in @('y', 'yes', 'д', 'да') } { return $true }
+    { $_ -in @('n', 'no', 'н', 'нет') } { return $false }
+    default { throw 'Ответьте Y или N.' }
+  }
+}
+
+function Test-IPv4Address {
+  param([string]$Value)
+  $parts = $Value.Split('.')
+  if ($parts.Count -ne 4) { return $false }
+  foreach ($part in $parts) {
+    if ($part -notmatch '^(0|[1-9][0-9]{0,2})$') { return $false }
+    if ([int]$part -gt 255) { return $false }
+  }
+  return $true
+}
+
+function Test-IPv4Cidr {
+  param([string]$Value)
+  $parts = $Value.Split('/')
+  if ($parts.Count -ne 2) { return $false }
+  if (-not (Test-IPv4Address $parts[0])) { return $false }
+  if ($parts[1] -notmatch '^(0|[1-9][0-9]?)$') { return $false }
+  return ([int]$parts[1] -le 32)
+}
+
+function Test-PveId {
+  param([string]$Value)
+  return $Value -match '^[1-9][0-9]{2,8}$'
+}
+
+function Assert-SafeToken {
+  param([string]$Name, [string]$Value)
+  if ($Value -match "['\r\n\0]") {
+    throw "Значение $Name содержит символ, который нельзя передать в команду на узле."
+  }
+}
+
+function Read-ExampleDefault {
+  $fallback = @{
+    VMID            = '9053'
+    TEMPLATE_NAME   = 'mosdns-alpine-tpl'
+    STORAGE         = 'local-lvm'
+    SNIPPET_STORAGE = 'local'
+    BRIDGE          = 'vmbr0'
+    VLAN_TAG        = ''
+    CPU_TYPE        = 'host'
+    CORES           = '1'
+    MEMORY          = '512'
+    DISK_SIZE       = '2G'
+    VM_IP           = '10.10.10.53'
+    VM_CIDR         = '24'
+    GATEWAY         = '10.10.10.1'
+    VM_HOSTNAME     = 'mosdns'
+    VM_NAMESERVER   = '77.88.8.8'
+    SEARCH_DOMAIN   = 'home.arpa'
+    MOSDNS_VERSION  = 'latest'
+    LOCAL_DNS       = '77.88.8.8 77.88.8.1'
+    PTR_NETS        = '10.10.10.0/24'
+    BLOCK_AAAA      = 'no'
+    ENABLE_LAN_ZONE = 'no'
+    HOSTS_FILE      = ''
+    ALPINE_BRANCH   = 'latest-stable'
+    ALPINE_ARCH     = 'x86_64'
+    WORKDIR         = '/var/tmp/mosdns-pve'
+  }
+  $path = Join-Path $script:RepoRoot 'params.env.example'
+  if (-not (Test-Path -LiteralPath $path)) { return $fallback }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
+    $line = $raw.Trim()
+    if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+    $eq = $line.IndexOf('=')
+    if ($eq -lt 1) { continue }
+    $key = $line.Substring(0, $eq).Trim()
+    if (-not $fallback.ContainsKey($key)) { continue }
+    $value = $line.Substring($eq + 1).Trim()
+    if ($value.Length -eq 0 -or $value.StartsWith('#')) {
+      $fallback[$key] = ''
+      continue
+    }
+    if ($value.StartsWith("'")) {
+      $end = $value.IndexOf("'", 1)
+      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+      continue
+    }
+    if ($value.StartsWith('"')) {
+      $end = $value.IndexOf('"', 1)
+      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+      continue
+    }
+    $hash = $value.IndexOf(' #')
+    if ($hash -ge 0) { $value = $value.Substring(0, $hash).Trim() }
+    $fallback[$key] = $value
+  }
+  return $fallback
+}
+
+function Resolve-Setting {
+  param(
+    [string]$Name,
+    [string]$Label,
+    [string]$Current,
+    [switch]$Required,
+    [switch]$WasBound
+  )
+  if ($WasBound) { return $Current }
+  if (Test-ConsoleInteractive) {
+    $value = Read-OrDefault -Label $Label -Current $Current
+    if ($Required -and [string]::IsNullOrWhiteSpace($value)) {
+      throw "Нужно указать: $Label"
+    }
+    return $value
+  }
+  if ($Required -and [string]::IsNullOrWhiteSpace($Current)) {
+    throw "Неинтерактивный запуск: укажите $Name."
+  }
+  return $Current
+}
+
+function Read-DeployMode {
+  Write-InstallerLine 'Режим развёртывания:'
+  Write-InstallerLine '  1) LXC-контейнер. Ожидается Proxmox VE 9.2.32. Сеть: macvlan, иначе veth.'
+  Write-InstallerLine '  2) Виртуальная машина Alpine: qm и cloud-init из скриптов комплекта.'
+  while ($true) {
+    $rawMode = Read-Host 'Номер режима'
+    if ($null -eq $rawMode) { $rawMode = '' }
+    $answer = $rawMode.Trim()
+    switch ($answer) {
+      { $_ -in @('1', 'lxc', 'Lxc') } { return 'Lxc' }
+      { $_ -in @('2', 'vm', 'Vm') } { return 'Vm' }
+      default { Write-InstallerLine 'Введите 1 или 2.' 'Warn' }
+    }
+  }
+}
+
+function Resolve-ModeName {
+  param([string]$Value)
+  switch ($Value.ToLowerInvariant()) {
+    'lxc' { return 'Lxc' }
+    'vm' { return 'Vm' }
+    default { throw "Режим должен быть Lxc или Vm, сейчас: $Value" }
+  }
+}
+
+function Test-PublicKeyFile {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    throw "Файл публичного ключа не найден: $Path"
+  }
+  $item = Get-Item -LiteralPath $Path
+  if ($item.Length -gt 1MB) { throw 'Файл публичного ключа слишком большой.' }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $text = [System.IO.File]::ReadAllText($Path, $utf8)
+  if ($text -match 'PRIVATE KEY') {
+    throw 'Для VM нужен публичный ключ (*.pub), а не приватный.'
+  }
+  $pattern = '(?m)^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[A-Za-z0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/=]+'
+  if ($text -notmatch $pattern) {
+    throw "В файле не найден публичный ключ OpenSSH: $Path"
+  }
+}
+
+function Test-PrivateKeyFile {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    throw "Файл приватного ключа не найден: $Path"
+  }
+  $item = Get-Item -LiteralPath $Path
+  if ($item.Length -gt 1MB) { throw 'Файл приватного ключа слишком большой.' }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $text = [System.IO.File]::ReadAllText($Path, $utf8)
+  if ($text.StartsWith('PuTTY-User-Key-File')) {
+    throw 'Ключ в формате PuTTY. Сохраните его как OpenSSH (puttygen) и укажите этот файл в -KeyFile.'
+  }
+  if ($text -notmatch 'PRIVATE KEY|openssh-key-v1') {
+    throw 'KeyFile должен быть приватным ключом OpenSSH.'
+  }
+}
+
+function Resolve-InstallerSetting {
+  $defaults = Read-ExampleDefault
+  $modeValue = $Mode
+  if (-not $script:Bound.ContainsKey('Mode')) {
+    if (-not (Test-ConsoleInteractive)) {
+      throw 'Неинтерактивный запуск: укажите -Mode Lxc или -Mode Vm.'
+    }
+    $modeValue = Read-DeployMode
+  }
+  $modeValue = Resolve-ModeName $modeValue
+
+  $hostValue = Resolve-Setting -Name '-PveHost' -Label 'Адрес узла Proxmox' -Current $PveHost -Required -WasBound:$script:Bound.ContainsKey('PveHost')
+  $portValue = [string]$Port
+  if (-not $script:Bound.ContainsKey('Port') -and (Test-ConsoleInteractive)) {
+    $portValue = Read-OrDefault -Label 'SSH-порт' -Current $portValue
+  }
+  $userValue = $User
+  if (-not $script:Bound.ContainsKey('User') -and (Test-ConsoleInteractive)) {
+    $userValue = Read-OrDefault -Label 'Логин SSH' -Current $userValue
+  }
+  $templateDefault = [string]$defaults['VMID']
+  $templateValue = $TemplateVmid
+  if (-not $script:Bound.ContainsKey('TemplateVmid')) { $templateValue = $templateDefault }
+  if ($modeValue -eq 'Vm') {
+    $templateValue = Resolve-Setting -Name '-TemplateVmid' -Label 'VMID шаблона' -Current $templateValue -Required -WasBound:$script:Bound.ContainsKey('TemplateVmid')
+  }
+  $vmidValue = Resolve-Setting -Name '-Vmid' -Label $(if ($modeValue -eq 'Lxc') { 'CTID контейнера' } else { 'VMID новой VM' }) -Current $Vmid -Required -WasBound:$script:Bound.ContainsKey('Vmid')
+  $storageValue = Resolve-Setting -Name '-Storage' -Label 'Хранилище диска' -Current $(if ($script:Bound.ContainsKey('Storage')) { $Storage } else { [string]$defaults['STORAGE'] }) -Required -WasBound:$script:Bound.ContainsKey('Storage')
+  $snippetValue = Resolve-Setting -Name '-SnippetStorage' -Label 'Хранилище snippets' -Current $(if ($script:Bound.ContainsKey('SnippetStorage')) { $SnippetStorage } else { [string]$defaults['SNIPPET_STORAGE'] }) -Required -WasBound:$script:Bound.ContainsKey('SnippetStorage')
+  $bridgeValue = Resolve-Setting -Name '-Bridge' -Label 'Мост' -Current $(if ($script:Bound.ContainsKey('Bridge')) { $Bridge } else { [string]$defaults['BRIDGE'] }) -Required -WasBound:$script:Bound.ContainsKey('Bridge')
+  $vlanValue = Resolve-Setting -Name '-Vlan' -Label 'VLAN (пусто = без VLAN)' -Current $(if ($script:Bound.ContainsKey('Vlan')) { $Vlan } else { [string]$defaults['VLAN_TAG'] }) -WasBound:$script:Bound.ContainsKey('Vlan')
+  $ipValue = Resolve-Setting -Name '-Ip' -Label 'IP' -Current $(if ($script:Bound.ContainsKey('Ip')) { $Ip } else { [string]$defaults['VM_IP'] }) -Required -WasBound:$script:Bound.ContainsKey('Ip')
+  $cidrValue = Resolve-Setting -Name '-Cidr' -Label 'Маска CIDR' -Current $(if ($script:Bound.ContainsKey('Cidr')) { $Cidr } else { [string]$defaults['VM_CIDR'] }) -Required -WasBound:$script:Bound.ContainsKey('Cidr')
+  $gwValue = Resolve-Setting -Name '-Gateway' -Label 'Шлюз' -Current $(if ($script:Bound.ContainsKey('Gateway')) { $Gateway } else { [string]$defaults['GATEWAY'] }) -Required -WasBound:$script:Bound.ContainsKey('Gateway')
+  $dnsValue = Resolve-Setting -Name '-LocalDns' -Label 'Локальные DNS через пробел' -Current $(if ($script:Bound.ContainsKey('LocalDns')) { $LocalDns } else { [string]$defaults['LOCAL_DNS'] }) -Required -WasBound:$script:Bound.ContainsKey('LocalDns')
+  $hostnameValue = Resolve-Setting -Name '-Hostname' -Label 'Имя узла VM' -Current $(if ($script:Bound.ContainsKey('Hostname')) { $Hostname } else { [string]$defaults['VM_HOSTNAME'] }) -Required -WasBound:$script:Bound.ContainsKey('Hostname')
+  $ptrNetsValue = Resolve-Setting -Name '-PtrNets' -Label 'PTR-сети через пробел' -Current $(if ($script:Bound.ContainsKey('PtrNets')) { $PtrNets } else { [string]$defaults['PTR_NETS'] }) -Required -WasBound:$script:Bound.ContainsKey('PtrNets')
+  $pubValue = Resolve-Setting -Name '-VmPublicKey' -Label 'Путь к публичному SSH-ключу для VM' -Current $VmPublicKey -Required -WasBound:$script:Bound.ContainsKey('VmPublicKey')
+  $parentValue = $ParentNic
+  if ($modeValue -eq 'Lxc') {
+    $parentValue = Resolve-Setting -Name '-ParentNic' -Label 'Физический интерфейс для macvlan (пусто = определить)' -Current $ParentNic -WasBound:$script:Bound.ContainsKey('ParentNic')
+  }
+  $vztmplValue = $VztmplStorage
+  if ([string]::IsNullOrWhiteSpace($vztmplValue)) { $vztmplValue = $snippetValue }
+
+  if ($hostValue -notmatch '^[A-Za-z0-9_.:-]{1,253}$') { throw "Недопустимый адрес узла: $hostValue" }
+  if ($portValue -notmatch '^[0-9]+$' -or [int]$portValue -lt 1 -or [int]$portValue -gt 65535) {
+    throw "SSH-порт должен быть 1..65535."
+  }
+  if ($userValue -notmatch '^[A-Za-z_][A-Za-z0-9_-]{0,31}$') { throw "Недопустимый логин SSH: $userValue" }
+  if (-not (Test-PveId $vmidValue)) { throw "Идентификатор должен быть числом 100..999999999." }
+  if ($modeValue -eq 'Vm') {
+    if (-not (Test-PveId $templateValue)) { throw "VMID шаблона должен быть числом 100..999999999." }
+    if ($templateValue -eq $vmidValue) { throw 'VMID новой VM должен отличаться от VMID шаблона.' }
+  }
+  if ($storageValue -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$') { throw "Недопустимое хранилище: $storageValue" }
+  if ($snippetValue -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$') { throw "Недопустимое хранилище snippets: $snippetValue" }
+  if ($vztmplValue -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$') { throw "Недопустимое хранилище шаблонов: $vztmplValue" }
+  if ($bridgeValue -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$') { throw "Недопустимое имя моста: $bridgeValue" }
+  if (-not [string]::IsNullOrWhiteSpace($vlanValue)) {
+    if ($vlanValue -notmatch '^[0-9]+$' -or [int]$vlanValue -lt 1 -or [int]$vlanValue -gt 4094) {
+      throw 'VLAN должен быть пустым или числом 1..4094.'
+    }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($parentValue) -and $parentValue -notmatch '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$') {
+    throw "Недопустимое имя интерфейса: $parentValue"
+  }
+  if (-not (Test-IPv4Address $ipValue)) { throw "IP не похож на IPv4: $ipValue" }
+  if ($cidrValue -notmatch '^[0-9]+$' -or [int]$cidrValue -lt 8 -or [int]$cidrValue -gt 30) {
+    throw 'CIDR должен быть числом 8..30.'
+  }
+  if (-not (Test-IPv4Address $gwValue)) { throw "Шлюз не похож на IPv4: $gwValue" }
+  $dnsCount = 0
+  foreach ($token in ($dnsValue -split '\s+')) {
+    if ([string]::IsNullOrWhiteSpace($token)) { continue }
+    $dnsCount++
+    $check = $token
+    if ($check.StartsWith('tcp://')) { $check = $check.Substring(6) }
+    if (-not (Test-IPv4Address $check)) { throw "Локальный DNS не похож на IPv4: $token" }
+  }
+  if ($dnsCount -lt 1) { throw 'Список локальных DNS пуст.' }
+  if ($hostnameValue -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') { throw "Недопустимое имя узла: $hostnameValue" }
+  $ptrCount = 0
+  foreach ($token in ($ptrNetsValue -split '\s+')) {
+    if ([string]::IsNullOrWhiteSpace($token)) { continue }
+    $ptrCount++
+    if (-not (Test-IPv4Cidr $token)) { throw "PTR-сеть не похожа на CIDR IPv4: $token" }
+  }
+  if ($ptrCount -lt 1) { throw 'Список PTR-сетей пуст.' }
+  Test-PublicKeyFile $pubValue
+  if (-not [string]::IsNullOrWhiteSpace($KeyFile)) {
+    Test-PrivateKeyFile $KeyFile
+    if ((Resolve-Path -LiteralPath $KeyFile).Path -eq (Resolve-Path -LiteralPath $pubValue).Path) {
+      throw 'KeyFile и публичный ключ VM не могут быть одним файлом.'
+    }
+  }
+  foreach ($pair in @(
+      @('адрес', $hostValue), @('логин', $userValue), @('идентификатор', $vmidValue),
+      @('хранилище', $storageValue), @('IP', $ipValue), @('шлюз', $gwValue),
+      @('DNS', $dnsValue), @('интерфейс', $parentValue), @('имя узла', $hostnameValue),
+      @('PTR-сети', $ptrNetsValue)
+    )) {
+    Assert-SafeToken -Name $pair[0] -Value $pair[1]
+  }
+
+  $disk = [string]$defaults['DISK_SIZE']
+  $diskGb = ''
+  if ($disk -match '^([1-9][0-9]*)G$') { $diskGb = $Matches[1] }
+  if ([string]::IsNullOrWhiteSpace($diskGb)) {
+    throw "DISK_SIZE в params.env.example должен быть в гигабайтах, например 2G."
+  }
+  $script:Cfg = @{
+    Mode          = $modeValue
+    PveHost       = $hostValue
+    Port          = [int]$portValue
+    User          = $userValue
+    KeyFile       = $KeyFile
+    Vmid          = $vmidValue
+    TemplateVmid  = $templateValue
+    Storage       = $storageValue
+    Snippet       = $snippetValue
+    Vztmpl        = $vztmplValue
+    Bridge        = $bridgeValue
+    Vlan          = $vlanValue
+    Ip            = $ipValue
+    Cidr          = $cidrValue
+    Gateway       = $gwValue
+    LocalDns      = $dnsValue
+    PublicKey     = $pubValue
+    ParentNic     = $parentValue
+    Hostname      = $hostnameValue
+    Nameserver    = [string]$defaults['VM_NAMESERVER']
+    SearchDomain  = [string]$defaults['SEARCH_DOMAIN']
+    Version       = [string]$defaults['MOSDNS_VERSION']
+    Cores         = [string]$defaults['CORES']
+    Memory        = [string]$defaults['MEMORY']
+    DiskSize      = $disk
+    DiskGb        = $diskGb
+    TemplateName  = [string]$defaults['TEMPLATE_NAME']
+    CpuType       = [string]$defaults['CPU_TYPE']
+    PtrNets       = $ptrNetsValue
+    BlockAaaa     = [string]$defaults['BLOCK_AAAA']
+    EnableLan     = [string]$defaults['ENABLE_LAN_ZONE']
+    HostsFile     = [string]$defaults['HOSTS_FILE']
+    AlpineBranch  = [string]$defaults['ALPINE_BRANCH']
+    AlpineArch    = [string]$defaults['ALPINE_ARCH']
+    Workdir       = [string]$defaults['WORKDIR']
+  }
+  if ($script:Cfg['Hostname'] -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
+    throw 'VM_HOSTNAME в params.env.example недопустим.'
+  }
+  if (-not (Test-IPv4Address $script:Cfg['Nameserver'])) {
+    throw 'VM_NAMESERVER в params.env.example недопустим.'
+  }
+}
+
+function Format-EnvLine {
+  param([string]$Name, [string]$Value)
+  if ($Name -notmatch '^[A-Z_][A-Z0-9_]*$') { throw "Недопустимое имя параметра $Name." }
+  if ($Value -match "[\r\n\0]") { throw "Значение $Name содержит перевод строки." }
+  if ($Value -match '^[A-Za-z0-9_./:+-]*$') { return "$Name=$Value" }
+  if ($Value.IndexOf("'") -ge 0) { throw "Значение $Name содержит одинарную кавычку." }
+  return "$Name='$Value'"
+}
+
+function Show-ResultTable {
+  if ($script:Checks.Count -eq 0) { return }
+  $rows = New-Object object[] $script:Checks.Count
+  for ($i = 0; $i -lt $script:Checks.Count; $i++) {
+    $rows[$i] = $script:Checks[$i]
+  }
+  $text = $rows | Format-Table -AutoSize | Out-String -Width 220
+  Write-InstallerLine $text.TrimEnd()
+}
+
+function Show-Plan {
+  $cfg = $script:Cfg
+  $auth = 'пароль будет запрошен в этой сессии и не попадёт в план'
+  if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile'])) { $auth = "ключ $($cfg['KeyFile'])" }
+  $idLabel = 'VMID'
+  $commands = "build-template.sh; deploy-clone.sh --vmid $($cfg['Vmid']) --start"
+  $net = "virtio, мост $($cfg['Bridge'])"
+  if ($cfg['Mode'] -eq 'Lxc') {
+    $idLabel = 'CTID'
+    $commands = 'pveam, pct create, render-user-data.sh, mosdns-firstboot'
+    $net = "macvlan, иначе veth в $($cfg['Bridge'])"
+  }
+  Write-InstallerLine 'Режим проверки: на узел ничего не копируется и ничего не создаётся.'
+  Write-InstallerLine "На узле ожидается pve-manager $($script:ExpectedPveVersion). Другая версия не останавливает установку."
+  Write-InstallerLine "Режим $($cfg['Mode']), узел $($cfg['PveHost']):$($cfg['Port']), логин $($cfg['User']), вход: $auth."
+  Write-InstallerLine "Идентификатор $($cfg['Vmid']), адрес $($cfg['Ip'])/$($cfg['Cidr']), шлюз $($cfg['Gateway'])."
+  Write-InstallerLine "Сеть: $net. Команды комплекта: $commands."
+  Add-Check -Name 'Режим' -Value $cfg['Mode'] -Status 'ПЛАН'
+  Add-Check -Name $idLabel -Value $cfg['Vmid'] -Status 'ПЛАН'
+  Add-Check -Name 'IP' -Value $cfg['Ip'] -Status 'ПЛАН'
+  Add-Check -Name 'DNS, порт 53' -Value 'проверка после запуска' -Status 'ПЛАН'
+  Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status 'ПЛАН'
+}
+
+function Test-PoshSshAvailable {
+  $found = Get-Module -ListAvailable -Name Posh-SSH |
+    Where-Object { $_.Version -ge [version]'3.0.0' } |
+    Select-Object -First 1
+  return $null -ne $found
+}
+
+function Initialize-Transport {
+  $cfg = $script:Cfg
+  if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile']) -and (Test-PoshSshAvailable)) {
+    Import-Module Posh-SSH -ErrorAction Stop
+    $script:Transport = 'posh'
+    $phrase = New-Object Security.SecureString
+    if (Test-ConsoleInteractive) {
+      Write-InstallerLine 'Если ключ зашифрован, введите парольную фразу. Пустой ввод оставляет ключ без фразы.'
+      $entered = Read-Host -AsSecureString -Prompt 'Парольная фраза ключа'
+      if ($null -ne $entered -and $entered.Length -gt 0) {
+        $phrase.Dispose()
+        $phrase = $entered
+      }
+      elseif ($null -ne $entered) { $entered.Dispose() }
+    }
+    Protect-Secret $phrase | Out-Null
+    $script:Credential = New-Object System.Management.Automation.PSCredential($cfg['User'], $phrase)
+    return
+  }
+  if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile'])) {
+    $script:Transport = 'openssh'
+    Write-InstallerLine 'Posh-SSH (>= 3.0) не установлен. Для ключа используется ssh/scp. Зашифрованный ключ в этом режиме не поддерживается: добавьте его в ssh-agent или установите модуль.' 'Warn'
+    return
+  }
+  if (Test-PoshSshAvailable) {
+    Import-Module Posh-SSH -ErrorAction Stop
+    $script:Transport = 'posh'
+    Write-InstallerLine 'Пароль не записывается в журнал, транскрипт, историю команд и аргументы.'
+    $password = Protect-Secret (Read-Host -AsSecureString -Prompt 'Пароль узла Proxmox')
+    if ($null -eq $password -or $password.Length -eq 0) { throw 'Пароль пустой.' }
+    $script:Credential = New-Object System.Management.Automation.PSCredential($cfg['User'], $password)
+    return
+  }
+  $ssh = Get-Command ssh -ErrorAction SilentlyContinue
+  $scp = Get-Command scp -ErrorAction SilentlyContinue
+  if ($null -eq $ssh -or $null -eq $scp) {
+    throw "Нет модуля Posh-SSH и нет ssh/scp. Установите модуль: Install-Module Posh-SSH -Scope CurrentUser"
+  }
+  if (-not (Test-ConsoleInteractive)) {
+    throw "Неинтерактивный запуск без ключа требует Posh-SSH: Install-Module Posh-SSH -Scope CurrentUser. Либо укажите -KeyFile."
+  }
+  Write-InstallerLine 'Модуль Posh-SSH не установлен, поэтому пароль нельзя передать безопасно из скрипта.' 'Warn'
+  Write-InstallerLine 'Установите его командой: Install-Module Posh-SSH -Scope CurrentUser' 'Warn'
+  Write-InstallerLine 'Без модуля клиент ssh спросит пароль сам, отдельно на каждую команду. В аргументы скрипта пароль не попадает.' 'Warn'
+  if (-not (Read-YesNo -Prompt 'Продолжить и вводить пароль в запросах ssh' -DefaultYes $false)) {
+    throw 'Остановлено. Установите Posh-SSH или укажите -KeyFile.'
+  }
+  $script:Transport = 'openssh'
+  $script:OpenSshAsksPassword = $true
+}
+
+function ConvertTo-CommandLine {
+  param([string[]]$ArgumentList)
+  $parts = New-Object System.Collections.Generic.List[string]
+  foreach ($arg in $ArgumentList) {
+    if ($arg.Length -gt 0 -and $arg -notmatch '[\s"]') {
+      [void]$parts.Add($arg)
+      continue
+    }
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $slashes = 0
+    foreach ($ch in $arg.ToCharArray()) {
+      if ($ch -eq '\') { $slashes++; continue }
+      if ($ch -eq '"') {
+        [void]$builder.Append('\', ($slashes * 2 + 1))
+        [void]$builder.Append('"')
+        $slashes = 0
+        continue
+      }
+      if ($slashes -gt 0) { [void]$builder.Append('\', $slashes); $slashes = 0 }
+      [void]$builder.Append($ch)
+    }
+    if ($slashes -gt 0) { [void]$builder.Append('\', ($slashes * 2)) }
+    [void]$builder.Append('"')
+    [void]$parts.Add($builder.ToString())
+  }
+  return ($parts -join ' ')
+}
+
+function Get-SshPrefix {
+  $cfg = $script:Cfg
+  $prefix = @(
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ConnectTimeout=20',
+    '-o', 'ServerAliveInterval=15',
+    '-o', 'ServerAliveCountMax=120'
+  )
+  if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile'])) {
+    $prefix += @('-i', $cfg['KeyFile'], '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes')
+  }
+  elseif (-not $script:OpenSshAsksPassword) {
+    $prefix += @('-o', 'BatchMode=yes')
+  }
+  return $prefix
+}
+
+function Invoke-OpenSshProcess {
+  param(
+    [Parameter(Mandatory = $true)][string]$FileName,
+    [Parameter(Mandatory = $true)][string[]]$ArgumentList,
+    [Parameter(Mandatory = $true)][int]$TimeoutSec,
+    [switch]$Live
+  )
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FileName
+  $psi.Arguments = ConvertTo-CommandLine $ArgumentList
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.StandardOutputEncoding = $utf8
+  $psi.CreateNoWindow = -not $script:OpenSshAsksPassword
+  $psi.RedirectStandardError = -not $script:OpenSshAsksPassword
+  if ($psi.RedirectStandardError) { $psi.StandardErrorEncoding = $utf8 }
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $errTask = $null
+  if ($psi.RedirectStandardError) { $errTask = $proc.StandardError.ReadToEndAsync() }
+  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+  if ($Live) {
+    $outLines = New-Object System.Collections.Generic.List[string]
+    $lineTask = $proc.StandardOutput.ReadLineAsync()
+    while ($true) {
+      if ($lineTask.Wait(250)) {
+        $line = $lineTask.Result
+        if ($null -eq $line) { break }
+        [void]$outLines.Add($line)
+        Write-InstallerLine $line
+        $lineTask = $proc.StandardOutput.ReadLineAsync()
+      }
+      elseif ([DateTime]::UtcNow -ge $deadline) {
+        try { $proc.Kill() } catch { Write-Verbose 'Процесс уже завершился.' }
+        [void]$proc.WaitForExit()
+        throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
+      }
+    }
+    $remMs = [Math]::Max(1000, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+    if (-not $proc.WaitForExit($remMs)) {
+      try { $proc.Kill() } catch { Write-Verbose 'Процесс уже завершился.' }
+      [void]$proc.WaitForExit()
+      throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
+    }
+    $stdout = ($outLines -join "`n")
+  }
+  else {
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $finished = $proc.WaitForExit($TimeoutSec * 1000)
+    if (-not $finished) {
+      try { $proc.Kill() }
+      catch { Write-Verbose 'Процесс уже завершился.' }
+      [void]$proc.WaitForExit()
+      throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
+    }
+    [void]$proc.WaitForExit()
+    $stdout = $outTask.Result
+  }
+  $stderr = ''
+  if ($null -ne $errTask) { $stderr = $errTask.Result }
+  $text = $stdout
+  if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+    if ([string]::IsNullOrWhiteSpace($text)) { $text = $stderr } else { $text = $text + "`n" + $stderr }
+  }
+  return [pscustomobject]@{ ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; Text = $text }
+}
+
+function Get-PoshBound {
+  $cfg = $script:Cfg
+  $bound = @{
+    ComputerName      = $cfg['PveHost']
+    Port              = $cfg['Port']
+    Credential        = $script:Credential
+    AcceptKey         = $true
+    ConnectionTimeout = 30
+  }
+  if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile'])) {
+    $bound['KeyFile'] = $cfg['KeyFile']
+  }
+  return $bound
+}
+
+function Invoke-NodeCommand {
+  param(
+    [Parameter(Mandatory = $true)][string]$Body,
+    [int]$TimeoutSec = 60,
+    [string]$WorkingDirectory = '',
+    [switch]$Live,
+    [switch]$AllowFail,
+    [switch]$AsUser
+  )
+  $prefix = @'
+set -u
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+'@
+  $cdLine = ''
+  if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+    Assert-SafeToken -Name 'каталог' -Value $WorkingDirectory
+    $cdLine = "cd -- '$WorkingDirectory' || exit 1`n"
+  }
+  $full = $prefix + "`n" + $cdLine + $Body + "`n"
+  $full = $full -replace "`r`n", "`n" -replace "`r", "`n"
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $payload = [Convert]::ToBase64String($utf8.GetBytes($full))
+  $useSudo = $script:UseSudo -and -not $AsUser
+  if ($useSudo) {
+    $remote = "printf '%s' '$payload' | base64 -d | sudo -n bash"
+  }
+  else {
+    $remote = "printf '%s' '$payload' | base64 -d | bash"
+  }
+  if ($script:Transport -eq 'posh') {
+    $invoke = @{
+      SessionId = $script:Session.SessionId
+      Command   = $remote
+      TimeOut   = $TimeoutSec
+    }
+    if ($Live) {
+      $invoke['ShowStandardOutputStream'] = $true
+      $invoke['ShowErrorOutputStream'] = $true
+    }
+    $raw = Invoke-SSHCommand @invoke
+    if ($raw -is [System.Array]) { $raw = $raw[0] }
+    if ($null -eq $raw) { throw 'Команда на узле не вернула результат.' }
+    $stdout = ''
+    $stderr = ''
+    $outProp = $raw.PSObject.Properties['Output']
+    if ($null -ne $outProp -and $null -ne $outProp.Value) { $stdout = @($outProp.Value) -join "`n" }
+    $errProp = $raw.PSObject.Properties['Error']
+    if ($null -ne $errProp -and $null -ne $errProp.Value) { $stderr = @($errProp.Value) -join "`n" }
+    $codeProp = $raw.PSObject.Properties['ExitStatus']
+    $code = 1
+    if ($null -ne $codeProp -and $null -ne $codeProp.Value) { $code = [int]$codeProp.Value }
+    $text = $stdout
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+      if ([string]::IsNullOrWhiteSpace($text)) { $text = $stderr } else { $text = $text + "`n" + $stderr }
+    }
+    $result = [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr; Text = $text }
+  }
+  else {
+    $cfg = $script:Cfg
+    $ssh = (Get-Command ssh -ErrorAction Stop).Source
+    $sshArgs = @(Get-SshPrefix) + @('-p', [string]$cfg['Port'], '--', "$($cfg['User'])@$($cfg['PveHost'])", $remote)
+    $result = Invoke-OpenSshProcess -FileName $ssh -ArgumentList $sshArgs -TimeoutSec $TimeoutSec -Live:$Live
+  }
+  if (-not $AllowFail -and $result.ExitCode -ne 0) {
+    throw "Команда на узле завершилась с кодом $($result.ExitCode).`n$(Get-TailText $result.Text)"
+  }
+  return $result
+}
+
+function Connect-Node {
+  $cfg = $script:Cfg
+  if ($script:Transport -eq 'posh') {
+    $bound = Get-PoshBound
+    $bound['KeepAliveInterval'] = 15
+    $created = New-SSHSession @bound
+    if ($created -is [System.Array]) { $created = $created[0] }
+    $script:Session = $created
+    return
+  }
+  $ssh = Get-Command ssh -ErrorAction SilentlyContinue
+  if ($null -eq $ssh) { throw 'Не найден клиент ssh.' }
+  Write-InstallerLine "Подключение OpenSSH к $($cfg['PveHost']):$($cfg['Port']). Новый ключ узла принимается один раз (accept-new)."
+}
+
+function Close-NodeSession {
+  if ($null -eq $script:Session) { return }
+  $remover = Get-Command Remove-SSHSession -ErrorAction SilentlyContinue
+  if ($null -ne $remover) {
+    try { Remove-SSHSession -SessionId $script:Session.SessionId | Out-Null }
+    catch { Write-InstallerLine 'Не удалось закрыть SSH-сессию.' 'Warn' }
+  }
+  $script:Session = $null
+}
+
+function ConvertFrom-AssignmentText {
+  param([string]$Text)
+  $map = @{}
+  foreach ($raw in @($Text -split '\r?\n')) {
+    $line = $raw.Trim()
+    $eq = $line.IndexOf('=')
+    if ($eq -lt 1) { continue }
+    $key = $line.Substring(0, $eq)
+    if ($key -notmatch '^[A-Za-z0-9_]+$') { continue }
+    $map[$key] = $line.Substring($eq + 1)
+  }
+  return $map
+}
+
+function Read-PveVersion {
+  param([string]$Line)
+  if ($Line -match 'pve-manager/([0-9]+\.[0-9]+\.[0-9]+)') { return $Matches[1] }
+  return ''
+}
+
+function Assert-NodeReady {
+  $probePath = Join-Path $script:RepoRoot 'installer/remote/probe-host.sh'
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $body = [System.IO.File]::ReadAllText($probePath, $utf8)
+  $result = Invoke-NodeCommand -Body $body -TimeoutSec 60
+  $facts = ConvertFrom-AssignmentText $result.Stdout
+  if (-not $facts.ContainsKey('pveversion') -or [string]::IsNullOrWhiteSpace([string]$facts['pveversion'])) {
+    throw 'На узле нет pveversion. Это не узел Proxmox VE либо в PATH нет служебных команд.'
+  }
+  $versionLine = [string]$facts['pveversion']
+  $parsed = Read-PveVersion $versionLine
+  if ($parsed -eq $script:ExpectedPveVersion) {
+    Add-Check -Name 'Версия PVE' -Value $parsed -Status 'OK'
+  }
+  else {
+    $shown = $versionLine
+    if (-not [string]::IsNullOrWhiteSpace($parsed)) { $shown = $parsed }
+    Add-Check -Name 'Версия PVE' -Value "$shown, ожидается $($script:ExpectedPveVersion)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
+    Write-InstallerLine "Версия Proxmox ($shown) отличается от $($script:ExpectedPveVersion). Установка продолжится." 'Warn'
+  }
+  $uid = [string]$facts['uid']
+  if ($uid -eq '0') {
+    $script:UseSudo = $false
+    Add-Check -Name 'Права' -Value 'root' -Status 'OK'
+  }
+  elseif ([string]$facts['sudo'] -eq 'yes') {
+    $script:UseSudo = $true
+    Add-Check -Name 'Права' -Value 'sudo без пароля' -Status 'OK'
+    Write-InstallerLine 'Вход не от root. Команды qm, pct и скрипты комплекта пойдут через sudo -n. Пароль в sudo не передаётся.'
+  }
+  else {
+    throw 'Нужен вход root или sudo без пароля (NOPASSWD). Пароль в sudo этот установщик не отправляет.'
+  }
+  $need = @('pvesm')
+  if ($script:Cfg['Mode'] -eq 'Vm') { $need += @('qm') } else { $need += @('pct', 'pveam') }
+  $missing = @()
+  foreach ($tool in $need) {
+    if (-not $facts.ContainsKey($tool) -or [string]$facts[$tool] -ne 'yes') { $missing += $tool }
+  }
+  if ($missing.Count -gt 0) {
+    throw ("На узле нет команд: " + ($missing -join ', '))
+  }
+  Add-Check -Name 'Доступ SSH' -Value $versionLine -Status 'OK'
+}
+
+function Copy-TextUnix {
+  param([string]$Source, [string]$Destination)
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $text = [System.IO.File]::ReadAllText($Source, $utf8)
+  $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+  $parent = [System.IO.Path]::GetDirectoryName($Destination)
+  if (-not (Test-Path -LiteralPath $parent)) {
+    New-Item -ItemType Directory -Path $parent | Out-Null
+  }
+  [System.IO.File]::WriteAllText($Destination, $text, $utf8)
+}
+
+function Get-KitRelativePath {
+  $rels = New-Object System.Collections.Generic.List[string]
+  foreach ($name in @('build-template.sh', 'deploy-clone.sh', 'update-lists.sh', 'config.yaml')) {
+    [void]$rels.Add($name)
+  }
+  foreach ($dir in @('lib', 'cloud-init', 'mosdns', 'vm')) {
+    $full = Join-Path $script:RepoRoot $dir
+    foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File)) {
+      $rel = $file.FullName.Substring($script:RepoRoot.Length).TrimStart('\', '/')
+      $unixRel = $rel -replace '\\', '/'
+      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$') { continue }
+      [void]$rels.Add($unixRel)
+    }
+  }
+  $remote = Join-Path $script:RepoRoot 'installer/remote'
+  foreach ($file in @(Get-ChildItem -LiteralPath $remote -File -Filter '*.sh')) {
+    [void]$rels.Add('installer/remote/' + $file.Name)
+  }
+  return $rels
+}
+
+function Write-ParamsFile {
+  param([string]$Destination)
+  $cfg = $script:Cfg
+  $vmid = $cfg['Vmid']
+  if ($cfg['Mode'] -eq 'Vm') { $vmid = $cfg['TemplateVmid'] }
+  $pub = $script:RemoteFinal + '/vm-admin.pub'
+  $lines = @(
+    '# Сгенерировано installer/Install-MosdnsPve.ps1. Пароля узла здесь нет.',
+    (Format-EnvLine 'VMID' $vmid),
+    (Format-EnvLine 'TEMPLATE_NAME' $cfg['TemplateName']),
+    (Format-EnvLine 'STORAGE' $cfg['Storage']),
+    (Format-EnvLine 'SNIPPET_STORAGE' $cfg['Snippet']),
+    (Format-EnvLine 'BRIDGE' $cfg['Bridge']),
+    (Format-EnvLine 'VLAN_TAG' $cfg['Vlan']),
+    (Format-EnvLine 'CPU_TYPE' $cfg['CpuType']),
+    (Format-EnvLine 'CORES' $cfg['Cores']),
+    (Format-EnvLine 'MEMORY' $cfg['Memory']),
+    (Format-EnvLine 'DISK_SIZE' $cfg['DiskSize']),
+    (Format-EnvLine 'VM_IP' $cfg['Ip']),
+    (Format-EnvLine 'VM_CIDR' $cfg['Cidr']),
+    (Format-EnvLine 'GATEWAY' $cfg['Gateway']),
+    (Format-EnvLine 'VM_HOSTNAME' $cfg['Hostname']),
+    (Format-EnvLine 'VM_NAMESERVER' $cfg['Nameserver']),
+    (Format-EnvLine 'SEARCH_DOMAIN' $cfg['SearchDomain']),
+    (Format-EnvLine 'SSH_PUBKEY_FILE' $pub),
+    (Format-EnvLine 'MOSDNS_VERSION' $cfg['Version']),
+    (Format-EnvLine 'LOCAL_DNS' $cfg['LocalDns']),
+    (Format-EnvLine 'PTR_NETS' $cfg['PtrNets']),
+    (Format-EnvLine 'BLOCK_AAAA' $cfg['BlockAaaa']),
+    (Format-EnvLine 'ENABLE_LAN_ZONE' $cfg['EnableLan']),
+    (Format-EnvLine 'HOSTS_FILE' $cfg['HostsFile']),
+    (Format-EnvLine 'ALPINE_BRANCH' $cfg['AlpineBranch']),
+    (Format-EnvLine 'ALPINE_ARCH' $cfg['AlpineArch']),
+    (Format-EnvLine 'WORKDIR' $cfg['Workdir'])
+  )
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $text = ($lines -join "`n") + "`n"
+  [System.IO.File]::WriteAllText($Destination, $text, $utf8)
+}
+
+function Initialize-StageDirectory {
+  $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+  $script:RemoteFinal = "/root/mosdns-pve-install-$stamp"
+  $script:RemotePromoted = $false
+  if ($script:UseSudo) {
+    $created = (Invoke-NodeCommand -Body 'mktemp -d /tmp/mosdns-pve-upload.XXXXXXXXXX' -TimeoutSec 30 -AsUser).Stdout.Trim()
+    if ($created -notmatch '^/tmp/mosdns-pve-upload\.[A-Za-z0-9._-]+$') {
+      throw "Не удалось создать временный каталог на узле: $created"
+    }
+    $script:UploadPath = $created
+    $leaf = [System.IO.Path]::GetFileName($created)
+  }
+  else {
+    $leaf = "mosdns-pve-install-$stamp"
+    $script:UploadPath = "/root/$leaf"
+  }
+  $local = Join-Path ([System.IO.Path]::GetTempPath()) $leaf
+  if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Recurse -Force }
+  New-Item -ItemType Directory -Path $local | Out-Null
+  $script:Stage = $local
+}
+
+function Copy-KitToStage {
+  foreach ($rel in @(Get-KitRelativePath)) {
+    $source = Join-Path $script:RepoRoot ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+      throw "В комплекте нет файла: $rel"
+    }
+    $destRel = $rel
+    if ($rel.StartsWith('installer/remote/')) {
+      $destRel = 'remote/' + [System.IO.Path]::GetFileName($rel)
+    }
+    $dest = Join-Path $script:Stage ($destRel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    Copy-TextUnix -Source $source -Destination $dest
+  }
+  Copy-TextUnix -Source $script:Cfg['PublicKey'] -Destination (Join-Path $script:Stage 'vm-admin.pub')
+  Write-ParamsFile -Destination (Join-Path $script:Stage 'params.env')
+}
+
+function Send-StageToNode {
+  $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote') |
+    ForEach-Object { "'$($script:UploadPath)/$_'" }
+  Invoke-NodeCommand -Body "mkdir -p -- '$($script:UploadPath)' $($subDirs -join ' ') && chmod 700 -- '$($script:UploadPath)'" -TimeoutSec 30 -AsUser | Out-Null
+  if ($script:Transport -eq 'posh') {
+    $common = Get-PoshBound
+    $common['OperationTimeout'] = 600
+    $common['Destination'] = $script:UploadPath
+    foreach ($item in @(Get-ChildItem -LiteralPath $script:Stage -Force)) {
+      $common['Path'] = $item.FullName
+      Set-SCPItem @common
+    }
+  }
+  else {
+    $cfg = $script:Cfg
+    $scp = (Get-Command scp -ErrorAction Stop).Source
+    $hostSpec = $cfg['PveHost']
+    if ($hostSpec -match ':') { $hostSpec = "[$hostSpec]" }
+    $target = "$($cfg['User'])@${hostSpec}:$($script:UploadPath)/"
+    $items = @(Get-ChildItem -LiteralPath $script:Stage -Force | ForEach-Object { $_.FullName })
+    $scpArgs = @(Get-SshPrefix) + @('-r', '-P', [string]$cfg['Port'], '--') + $items + @($target)
+    $sent = Invoke-OpenSshProcess -FileName $scp -ArgumentList $scpArgs -TimeoutSec 600
+    if ($sent.ExitCode -ne 0) {
+      throw "scp завершился с кодом $($sent.ExitCode).`n$(Get-TailText $sent.Text)"
+    }
+  }
+  $prepare = "bash '$($script:UploadPath)/remote/prepare-kit.sh' '$($script:RemoteFinal)' '$($script:UploadPath)'"
+  Invoke-NodeCommand -Body $prepare -TimeoutSec 120 | Out-Null
+  $script:RemotePromoted = $true
+  Write-InstallerLine "Комплект на узле: $($script:RemoteFinal)"
+}
+
+function Clear-StageDirectory {
+  if ([string]::IsNullOrWhiteSpace($script:Stage)) { return }
+  if (Test-Path -LiteralPath $script:Stage) {
+    Remove-Item -LiteralPath $script:Stage -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  $script:Stage = ''
+}
+
+function Get-ExportBlock {
+  param([hashtable]$Values)
+  $lines = New-Object System.Collections.Generic.List[string]
+  foreach ($key in @($Values.Keys)) {
+    if ($key -notmatch '^[A-Z][A-Z0-9_]*$') { throw "Недопустимое имя переменной $key." }
+    $value = [string]$Values[$key]
+    Assert-SafeToken -Name $key -Value $value
+    [void]$lines.Add("export $key='$value'")
+  }
+  return ($lines -join "`n")
+}
+
+function Invoke-VmProvision {
+  $cfg = $script:Cfg
+  $dir = $script:RemoteFinal
+  $cloneState = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh exists '$($cfg['Vmid'])'" -WorkingDirectory $dir -TimeoutSec 60
+  if ($cloneState.Stdout.Trim() -ne 'absent') {
+    throw "VMID $($cfg['Vmid']) уже занят ($($cloneState.Stdout.Trim())). Удаление автоматически не выполняется."
+  }
+  $templateState = (Invoke-NodeCommand -Body "sh ./remote/qm-query.sh exists '$($cfg['TemplateVmid'])'" -WorkingDirectory $dir -TimeoutSec 60).Stdout.Trim()
+  $build = $true
+  if ($templateState -eq 'template') {
+    $skip = $false
+    if ($Force) {
+      $skip = $true
+    }
+    elseif (Test-ConsoleInteractive) {
+      $skip = Read-YesNo -Prompt "Шаблон VMID $($cfg['TemplateVmid']) уже есть. Пропустить сборку и использовать его" -DefaultYes $true
+    }
+    else {
+      throw "Шаблон VMID $($cfg['TemplateVmid']) уже есть. Укажите -Force, чтобы использовать его, либо другой -TemplateVmid."
+    }
+    if (-not $skip) {
+      throw 'Пересоздание шаблона автоматически не выполняется: build-template.sh не заменяет существующий VMID. Удалите VM на узле вручную, если нужна новая сборка.'
+    }
+    $build = $false
+    Add-Check -Name 'Шаблон' -Value $cfg['TemplateVmid'] -Status 'OK'
+    Write-InstallerLine "Сборка шаблона $($cfg['TemplateVmid']) пропущена."
+  }
+  elseif ($templateState -eq 'vm') {
+    throw "VMID $($cfg['TemplateVmid']) занят обычной VM, это не шаблон. Удаление автоматически не выполняется."
+  }
+  elseif ($templateState -ne 'absent') {
+    throw "Не удалось понять состояние VMID $($cfg['TemplateVmid']): $templateState"
+  }
+  if ($build) {
+    Write-InstallerLine 'Запуск build-template.sh. Загрузка образа Alpine может занять несколько минут.'
+    Invoke-NodeCommand -Body './build-template.sh' -WorkingDirectory $dir -TimeoutSec 1800 -Live | Out-Null
+    Add-Check -Name 'Шаблон' -Value $cfg['TemplateVmid'] -Status 'OK'
+  }
+  $name = $cfg['Hostname']
+  $deploy = "./deploy-clone.sh --template '$($cfg['TemplateVmid'])' --vmid '$($cfg['Vmid'])' --target-storage '$($cfg['Storage'])' --name '$name' --hostname '$name' --ip '$($cfg['Ip'])' --cidr '$($cfg['Cidr'])' --gw '$($cfg['Gateway'])' --start"
+  Write-InstallerLine "Запуск deploy-clone.sh для VMID $($cfg['Vmid'])."
+  Invoke-NodeCommand -Body $deploy -WorkingDirectory $dir -TimeoutSec 600 -Live | Out-Null
+  Add-Check -Name 'VMID' -Value $cfg['Vmid'] -Status 'OK'
+}
+
+function Wait-GuestAgent {
+  $deadline = [DateTime]::UtcNow.AddMinutes(20)
+  $attempt = 0
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $attempt++
+    $ping = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh ping '$($script:Cfg['Vmid'])'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 30 -AllowFail
+    if ($ping.ExitCode -eq 0) {
+      Add-Check -Name 'qemu-guest-agent' -Value 'отвечает' -Status 'OK'
+      return
+    }
+    Write-InstallerLine "Ожидание qemu-guest-agent, попытка $attempt."
+    Start-Sleep -Seconds 10
+  }
+  throw 'qemu-guest-agent не ответил за 20 минут.'
+}
+
+function ConvertFrom-LooseJson {
+  param([string]$Text)
+  if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Пустой ответ qm.' }
+  $objAt = $Text.IndexOf('{')
+  $arrAt = $Text.IndexOf('[')
+  $start = -1
+  if ($objAt -ge 0 -and ($arrAt -lt 0 -or $objAt -lt $arrAt)) { $start = $objAt }
+  elseif ($arrAt -ge 0) { $start = $arrAt }
+  if ($start -lt 0) { throw "Ответ qm не JSON: $(Get-TailText $Text 500)" }
+  return ($Text.Substring($start) | ConvertFrom-Json)
+}
+
+function Get-Note {
+  param($Object, [string]$Name)
+  if ($null -eq $Object) { return $null }
+  $prop = $Object.PSObject.Properties[$Name]
+  if ($null -eq $prop) { return $null }
+  return $prop.Value
+}
+
+function Invoke-CloudInitWait {
+  Write-InstallerLine 'Ожидание окончания cloud-init внутри VM.'
+  $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh cloudinit '$($script:Cfg['Vmid'])'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 1000 -AllowFail
+  $parsed = ConvertFrom-LooseJson $raw.Stdout
+  $code = Get-Note $parsed 'exitcode'
+  $out = [string](Get-Note $parsed 'out-data')
+  if ($null -eq $code -or [int]$code -ne 0 -or $out -notmatch 'status:\s*done') {
+    throw "cloud-init не завершился успешно.`n$(Get-TailText ($out + "`n" + $raw.Text))"
+  }
+  Add-Check -Name 'cloud-init' -Value 'done' -Status 'OK'
+}
+
+function Get-VmAddress {
+  $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh interfaces '$($script:Cfg['Vmid'])'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60
+  $parsed = ConvertFrom-LooseJson $raw.Stdout
+  $found = New-Object System.Collections.Generic.List[string]
+  foreach ($iface in @($parsed)) {
+    foreach ($addr in @(Get-Note $iface 'ip-addresses')) {
+      if ($null -eq $addr) { continue }
+      $kind = [string](Get-Note $addr 'ip-address-type')
+      $value = [string](Get-Note $addr 'ip-address')
+      if ($kind -eq 'ipv4' -and $value) { [void]$found.Add($value) }
+    }
+  }
+  $expected = [string]$script:Cfg['Ip']
+  if (-not $found.Contains($expected)) {
+    $seen = 'нет адресов'
+    if ($found.Count -gt 0) { $seen = ($found -join ', ') }
+    throw "У VM нет адреса $expected. Гостевой агент видит: $seen"
+  }
+  Add-Check -Name 'IP VM' -Value $expected -Status 'OK'
+  return $expected
+}
+
+function Invoke-ServiceCheck {
+  param([string]$Kind)
+  $id = $script:Cfg['Vmid']
+  if ($Kind -eq 'vm') {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh service '$id'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 90 -AllowFail
+    $parsed = ConvertFrom-LooseJson $raw.Stdout
+    $code = Get-Note $parsed 'exitcode'
+    $out = [string](Get-Note $parsed 'out-data')
+    $ok = ($null -ne $code -and [int]$code -eq 0 -and $out -match 'started')
+    $text = $out.Trim()
+  }
+  else {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh service '$id'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+    $ok = ($raw.ExitCode -eq 0 -and $raw.Stdout -match 'started')
+    $text = $raw.Text.Trim()
+  }
+  if (-not $ok) { throw "Служба mosdns не в состоянии started.`n$(Get-TailText $text)" }
+  Add-Check -Name 'Служба mosdns' -Value 'started' -Status 'OK'
+}
+
+function Invoke-ApiCheck {
+  param([string]$Kind)
+  $id = $script:Cfg['Vmid']
+  if ($Kind -eq 'vm') {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh api '$id'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+    $parsed = ConvertFrom-LooseJson $raw.Stdout
+    $code = Get-Note $parsed 'exitcode'
+    $out = [string](Get-Note $parsed 'out-data')
+    $ok = ($null -ne $code -and [int]$code -eq 0 -and $out -match 'mosdns|# HELP|# TYPE')
+  }
+  else {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh api '$id'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+    $ok = ($raw.ExitCode -eq 0 -and $raw.Stdout -match 'mosdns|# HELP|# TYPE')
+  }
+  $status = 'ОШИБКА'
+  if ($ok) { $status = 'OK' }
+  Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status $status
+  if (-not $ok) { throw 'API 127.0.0.1:9099 внутри гостя не ответил.' }
+}
+
+function ConvertFrom-DnsReport {
+  param([string]$Text)
+  $tool = ''
+  $status = ''
+  $answers = New-Object System.Collections.Generic.List[string]
+  foreach ($raw in @($Text -split '\r?\n')) {
+    $line = $raw.Trim()
+    if ($line -match '^tool=(.*)$') { $tool = $Matches[1] }
+    elseif ($line -match '^status=(.*)$') { $status = $Matches[1] }
+    elseif ($line -match '^answer=(.*)$') { [void]$answers.Add($Matches[1]) }
+  }
+  return [pscustomobject]@{ Tool = $tool; Status = $status; Answers = $answers }
+}
+
+function ConvertFrom-DigText {
+  param([string]$Text)
+  $status = 'UNKNOWN'
+  if ($Text -match 'status:\s*([A-Z0-9]+)') { $status = $Matches[1] }
+  elseif ($Text -match 'timed out|no servers could be reached') { $status = 'TIMEOUT' }
+  $answers = New-Object System.Collections.Generic.List[string]
+  $show = $false
+  foreach ($line in @($Text -split '\r?\n')) {
+    if ($line -match '^;; ANSWER SECTION:') { $show = $true; continue }
+    if ($show -and $line -match '^;;') { break }
+    if ($show -and $line -match '\sA\s+(\d+\.\d+\.\d+\.\d+)\s*$') { [void]$answers.Add($Matches[1]) }
+  }
+  if ($answers.Count -gt 0 -and $status -eq 'UNKNOWN') { $status = 'NOERROR' }
+  return [pscustomobject]@{ Tool = 'dig-guest'; Status = $status; Answers = $answers }
+}
+
+function Test-DnsAnswer {
+  param($Report, [string]$Expected)
+  if ($null -eq $Report) { return $false }
+  if ([string]$Report.Status -ne 'NOERROR') { return $false }
+  $answers = @($Report.Answers)
+  if ($answers.Count -lt 1) { return $false }
+  if (-not [string]::IsNullOrWhiteSpace($Expected) -and ($answers -notcontains $Expected)) { return $false }
+  return $true
+}
+
+function Format-DnsValue {
+  param($Report)
+  if ($null -eq $Report) { return 'нет ответа' }
+  $answers = @($Report.Answers)
+  $shown = '-'
+  if ($answers.Count -gt 0) { $shown = ($answers -join ', ') }
+  $tool = [string]$Report.Tool
+  if ([string]::IsNullOrWhiteSpace($tool)) { $tool = 'нет' }
+  return "$($Report.Status); $shown ($tool)"
+}
+
+function Invoke-NodeLookup {
+  param([string]$Address, [string]$Name)
+  $raw = Invoke-NodeCommand -Body "sh ./remote/dns-check.sh '$Address' '$Name'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
+  if ($raw.ExitCode -ne 0 -and $raw.Stdout -notmatch '(?m)^tool=') {
+    throw "Проверка DNS с узла не выполнилась.`n$(Get-TailText $raw.Text)"
+  }
+  return ConvertFrom-DnsReport $raw.Stdout
+}
+
+function Invoke-GuestLookup {
+  param([string]$Kind, [string]$Address, [string]$Name)
+  $id = $script:Cfg['Vmid']
+  if ($Kind -eq 'lxc') {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh dns '$id' '$Name' '$Address'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
+    if ($raw.ExitCode -ne 0 -and $raw.Stdout -notmatch '(?m)^tool=') {
+      return ConvertFrom-DnsReport "tool=pct`nstatus=UNKNOWN"
+    }
+    return ConvertFrom-DnsReport $raw.Stdout
+  }
+  $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh dns '$id' '$Name' '$Address'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+  try {
+    $parsed = ConvertFrom-LooseJson $raw.Stdout
+  }
+  catch {
+    return ConvertFrom-DnsReport "tool=qm`nstatus=UNKNOWN"
+  }
+  $out = [string](Get-Note $parsed 'out-data')
+  $err = [string](Get-Note $parsed 'err-data')
+  return ConvertFrom-DigText ($out + "`n" + $err)
+}
+
+function Add-DnsRow {
+  param([string]$Title, $Report, [bool]$Ok, [string]$FailStatus)
+  $status = 'OK'
+  if (-not $Ok) { $status = $FailStatus }
+  Add-Check -Name $Title -Value (Format-DnsValue $Report) -Status $status
+}
+
+function Invoke-NameLookup {
+  param([string]$Kind, [string]$Address, [string]$NetMode)
+  $pairs = @(
+    @{ Title = 'DNS :53 локальное имя'; Name = $script:LocalName; Expected = $script:LocalExpected },
+    @{ Title = 'DNS :53 внешний домен'; Name = $script:ExternalName; Expected = '' }
+  )
+  $failed = $false
+  foreach ($pair in $pairs) {
+    $fromNode = Invoke-NodeLookup -Address $Address -Name $pair['Name']
+    $nodeOk = Test-DnsAnswer -Report $fromNode -Expected $pair['Expected']
+    $macvlanMiss = ($NetMode -eq 'macvlan' -and -not $nodeOk)
+    $noTool = ([string]$fromNode.Tool -eq 'none')
+    if ($nodeOk) {
+      Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $true -FailStatus 'ОШИБКА'
+      continue
+    }
+    if ($macvlanMiss -or $noTool) {
+      $inside = Invoke-GuestLookup -Kind $Kind -Address $Address -Name $pair['Name']
+      $insideOk = Test-DnsAnswer -Report $inside -Expected $pair['Expected']
+      $nodeStatus = 'ОШИБКА'
+      if (($macvlanMiss -or $noTool) -and $insideOk) { $nodeStatus = 'ПРЕДУПРЕЖДЕНИЕ' }
+      Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $false -FailStatus $nodeStatus
+      Add-DnsRow -Title "$($pair['Title']) из гостя" -Report $inside -Ok $insideOk -FailStatus 'ОШИБКА'
+      if (-not $insideOk) { $failed = $true }
+      continue
+    }
+    Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $false -FailStatus 'ОШИБКА'
+    $failed = $true
+  }
+  if ($failed) { throw 'Проверка DNS не прошла.' }
+}
+
+function Invoke-LxcProvision {
+  $cfg = $script:Cfg
+  $exports = Get-ExportBlock @{
+    KIT_DIR          = $script:RemoteFinal
+    CTID             = $cfg['Vmid']
+    STORAGE          = $cfg['Storage']
+    VZTMPL_STORAGE   = $cfg['Vztmpl']
+    BRIDGE           = $cfg['Bridge']
+    VLAN_TAG         = $cfg['Vlan']
+    PARENT_NIC       = $cfg['ParentNic']
+    VM_IP            = $cfg['Ip']
+    VM_CIDR          = $cfg['Cidr']
+    GATEWAY          = $cfg['Gateway']
+    VM_HOSTNAME      = $cfg['Hostname']
+    VM_NAMESERVER    = $cfg['Nameserver']
+    SEARCH_DOMAIN    = $cfg['SearchDomain']
+    SSH_PUBKEY_FILE  = ($script:RemoteFinal + '/vm-admin.pub')
+    MOSDNS_VERSION   = $cfg['Version']
+    CORES            = $cfg['Cores']
+    MEMORY           = $cfg['Memory']
+    DISK_GB          = $cfg['DiskGb']
+  }
+  Write-InstallerLine 'Запуск LXC: шаблон Alpine, pct create, установка mosdns. Это может занять несколько минут.'
+  $raw = Invoke-NodeCommand -Body ($exports + "`nbash ./remote/lxc-deploy.sh") -WorkingDirectory $script:RemoteFinal -TimeoutSec 2400 -Live
+  $facts = ConvertFrom-AssignmentText $raw.Stdout
+  $net = ''
+  if ($facts.ContainsKey('result_net')) { $net = [string]$facts['result_net'] }
+  if ($net -ne 'macvlan' -and $net -ne 'veth') {
+    throw "Скрипт LXC не сообщил тип сети.`n$(Get-TailText $raw.Text)"
+  }
+  $parent = ''
+  if ($facts.ContainsKey('result_parent')) { $parent = [string]$facts['result_parent'] }
+  $netValue = $net
+  if ($net -eq 'macvlan') { $netValue = "macvlan $parent" }
+  if ($net -eq 'veth') { $netValue = "veth $($cfg['Bridge'])" }
+  $netStatus = 'OK'
+  if ($net -eq 'veth') { $netStatus = 'ПРЕДУПРЕЖДЕНИЕ' }
+  Add-Check -Name 'CTID' -Value $cfg['Vmid'] -Status 'OK'
+  Add-Check -Name 'Сеть LXC' -Value $netValue -Status $netStatus
+  Add-Check -Name 'IP контейнера' -Value $cfg['Ip'] -Status 'OK'
+  return $net
+}
+
+function Invoke-Install {
+  Resolve-InstallerSetting
+  $preview = $false
+  if ($DryRun) { $preview = $true }
+  if ($WhatIfPreference) { $preview = $true }
+  if ($preview) {
+    Show-Plan
+    return
+  }
+  Initialize-Transport
+  Connect-Node
+  Assert-NodeReady
+  Initialize-StageDirectory
+  Copy-KitToStage
+  Write-InstallerLine 'Копирование комплекта на узел.'
+  Send-StageToNode
+  $cfg = $script:Cfg
+  if ($cfg['Mode'] -eq 'Vm') {
+    Invoke-VmProvision
+    Wait-GuestAgent
+    Invoke-CloudInitWait
+    $address = Get-VmAddress
+    Invoke-ServiceCheck -Kind 'vm'
+    Invoke-ApiCheck -Kind 'vm'
+    Invoke-NameLookup -Kind 'vm' -Address $address -NetMode 'virtio'
+  }
+  else {
+    $net = Invoke-LxcProvision
+    Invoke-ServiceCheck -Kind 'lxc'
+    Invoke-ApiCheck -Kind 'lxc'
+    Invoke-NameLookup -Kind 'lxc' -Address $cfg['Ip'] -NetMode $net
+  }
+  Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
+}
+
+$failed = $false
+try {
+  Invoke-Install
+}
+catch {
+  $failed = $true
+  $message = $_.Exception.Message
+  if ([string]::IsNullOrWhiteSpace($message)) { $message = 'Неизвестная ошибка установщика.' }
+  Write-InstallerLine $message 'Fail'
+  Add-Check -Name 'Установка' -Value (Get-TailText $message 400) -Status 'ОШИБКА'
+}
+finally {
+  if (-not $script:RemotePromoted -and $script:UseSudo -and -not [string]::IsNullOrWhiteSpace($script:UploadPath)) {
+    try { Invoke-NodeCommand -Body "rm -rf -- '$($script:UploadPath)'" -TimeoutSec 15 -AsUser -AllowFail | Out-Null }
+    catch { Write-Verbose 'Не удалось удалить временный каталог загрузки на узле.' }
+  }
+  Close-NodeSession
+  Clear-InstallerSecret
+  Clear-StageDirectory
+}
+
+foreach ($row in $script:Checks) {
+  if ($row.Статус -eq 'ОШИБКА') { $failed = $true }
+}
+if ($failed) { $script:ExitCode = 1 }
+Show-ResultTable
+if ($failed) {
+  Write-InstallerLine 'Есть ошибки.' 'Fail'
+}
+exit $script:ExitCode

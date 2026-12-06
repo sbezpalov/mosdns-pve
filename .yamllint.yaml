@@ -1,0 +1,11 @@
+# Правила yamllint для mosdns-pve (используются CI и pre-commit: config.yaml, mosdns/conf.d, tests, zabbix/templates, docker/docker-compose*.yml, .github).
+# cloud-init/user-data.yaml.tpl сюда не входит: в нём плейсхолдеры @@...@@, это шаблон, а не YAML.
+extends: default
+
+rules:
+  document-start: disable
+  line-length: disable
+  truthy:
+    check-keys: false
+  comments:
+    min-spaces-from-content: 1

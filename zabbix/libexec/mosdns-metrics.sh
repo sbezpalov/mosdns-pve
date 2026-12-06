@@ -1,0 +1,173 @@
+#!/bin/sh
+# Чтение Prometheus-метрик mosdns v5.3.4 только с loopback.
+# Команды: up | metrics | lld
+# URL по умолчанию: http://127.0.0.1:9099/metrics
+# MOSDNS_METRICS_URL допускается лишь для http://127.0.0.1 или http://[::1]
+# и только с путём /metrics (для проверки на другом порту loopback).
+# shellcheck shell=sh
+set -eu
+
+DEFAULT_URL=http://127.0.0.1:9099/metrics
+TIMEOUT=5
+URL=${MOSDNS_METRICS_URL:-$DEFAULT_URL}
+BODY=
+PAIRS=
+
+cleanup() {
+  [ -z "${BODY:-}" ] || rm -f -- "$BODY"
+  [ -z "${PAIRS:-}" ] || rm -f -- "$PAIRS"
+}
+
+on_signal() {
+  cleanup
+  exit 130
+}
+
+trap cleanup EXIT
+trap on_signal INT TERM
+
+usage() {
+  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld' >&2
+  exit 2
+}
+
+# Разрешены только loopback и путь /metrics. Редиректы наружу не запрашиваем:
+# curl их не следует, wget без отключения редиректов не используем.
+valid_url() {
+  rest=${1#http://}
+  [ "$rest" != "$1" ] || return 1
+  case $rest in
+    *'?'*|*'#'*|*'@'*) return 1 ;;
+  esac
+  case $rest in
+    \[::1\]:*)
+      rest=${rest#'[::1]:'}
+      ;;
+    \[::1\]/metrics)
+      rest=80/metrics
+      ;;
+    127.0.0.1:*)
+      rest=${rest#127.0.0.1:}
+      ;;
+    127.0.0.1/metrics)
+      rest=80/metrics
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  case $rest in
+    */metrics) ;;
+    *) return 1 ;;
+  esac
+  port=${rest%/metrics}
+  case $port in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  [ "${#port}" -le 5 ] || return 1
+  [ "$rest" = "$port/metrics" ] || return 1
+  [ "$port" -ge 1 ] && [ "$port" -le 65535 ]
+}
+
+fetch() {
+  BODY=$(mktemp)
+  if command -v curl >/dev/null 2>&1; then
+    code=$(curl -s --max-time "$TIMEOUT" --proto '=http' --noproxy '*' \
+      -o "$BODY" -w '%{http_code}' -- "$URL" 2>/dev/null) || return 1
+    [ "$code" = 200 ] || return 1
+    [ -s "$BODY" ] || return 1
+    return 0
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    if wget --help 2>&1 | grep -q max-redirect; then
+      # --max-redirect=0: код выхода ненулевой и на 3xx, и на 4xx/5xx.
+      if wget -q -T "$TIMEOUT" -O "$BODY" --max-redirect=0 --no-proxy -- "$URL"; then
+        [ -s "$BODY" ] || return 1
+        return 0
+      fi
+      return 1
+    fi
+    printf '%s\n' 'mosdns-metrics: BusyBox wget следует редиректам, нужен curl' >&2
+    return 1
+  fi
+  printf '%s\n' 'mosdns-metrics: нет curl и wget' >&2
+  return 1
+}
+
+refuse_url() {
+  printf '%s\n' 'mosdns-metrics: разрешён только http://127.0.0.1 или http://[::1] с путём /metrics' >&2
+}
+
+cmd_up() {
+  if ! valid_url "$URL"; then
+    refuse_url
+    printf '%s\n' 0
+    return 0
+  fi
+  if fetch && grep -q '^mosdns_' "$BODY"; then
+    printf '%s\n' 1
+  else
+    printf '%s\n' 0
+  fi
+}
+
+cmd_metrics() {
+  if ! valid_url "$URL"; then
+    refuse_url
+    return 1
+  fi
+  if ! fetch; then
+    printf '%s\n' 'mosdns-metrics: не удалось прочитать /metrics' >&2
+    return 1
+  fi
+  if ! grep -q '^mosdns_' "$BODY"; then
+    printf '%s\n' 'mosdns-metrics: в ответе нет рядов mosdns_' >&2
+    return 1
+  fi
+  cat "$BODY"
+}
+
+cmd_lld() {
+  if ! valid_url "$URL"; then
+    refuse_url
+    return 1
+  fi
+  if ! fetch; then
+    printf '%s\n' 'mosdns-metrics: не удалось прочитать /metrics' >&2
+    return 1
+  fi
+  PAIRS=$(mktemp)
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      mosdns_forward_query_total\{*) ;;
+      *) continue ;;
+    esac
+    tag=$(printf '%s\n' "$line" | sed -n 's/.*[{,]tag="\([^"]*\)".*/\1/p')
+    upstream=$(printf '%s\n' "$line" | sed -n 's/.*[{,]upstream="\([^"]*\)".*/\1/p')
+    if [ -z "$tag" ] || [ -z "$upstream" ]; then
+      continue
+    fi
+    case $tag in *[!A-Za-z0-9_.-]*) continue ;; esac
+    case $upstream in *[!A-Za-z0-9_.-]*) continue ;; esac
+    printf '%s\t%s\n' "$tag" "$upstream"
+  done < "$BODY" | sort -u > "$PAIRS"
+  first=1
+  printf '%s' '{"data":['
+  while IFS=$(printf '\t') read -r tag upstream || [ -n "${tag:-}" ]; do
+    [ -n "${tag:-}" ] || continue
+    if [ "$first" -eq 0 ]; then
+      printf '%s' ','
+    fi
+    first=0
+    printf '{"{#TAG}":"%s","{#UPSTREAM}":"%s"}' "$tag" "$upstream"
+  done < "$PAIRS"
+  printf '%s\n' ']}'
+}
+
+[ "$#" -eq 1 ] || usage
+case $1 in
+  up|health) cmd_up ;;
+  metrics) cmd_metrics ;;
+  lld) cmd_lld ;;
+  *) usage ;;
+esac

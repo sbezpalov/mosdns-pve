@@ -1,0 +1,88 @@
+package validate
+
+import "testing"
+
+func TestDomain(t *testing.T) {
+	ok := []string{"example.com", "aqara.com", "domain:example.com", "full:wb.home.arpa", "keyword:ads"}
+	for _, name := range ok {
+		if _, err := Domain(name); err != nil {
+			t.Fatalf("Domain(%q): %v", name, err)
+		}
+	}
+	bad := []string{"", " ", "regexp:.*", "a b.com", "ex..ample.com", "#comment", "https://example.com"}
+	for _, name := range bad {
+		if _, err := Domain(name); err == nil {
+			t.Fatalf("Domain(%q) принял недопустимое имя", name)
+		}
+	}
+}
+
+func TestIPv4AndCIDR(t *testing.T) {
+	if got, err := IPv4("10.10.10.2"); err != nil || got != "10.10.10.2" {
+		t.Fatalf("IPv4: %q %v", got, err)
+	}
+	for _, raw := range []string{"2001:db8::1", "10.10.10.2/32", "0.0.0.0", "not-an-ip"} {
+		if _, err := IPv4(raw); err == nil {
+			t.Fatalf("IPv4(%q) принят", raw)
+		}
+	}
+	if _, err := CIDRv4("10.10.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"0.0.0.0/0", "10.10.10.2", "2001:db8::/32"} {
+		if _, err := CIDRv4(raw); err == nil {
+			t.Fatalf("CIDRv4(%q) принят", raw)
+		}
+	}
+}
+
+func TestUpstreamAndListen(t *testing.T) {
+	if _, err := UpstreamAddr("local", "10.10.10.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("local", "tcp://77.88.8.8"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("ad", "172.16.50.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("doh", "https://cloudflare-dns.com/dns-query"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("dot", "tls://dns.quad9.net"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("dot", "tls://dns.quad9.net:853"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ group, addr string }{
+		{"local", "https://example/dns-query"},
+		{"doh", "http://example/dns-query"},
+		{"doh", "https://:443/dns-query"},
+		{"doh", "https://dns.example:99999/dns-query"},
+		{"dot", "10.0.0.1"},
+		{"dot", "tls://user@dns.quad9.net"},
+		{"dot", "tls://dns.quad9.net\n"},
+		{"dot", "tls://dns.quad9.net:99999"},
+		{"ad", "https://example.com/dns-query"},
+		{"other", "10.0.0.1"},
+	} {
+		if _, err := UpstreamAddr(tc.group, tc.addr); err == nil {
+			t.Fatalf("UpstreamAddr(%s, %s) принят", tc.group, tc.addr)
+		}
+	}
+	if _, err := Listen("0.0.0.0:53"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Listen("10.10.10.53:0053"); err != nil || got != "10.10.10.53:53" {
+		t.Fatalf("Listen normalize: %q %v", got, err)
+	}
+	for _, raw := range []string{"0.0.0.0:9099", "0.0.0.0:09099", "0.0.0.0:+9099", "dns:53", ":53", "10.10.10.53"} {
+		if _, err := Listen(raw); err == nil {
+			t.Fatalf("Listen(%q) принят", raw)
+		}
+	}
+	if !LoopbackHostPort("127.0.0.1:9099") || LoopbackHostPort("0.0.0.0:53") {
+		t.Fatal("LoopbackHostPort ошибся")
+	}
+}

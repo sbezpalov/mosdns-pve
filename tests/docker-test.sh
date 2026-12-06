@@ -1,0 +1,316 @@
+#!/bin/bash
+# Офлайн-проверки варианта Docker и, если демон доступен, сборка образа и smoke.
+# MOSDNS_DOCKER_SMOKE=0 пропускает сборку даже при работающем docker.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin"
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+ok() { printf 'ok: %s\n' "$*"; }
+
+# --- shellcheck, sh -n, hadolint, yamllint ------------------------------------
+command -v shellcheck >/dev/null 2>&1 || fail "нет shellcheck"
+shellcheck -x \
+  "$ROOT/docker/mosdns-docker.sh" \
+  "$ROOT/docker/apply-params.sh" \
+  "$ROOT/docker/entrypoint.sh" \
+  "$ROOT/docker/mosdns-healthcheck.sh" \
+  "$ROOT/docker/mosdns-restart.sh" \
+  "$ROOT/tests/docker-test.sh"
+for script in apply-params.sh entrypoint.sh mosdns-healthcheck.sh mosdns-restart.sh; do
+  sh -n "$ROOT/docker/$script"
+done
+ok "shellcheck и sh -n"
+
+if command -v hadolint >/dev/null 2>&1; then
+  hadolint "$ROOT/docker/Dockerfile"
+  ok "hadolint"
+else
+  printf 'пропуск: hadolint не установлен\n'
+fi
+
+command -v yamllint >/dev/null 2>&1 || fail "нет yamllint"
+yamllint -c "$ROOT/.yamllint.yaml" \
+  "$ROOT/docker/docker-compose.yml" \
+  "$ROOT/docker/docker-compose.bridge.yml"
+ok "yamllint compose"
+
+# Порт API не упоминается в compose: его нельзя случайно опубликовать.
+if grep -n '9099' "$ROOT/docker/docker-compose.yml" "$ROOT/docker/docker-compose.bridge.yml"; then
+  fail "compose-файл упоминает порт 9099"
+fi
+ok "в compose нет порта 9099"
+
+# Сумма amd64 совпадает с checks.yml. arm64 закреплена рядом.
+amd64=3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85
+arm64=82d80a1a21606fca0bc6b65ac6f90d30cff6bb4a19a6ab6a246cf247dbb78bc0
+grep -q "$amd64" "$ROOT/.github/workflows/checks.yml" || fail "сумма amd64 в CI другая"
+grep -q "$amd64  mosdns-linux-amd64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
+grep -q "$arm64  mosdns-linux-arm64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
+ok "контрольные суммы v5.3.4"
+
+# --- params.env.example проходит общую проверку --------------------------------
+# shellcheck source=lib/host-common.sh
+source "$ROOT/lib/host-common.sh"
+export PVE_KIT_ROOT=$ROOT
+export PARAMS_FILE=$ROOT/params.env.example
+load_params
+validate_params
+[ "$DOCKER_NETWORK" = macvlan ]
+[ "$MOSDNS_APPLY_PARAMS" = once ]
+[ "$UPDATE_LISTS_INTERVAL" = 86400 ]
+ok "params.env.example"
+
+# --- сеть macvlan из адреса VM -------------------------------------------------
+# shellcheck source=docker/mosdns-docker.sh
+source "$ROOT/docker/mosdns-docker.sh"
+[ "$(ipv4_network 10.10.10.53 24)" = 10.10.10.0/24 ]
+[ "$(ipv4_network 10.1.2.53 16)" = 10.1.0.0/16 ]
+[ "$(ipv4_network 192.0.2.53 32)" = 192.0.2.53/32 ]
+ipv4_in_cidr 10.10.10.53 10.10.10.0/24
+ipv4_in_cidr 10.10.10.1 10.10.10.0/24
+if ipv4_in_cidr 10.10.11.1 10.10.10.0/24; then
+  fail "адрес из другой сети прошёл проверку"
+fi
+ok "расчёт подсети"
+
+# --- render: API, LOCAL_DNS, PTR, AAAA, зона .lan, dns/gw ----------------------
+cat > "$WORK/params.env" <<'PARAMS'
+VM_IP=10.1.2.53
+VM_CIDR=24
+GATEWAY=10.1.2.1
+BRIDGE=vmbr1
+VLAN_TAG=10
+LOCAL_DNS="192.0.2.1 tcp://192.0.2.2"
+PTR_NETS="10.1.2.0/24"
+BLOCK_AAAA=yes
+ENABLE_LAN_ZONE=yes
+VM_NAMESERVER=192.0.2.53
+DOCKER_PUBLISH_IP=192.0.2.10
+PARAMS
+export MOSDNS_DOCKER_DATA=$WORK/data
+"$ROOT/docker/mosdns-docker.sh" render --params "$WORK/params.env" --force
+
+cfg=$WORK/data/config
+grep -q 'http: "127.0.0.1:9099"' "$cfg/config.yaml" || fail "API не на loopback"
+grep -q 'addr: 192.0.2.1' "$cfg/conf.d/forward-local.yaml"
+grep -q 'addr: tcp://192.0.2.2' "$cfg/conf.d/forward-local.yaml"
+grep -q 'concurrent: 2' "$cfg/conf.d/forward-local.yaml"
+grep -q '10.1.2.0/24' "$cfg/ptr-nets.txt"
+grep -q '^dns.home.arpa[[:space:]]*10.1.2.53$' "$cfg/hosts-home.txt" || fail "dns.home.arpa не получил VM_IP"
+grep -q '^gw.home.arpa[[:space:]]*10.1.2.1$' "$cfg/hosts-home.txt" || fail "gw.home.arpa не получил GATEWAY"
+grep -q '^wb.lan[[:space:]]' "$cfg/hosts-home.txt" || fail "зона .lan не включена в hosts"
+grep -q '^lan #lan$' "$cfg/local-zones.txt" || fail "зона .lan не включена в local-zones"
+cmp -s "$cfg/conf.d/aaaa-policy.yaml" "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" \
+  || fail "BLOCK_AAAA=yes не подставил политику block"
+[ -s "$WORK/data/lists/ru-domains.txt" ]
+grep -q '^VM_IP=10.1.2.53$' "$WORK/data/cache/.params-applied"
+ok "render из params.env"
+
+# once не затирает правку forward-local. always затирает.
+edited=$WORK/once
+mkdir -p "$edited/config" "$edited/lists" "$edited/cache"
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
+  VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=192.0.2.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
+  "$ROOT/docker/apply-params.sh"
+printf '\n# правка оператора\n' >> "$edited/config/conf.d/forward-local.yaml"
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=once \
+  VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
+  "$ROOT/docker/apply-params.sh"
+grep -q 'правка оператора' "$edited/config/conf.d/forward-local.yaml" || fail "once затёр правку"
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
+  VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
+  "$ROOT/docker/apply-params.sh"
+grep -q 'addr: 198.51.100.1' "$edited/config/conf.d/forward-local.yaml"
+grep -q 'concurrent: 1' "$edited/config/conf.d/forward-local.yaml"
+if grep -q 'правка оператора' "$edited/config/conf.d/forward-local.yaml"; then
+  fail "always не пересобрал forward-local"
+fi
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
+  VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=yes \
+  "$ROOT/docker/apply-params.sh"
+grep -q '^wb.lan[[:space:]]' "$edited/config/hosts-home.txt" || fail "yes не включил .lan"
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
+  VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
+  "$ROOT/docker/apply-params.sh"
+grep -q '^#lan: wb.lan' "$edited/config/hosts-home.txt" || fail "no не откатил .lan"
+if MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
+  MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
+  VM_IP=$'10.1.2.53\n10.1.2.54' GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
+  BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
+  "$ROOT/docker/apply-params.sh" 2>/dev/null; then
+  fail "многострочный VM_IP был принят"
+fi
+ok "once, always и откат .lan"
+
+bad=$WORK/bad
+mkdir -p "$bad/config/conf.d" "$bad/lists" "$bad/cache"
+cp "$ROOT/config.yaml" "$bad/config/config.yaml"
+sed -i 's/127\.0\.0\.1:9099/0.0.0.0:9099/' "$bad/config/config.yaml"
+if MOSDNS_REPO=$ROOT MOSDNS_DEST=$bad/config MOSDNS_LISTS_DIR=$bad/lists \
+  MOSDNS_STATE_DIR=$bad/cache MOSDNS_APPLY_PARAMS=never \
+  "$ROOT/docker/apply-params.sh"; then
+  fail "конфигурация с API на 0.0.0.0 была принята"
+fi
+ok "отказ при API не на loopback"
+
+# --- docker compose config ----------------------------------------------------
+if ! docker info >/dev/null 2>&1 && ! sudo docker info >/dev/null 2>&1; then
+  printf 'пропуск: docker недоступен, compose config и smoke не запускались\n'
+  exit 0
+fi
+
+"$ROOT/docker/mosdns-docker.sh" --params "$WORK/params.env" config > "$WORK/macvlan.yml"
+python3 - "$WORK/macvlan.yml" <<'PY'
+import sys
+import yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+if "9099" in str(doc):
+    sys.exit("в разобранном compose есть 9099")
+svc = doc["services"]["mosdns"]
+assert "NET_BIND_SERVICE" in svc["cap_add"]
+assert "ALL" in svc["cap_drop"]
+assert "ports" not in svc
+assert svc["networks"]["lan"]["ipv4_address"] == "10.1.2.53"
+lan = doc["networks"]["lan"]
+assert lan["driver"] == "macvlan"
+assert lan["driver_opts"]["parent"] == "vmbr1.10"
+ipam = lan["ipam"]["config"][0]
+assert ipam["subnet"] == "10.1.2.0/24"
+assert ipam["gateway"] == "10.1.2.1"
+assert ipam["ip_range"] == "10.1.2.53/32"
+env = svc["environment"]
+if isinstance(env, list):
+    env = dict(item.split("=", 1) for item in env)
+assert env["LOCAL_DNS"] == "192.0.2.1 tcp://192.0.2.2"
+assert env["VM_IP"] == "10.1.2.53"
+PY
+ok "compose config macvlan"
+
+"$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env" > "$WORK/bridge.yml"
+python3 - "$WORK/bridge.yml" <<'PY'
+import sys
+import yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+if "9099" in str(doc):
+    sys.exit("в bridge compose есть 9099")
+svc = doc["services"]["mosdns"]
+ports = svc.get("ports") or []
+seen = set()
+for item in ports:
+    if isinstance(item, str):
+        host, proto = item.rsplit("/", 1)
+        target = host.rsplit(":", 1)[-1]
+        seen.add((int(target), proto))
+    else:
+        seen.add((int(item["target"]), item["protocol"]))
+assert seen == {(53, "udp"), (53, "tcp")}, seen
+assert "lan" not in (doc.get("networks") or {})
+PY
+ok "compose config bridge"
+
+if [ "${MOSDNS_DOCKER_SMOKE:-1}" = 0 ]; then
+  printf 'пропуск: MOSDNS_DOCKER_SMOKE=0\n'
+  exit 0
+fi
+
+# --- сборка и smoke -----------------------------------------------------------
+if docker info >/dev/null 2>&1; then
+  DOCKER=(docker)
+else
+  DOCKER=(sudo docker)
+fi
+name=mosdns-pve-smoke-$$
+net=mosdns-pve-smoke-net-$$
+cleanup_smoke() {
+  "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" network rm "$net" >/dev/null 2>&1 || true
+  # Файлы тома принадлежат uid 10053, обычный rm их не удалит.
+  if [ -d "${WORK:-}/smoke" ]; then
+    rm -rf "$WORK/smoke" 2>/dev/null || sudo rm -rf "$WORK/smoke" || true
+  fi
+}
+trap 'cleanup_smoke; rm -rf -- "$WORK"' EXIT
+
+"${DOCKER[@]}" build -f "$ROOT/docker/Dockerfile" -t mosdns-pve:5.3.4 "$ROOT"
+"${DOCKER[@]}" network create "$net" >/dev/null
+mkdir -p "$WORK/smoke/config" "$WORK/smoke/lists" "$WORK/smoke/cache"
+"${DOCKER[@]}" run -d --name "$name" \
+  --network "$net" \
+  --cap-drop ALL \
+  --cap-add NET_BIND_SERVICE \
+  --cap-add SETUID \
+  --cap-add SETGID \
+  --cap-add CHOWN \
+  -e LOCAL_DNS=192.0.2.9 \
+  -e PTR_NETS=192.0.2.0/24 \
+  -e VM_IP=192.0.2.53 \
+  -e GATEWAY=192.0.2.1 \
+  -e BLOCK_AAAA=no \
+  -e ENABLE_LAN_ZONE=no \
+  -e MOSDNS_APPLY_PARAMS=always \
+  -e UPDATE_LISTS_INTERVAL=0 \
+  -v "$WORK/smoke/config:/etc/mosdns" \
+  -v "$WORK/smoke/lists:/etc/mosdns/lists" \
+  -v "$WORK/smoke/cache:/var/lib/mosdns" \
+  mosdns-pve:5.3.4 >/dev/null
+
+ready=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if "${DOCKER[@]}" exec "$name" /usr/local/sbin/mosdns-healthcheck; then
+    ready=1
+    break
+  fi
+  sleep 5
+done
+if [ "$ready" != 1 ]; then
+  "${DOCKER[@]}" logs "$name" >&2 || true
+  fail "контейнер не прошёл healthcheck"
+fi
+
+"${DOCKER[@]}" exec "$name" sh -c 'grep -q "http: \"127.0.0.1:9099\"" /etc/mosdns/config.yaml'
+metrics=$("${DOCKER[@]}" exec "$name" curl -fsS --max-time 3 http://127.0.0.1:9099/metrics)
+printf '%s\n' "$metrics" | grep -q '^mosdns_' || fail "нет метрик mosdns"
+answer=$("${DOCKER[@]}" exec "$name" dig +time=2 +tries=1 +short @127.0.0.1 dns.home.arpa A)
+[ "$answer" = 192.0.2.53 ] || fail "dns.home.arpa из контейнера: '$answer'"
+wb=$("${DOCKER[@]}" exec "$name" dig +time=2 +tries=1 +short @127.0.0.1 wb.home.arpa A)
+[ "$wb" = 10.10.10.2 ] || fail "wb.home.arpa из контейнера: '$wb'"
+"${DOCKER[@]}" exec "$name" mosdns-ctl check >/dev/null || fail "mosdns-ctl check внутри контейнера завершился ошибкой"
+
+pid=$("${DOCKER[@]}" exec "$name" cat /run/mosdns/mosdns.pid)
+uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/${pid}/status")
+[ "$uid" = 10053 ] || fail "процесс mosdns запущен от uid $uid, ожидался 10053"
+capeff=$("${DOCKER[@]}" exec "$name" sed -n 's/^CapEff:[[:space:]]*//p' "/proc/${pid}/status")
+capeff=$((16#$capeff))
+[ "$capeff" = $((1 << 10)) ] || fail "CapEff процесса mosdns = $capeff, ожидался только NET_BIND_SERVICE"
+
+if "${DOCKER[@]}" port "$name" | grep -q .; then
+  fail "у контейнера опубликованы порты: $("${DOCKER[@]}" port "$name")"
+fi
+
+cip=$("${DOCKER[@]}" inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+[ -n "$cip" ] || fail "у контейнера нет IPv4-адреса"
+command -v dig >/dev/null 2>&1 || fail "для smoke нужен dig на хосте"
+host_dns=$(dig +time=2 +tries=1 +short "@${cip}" dns.home.arpa A) || fail "dig с хоста на $cip не выполнился"
+[ "$host_dns" = 192.0.2.53 ] || fail "dns.home.arpa с хоста на адрес контейнера: '$host_dns'"
+# API на адресе контейнера не слушает: соединение отклоняется, а не отдаёт метрики.
+if curl -4 -fsS --max-time 2 "http://${cip}:9099/metrics" >/dev/null 2>&1; then
+  fail "API открыт на адресе контейнера $cip, а не только на loopback"
+fi
+ok "smoke: запрос и /metrics изнутри, DNS на адресе контейнера, API только на loopback"

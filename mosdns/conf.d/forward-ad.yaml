@@ -1,0 +1,11 @@
+# Условная пересылка зон из ad-zones.txt на DNS контроллеры домена (AD).
+# Пока ad-zones.txt пуст, плагин не вызывается и адрес-заглушка не используется.
+# Боевые адреса (IPv4 или tcp://IPv4) добавляются инструментом MCP
+# mosdns_set_upstream (группа ad) или правкой этого файла + mosdns-ctl reload.
+plugins:
+  - tag: forward_ad
+    type: forward
+    args:
+      upstreams:
+        - tag: ad_placeholder
+          addr: 127.0.0.1:1053

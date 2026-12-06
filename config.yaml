@@ -1,0 +1,284 @@
+# mosdns v5 — DNS-маршрутизатор для домашней сети и умного дома.
+# Рабочий каталог сервиса: /etc/mosdns (mosdns start -c config.yaml -d /etc/mosdns),
+# поэтому все пути ниже относительные.
+#
+# Порядок обработки запроса (sequence "main"):
+#   1. ACL: отвечаем только клиентам из lan-clients.txt (иначе REFUSED);
+#   2. PTR для локальных сетей (ptr-nets.txt) — локально; промах в зоне из ad-zones.txt — на AD DNS,
+#      прочие частные PTR — на локальные резолверы;
+#   3. локальная зона home.arpa (+ опционально .lan) из hosts-home.txt;
+#   4. политика AAAA (conf.d/aaaa-policy.yaml);
+#   5. блокировка рекламы/трекеров (кроме allow-domains.txt; force-block.txt блокируется всегда);
+#   6. кеш с lazy cache;
+#   7. зоны из ad-zones.txt -> AD DNS (conf.d/forward-ad.yaml); пустой список = пересылка выключена;
+#   8. домены из российских списков -> локальные резолверы (conf.d/forward-local.yaml);
+#      остальные -> DoH (Cloudflare + Quad9) с fallback на DoT (conf.d/forward-foreign.yaml);
+#   9. если «внешний» ответ попал в geoip RU — перепроверка локальным резолвером;
+#  10. минимальный/максимальный TTL.
+# ECS (EDNS Client Subnet) не используется: плагины ecs/ecs_handler не подключены.
+
+log:
+  level: info          # запросы пишутся в журнал только при MOSDNS_QUERY_LOG=1 (mosdns-ctl querylog on)
+  production: false
+
+# API/метрики: только локальный интерфейс VM.
+#   http://127.0.0.1:9099/metrics — Prometheus
+#   http://127.0.0.1:9099/plugins/cache_main/flush — сброс кеша
+api:
+  http: "127.0.0.1:9099"
+
+include:
+  - conf.d/forward-local.yaml
+  - conf.d/forward-foreign.yaml
+  - conf.d/forward-ad.yaml
+  - conf.d/aaaa-policy.yaml
+
+plugins:
+  # ---------- данные ----------
+  - tag: lan_clients
+    type: ip_set
+    args:
+      files:
+        - lan-clients.txt
+
+  - tag: ptr_nets            # локальные сети, PTR которых отвечаем сами
+    type: ip_set
+    args:
+      files:
+        - ptr-nets.txt
+
+  - tag: private_nets        # прочие частные сети: PTR уходит на локальные резолверы
+    type: ip_set
+    args:
+      files:
+        - private-nets.txt
+
+  - tag: bogus_ips           # «подмена» в ответе локального резолвера
+    type: ip_set
+    args:
+      files:
+        - bogus-ips.txt
+
+  - tag: geoip_ru
+    type: ip_set
+    args:
+      files:
+        - lists/geoip-ru.txt
+
+  - tag: local_zones
+    type: domain_set
+    args:
+      files:
+        - local-zones.txt
+
+  - tag: ad_zones            # зоны условной пересылки на AD DNS (пусто = выключено)
+    type: domain_set
+    args:
+      files:
+        - ad-zones.txt
+
+  - tag: allow_domains
+    type: domain_set
+    args:
+      files:
+        - allow-domains.txt
+
+  - tag: force_block
+    type: domain_set
+    args:
+      files:
+        - force-block.txt
+
+  - tag: block_domains
+    type: domain_set
+    args:
+      files:
+        - lists/ads-domains.txt
+        - extra-block.txt
+
+  - tag: ru_domains
+    type: domain_set
+    args:
+      files:
+        - lists/ru-domains.txt
+        - extra-ru.txt
+
+  - tag: hosts_local
+    type: hosts
+    args:
+      files:
+        - hosts-home.txt
+
+  - tag: ptr_local
+    type: arbitrary
+    args:
+      files:
+        - generated/ptr-home.txt
+
+  # ---------- кеш ----------
+  - tag: cache_main
+    type: cache
+    args:
+      size: 32768
+      lazy_cache_ttl: 86400     # устаревший ответ отдаётся с TTL 5 с, обновляется в фоне
+      dump_file: state/cache.dump
+      dump_interval: 3600
+
+  # ---------- вспомогательные sequence ----------
+  - tag: seq_local_ptr
+    type: sequence
+    args:
+      - exec: $ptr_local
+      - matches: has_resp
+        exec: accept
+      # локальной записи нет: обратная зона из ad-zones.txt -> AD DNS, иначе NXDOMAIN
+      - matches: qname $ad_zones
+        exec: $forward_ad
+      - matches: has_resp
+        exec: accept
+      - exec: reject 3
+
+  - tag: seq_private_ptr
+    type: sequence
+    args:
+      - exec: $forward_local
+      - matches: "!has_resp"
+        exec: reject 3
+
+  - tag: seq_ad_ptr          # PTR из ad-зон вне ptr-nets (прочие сегменты AD) -> AD DNS
+    type: sequence
+    args:
+      - exec: $forward_ad
+      - matches: has_resp
+        exec: accept
+      - exec: reject 3
+
+  - tag: seq_local_zone
+    type: sequence
+    args:
+      - exec: $hosts_local
+      - matches: has_resp
+        exec: accept
+      # имени нет в hosts: для A — NXDOMAIN, для остальных типов (AAAA, HTTPS, ...) — NOERROR без данных,
+      # чтобы не «убить» существующее имя, у которого просто нет записей этого типа
+      - matches: qtype 1
+        exec: reject 3
+      - exec: reject 0
+
+  # RU-домен: сначала локальный резолвер; «подмена» (частный/нулевой IP) или отсутствие
+  # ответа -> запрос уходит во внешний канал.
+  - tag: seq_ru_local
+    type: sequence
+    args:
+      - exec: $forward_local
+      - matches: resp_ip $bogus_ips
+        exec: drop_resp
+      - matches: rcode 2 5
+        exec: drop_resp
+
+  - tag: ru_resolve
+    type: fallback
+    args:
+      primary: seq_ru_local
+      secondary: forward_foreign
+      threshold: 800
+
+  # «Внешний» ответ указывает на российский IP -> спросить локальный резолвер (ближайший
+  # узел CDN/гео-DNS). При любой неудаче остаётся исходный ответ (secondary получает его копию).
+  - tag: seq_recheck_local
+    type: sequence
+    args:
+      - exec: drop_resp
+      - exec: $forward_local
+      - matches: "!has_wanted_ans"
+        exec: drop_resp
+      - matches: resp_ip $bogus_ips
+        exec: drop_resp
+
+  - tag: seq_keep_answer
+    type: sequence
+    args:
+      - exec: accept
+
+  - tag: recheck_ru
+    type: fallback
+    args:
+      primary: seq_recheck_local
+      secondary: seq_keep_answer
+      threshold: 800
+
+  # ---------- главная цепочка ----------
+  - tag: main
+    type: sequence
+    args:
+      - exec: metrics_collector main
+
+      # журнал запросов для подбора белого списка: включается переменной окружения сервиса
+      # (mosdns-ctl querylog on|off); по умолчанию выключен — в нём персональные данные
+      - matches: env MOSDNS_QUERY_LOG
+        exec: query_summary q
+
+      - matches: "!client_ip $lan_clients"
+        exec: reject 5
+
+      - matches: ptr_ip $ptr_nets
+        exec: goto seq_local_ptr
+      - matches:
+          - qtype 12
+          - qname $ad_zones
+        exec: goto seq_ad_ptr
+      - matches: ptr_ip $private_nets
+        exec: goto seq_private_ptr
+
+      - matches: qname $local_zones
+        exec: goto seq_local_zone
+
+      - exec: jump aaaa_policy
+
+      - matches: qname $force_block
+        exec: reject 3
+      - matches:
+          - qname $block_domains
+          - "!qname $allow_domains"
+        exec: reject 3
+
+      - exec: $cache_main
+      - matches: has_resp
+        exec: accept
+
+      # условная пересылка ad-зон: до развилки RU/foreign; наружу эти имена не уходят
+      - matches: qname $ad_zones
+        exec: $forward_ad
+      - matches:
+          - qname $ad_zones
+          - has_resp
+        exec: accept
+      - matches: qname $ad_zones
+        exec: reject 2
+
+      - matches: qname $ru_domains
+        exec: mark 1
+      - matches: mark 1
+        exec: $ru_resolve
+      - matches: "!mark 1"
+        exec: $forward_foreign
+      - matches:
+          - "!mark 1"
+          - resp_ip $geoip_ru
+        exec: $recheck_ru
+
+      - matches: has_resp
+        exec: ttl 60-86400
+
+  # ---------- серверы ----------
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main
+      listen: "0.0.0.0:53"
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main
+      listen: "0.0.0.0:53"

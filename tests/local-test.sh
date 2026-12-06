@@ -1,0 +1,242 @@
+#!/bin/bash
+# Локальная проверка config.yaml и списков на обычном Linux-компьютере (без PVE и без root).
+# mosdns запускается на 127.0.0.1:$PORT (непривилегированный порт), затем выполняются запросы dig.
+#
+# Использование:  tests/local-test.sh [путь/к/mosdns]
+# Без аргумента бинарник скачивается с GitHub (последний релиз v5, сверка sha256 из API).
+# Требуется: bash, curl, jq, unzip, sha256sum, python3 (для tests/dig-shim.py, если нет dig).
+# Исходящий UDP/53 не нужен: «локальный резолвер» в тесте работает по DoH (tests/forward-local.test.yaml).
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PORT=${PORT:-15353}
+API_PORT=$((PORT + 1))
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-local-test.XXXXXX")
+MOSDNS_BIN=${1:-}
+PASS=0
+FAIL=0
+PID=
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin" || true
+
+cleanup() {
+  [ -n "$PID" ] && kill "$PID" 2>/dev/null
+  wait 2>/dev/null
+  [ "${KEEP:-0}" = 1 ] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+say() { printf '%s\n' "$*"; }
+
+# ---- dig или замена на dnspython
+if command -v dig >/dev/null 2>&1; then
+  DIG=(dig)
+else
+  DIG=(python3 "$ROOT/tests/dig-shim.py")
+fi
+q() { "${DIG[@]}" +time=5 +tries=2 -p "$PORT" @127.0.0.1 "$@"; }
+
+expect() { # expect "описание" "regexp (bash ERE)" значение
+  local v
+  v=$(printf '%s' "$3" | tr '\n' ' ')
+  v=${v% }
+  if [[ $v =~ $2 ]]; then
+    PASS=$((PASS + 1)); say "  ok   $1  ->  ${v:-<пусто>}"
+  else
+    FAIL=$((FAIL + 1)); say "  FAIL $1  (ожидалось /$2/, получено: ${v:-<пусто>})"
+  fi
+}
+status() { q "$@" +noall +comments | sed -n 's/.*status: \([A-Z]*\).*/\1/p'; }
+
+# ---- бинарник mosdns
+if [ -z "$MOSDNS_BIN" ]; then
+  case "$(uname -m)" in x86_64) A=amd64 ;; aarch64) A=arm64 ;; *) say "архитектура не поддержана"; exit 2 ;; esac
+  say "== скачивание mosdns (последний релиз v5)"
+  curl -fsSL --proto '=https' --proto-redir '=https' 'https://api.github.com/repos/IrineSistiana/mosdns/releases?per_page=30' -o "$WORK/rel.json" || exit 2
+  jq -e '[.[] | select((.prerelease|not) and (.draft|not) and (.tag_name|startswith("v5.")))][0]' "$WORK/rel.json" > "$WORK/sel.json" || exit 2
+  URL=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.browser_download_url' "$WORK/sel.json")
+  SUM=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.digest // empty' "$WORK/sel.json")
+  curl -fsSL --proto '=https' --proto-redir '=https' "$URL" -o "$WORK/m.zip" || exit 2
+  [ -n "$SUM" ] || { say "у релиза нет sha256 digest"; exit 2; }
+  [ "$(sha256sum "$WORK/m.zip" | cut -d' ' -f1)" = "${SUM#sha256:}" ] || { say "sha256 не совпал"; exit 2; }
+  say "sha256 совпал"
+  unzip -o -j "$WORK/m.zip" mosdns -d "$WORK" >/dev/null && chmod +x "$WORK/mosdns"
+  MOSDNS_BIN=$WORK/mosdns
+fi
+say "== $("$MOSDNS_BIN" version | head -n 1)"
+
+# ---- рабочее дерево /etc/mosdns
+E=$WORK/etc
+mkdir -p "$E" "$E/generated" "$E/state"
+cp -a "$ROOT/config.yaml" "$ROOT"/mosdns/. "$E/"
+cp "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml"
+export MOSDNS_DIR=$E MOSDNS_BIN MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_STATE_DIR=$WORK/state \
+       LOCK_DIR=$WORK/lock TRIAL_PORT=$((PORT + 10))
+# shellcheck source=vm/common.sh
+. "$MOSDNS_LIB"
+# config.yaml остаётся боевым; для запуска теста порты подменяются в отдельной копии.
+render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" > "$E/config.run.yaml" || exit 1
+if ! command -v dig >/dev/null 2>&1; then
+  mkdir -p "$WORK/bin"
+  printf '#!/bin/sh\nexec python3 %q/tests/dig-shim.py "$@"\n' "$ROOT" > "$WORK/bin/dig"
+  chmod +x "$WORK/bin/dig"
+  export PATH="$WORK/bin:$PATH"
+fi
+
+say "== mosdns-ctl gen-ptr и update-lists.sh (реальная загрузка списков)"
+sh "$ROOT/vm/mosdns-ctl.sh" gen-ptr || exit 1
+sh "$ROOT/update-lists.sh" --no-restart || { say "update-lists.sh завершился с ошибкой"; exit 1; }
+wc -l "$E"/lists/*.txt
+
+start() {
+  "$MOSDNS_BIN" start -c "$E/config.run.yaml" -d "$E" > "$WORK/mosdns.log" 2>&1 &
+  PID=$!
+  for _ in $(seq 1 30); do
+    q probe.home.arpa +noall +comments >/dev/null 2>&1 && return 0
+    kill -0 "$PID" 2>/dev/null || { cat "$WORK/mosdns.log"; return 1; }
+    sleep 0.5
+  done
+  return 1
+}
+stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; PID=; }
+
+say "== запуск mosdns на 127.0.0.1:$PORT"
+start || { say "mosdns не стартовал"; exit 1; }
+
+say "== локальная зона и PTR"
+expect "wb.home.arpa A" '^10\.10\.10\.2$' "$(q +short wb.home.arpa A)"
+expect "ha.home.arpa A" '^10\.10\.10\.3$' "$(q +short ha.home.arpa A)"
+expect "smart.home.arpa A" '^10\.10\.10\.3$' "$(q +short smart.home.arpa A)"
+expect "dns.home.arpa A" '^10\.10\.10\.53$' "$(q +short dns.home.arpa A)"
+expect "несуществующее имя A -> NXDOMAIN" '^NXDOMAIN$' "$(status nope.home.arpa A)"
+expect "AAAA существующего имени -> NOERROR (NODATA)" '^NOERROR$' "$(status wb.home.arpa AAAA)"
+expect "HTTPS(65) существующего имени -> NOERROR" '^NOERROR$' "$(status wb.home.arpa TYPE65)"
+expect "PTR 10.10.10.2 -> wb.home.arpa" '^wb\.home\.arpa\.$' "$(q +short -x 10.10.10.2)"
+expect "PTR 10.10.10.3 -> ha.home.arpa" '^ha\.home\.arpa\.$' "$(q +short -x 10.10.10.3)"
+expect "PTR 10.10.10.200 (нет записи) -> NXDOMAIN" '^NXDOMAIN$' "$(status -x 10.10.10.200)"
+expect "зона .lan выключена -> имя уходит наружу, не 10.10.10.2" '^$' "$(q +short wb.lan A | grep -E '^10\.10\.10\.2$' || true)"
+
+say "== российские сервисы не попали в рекламный список (регрессия: include с @ads)"
+for d in ok.ru vk.com sberbank.ru dzen.ru mail.ru yandex.ru gosuslugi.ru; do
+  if grep -qx "domain:$d" "$E/lists/ads-domains.txt"; then
+    FAIL=$((FAIL + 1)); say "  FAIL $d присутствует в ads-domains.txt"
+  else
+    PASS=$((PASS + 1)); say "  ok   $d нет в ads-domains.txt"
+  fi
+done
+
+say "== российский домен (локальный резолвер)"
+expect "ya.ru A" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short ya.ru A | tail -n 1)"
+expect "www.sberbank.ru A" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short www.sberbank.ru A | tail -n 1)"
+
+say "== зарубежный домен (DoH Cloudflare/Quad9)"
+expect "example.com A" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short example.com A | tail -n 1)"
+expect "wikipedia.org A" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short wikipedia.org A | tail -n 1)"
+
+say "== реклама и трекеры"
+expect "doubleclick.net -> NXDOMAIN" '^NXDOMAIN$' "$(status doubleclick.net A)"
+expect "ad.xiaomi.com -> NXDOMAIN" '^NXDOMAIN$' "$(status ad.xiaomi.com A)"
+expect "metrics.icloud.com (force-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status metrics.icloud.com A)"
+expect "advertising.apple.com (force-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status advertising.apple.com A)"
+
+say "== домены белого списка резолвятся"
+for d in account.xiaomi.com miot-spec.org ha.api.io.mi.com apple-cloudkit.com api.io.mi.com rpc-ru.aqara.com coap-ger.aqara.com m1.tuyaeu.com a1.tuyaeu.com setup.icloud.com wirenboard.com pool.ntp.org time.cloudflare.com; do
+  expect "$d -> есть ответ" '^NOERROR$' "$(status $d A)"
+done
+
+say "== кеш и метрики"
+q +short example.com A >/dev/null
+expect "метрики Prometheus (/metrics)" 'mosdns_cache_hit_total' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep -m1 mosdns_cache_hit_total)"
+expect "cache_main: есть попадания" '[1-9]' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep 'mosdns_cache_hit_total{tag="cache_main"}' | awk '{print $2}')"
+expect "metrics_collector main" 'mosdns_metrics_collector_query_total' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep -m1 'mosdns_metrics_collector_query_total')"
+
+say "== перепроверка по geoip RU (домен вне списка, внешний ответ — российский IP)"
+in_geoip_ru() { # in_geoip_ru IP — входит ли IP в lists/geoip-ru.txt
+  python3 - "$1" "$E/lists/geoip-ru.txt" <<'PY'
+import ipaddress, sys
+ip = ipaddress.ip_address(sys.argv[1])
+for line in open(sys.argv[2]):
+    line = line.strip()
+    if line and not line.startswith('#') and ip.version == ipaddress.ip_network(line).version and ip in ipaddress.ip_network(line):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+RECHECK_DOMAIN=
+for d in yandex.com yandex.net yandex.cloud kinopoisk.dev; do
+  grep -qx "domain:$d" "$E/lists/ru-domains.txt" && continue
+  ip=$(q +short "$d" A | tail -n 1)
+  if [ -n "$ip" ] && in_geoip_ru "$ip"; then RECHECK_DOMAIN=$d; RECHECK_IP=$ip; break; fi
+done
+if [ -n "$RECHECK_DOMAIN" ]; then
+  expect "$RECHECK_DOMAIN (вне ru-списка) -> ответ с RU-адресом ($RECHECK_IP) получен" '^[0-9]+\.' "$RECHECK_IP"
+else
+  say "  пропуск: не нашёлся домен вне ru-списка с RU-ответом"
+fi
+
+say "== отказ на AAAA (флаг)"
+stop
+cp "$E/conf.d/aaaa-policy.block.yaml" "$E/conf.d/aaaa-policy.yaml"
+start || { say "mosdns не стартовал (aaaa block)"; FAIL=$((FAIL + 1)); }
+expect "example.com AAAA при BLOCK_AAAA -> пусто, NOERROR" '^NOERROR$' "$(status example.com AAAA)"
+expect "example.com AAAA при BLOCK_AAAA -> нет записей" '^$' "$(q +short example.com AAAA)"
+expect "example.com A по-прежнему работает" '^[0-9]+\.' "$(q +short example.com A | tail -n 1)"
+stop
+cp "$E/conf.d/aaaa-policy.pass.yaml" "$E/conf.d/aaaa-policy.yaml"
+
+say "== зона .lan включается переключателем"
+sed -i 's/^#lan: \(.*\)$/\1 #lan/' "$E/local-zones.txt" "$E/hosts-home.txt"
+sh "$ROOT/vm/mosdns-ctl.sh" gen-ptr >/dev/null 2>&1
+start || { say "mosdns не стартовал (lan on)"; FAIL=$((FAIL + 1)); }
+expect "wb.lan A (после lan on)" '^10\.10\.10\.2$' "$(q +short wb.lan A)"
+expect "PTR остался прежним (первое имя)" '^wb\.home\.arpa\.$' "$(q +short -x 10.10.10.2)"
+stop
+sed -i 's/^\([^#].*\) #lan$/#lan: \1/' "$E/local-zones.txt" "$E/hosts-home.txt"
+
+say "== белый список побеждает блокировку; force-block побеждает белый список"
+cp "$E/extra-block.txt" "$E/extra-block.txt.orig"; cp "$E/allow-domains.txt" "$E/allow-domains.txt.orig"
+printf 'example.org\nexample.net\nwww.iana.org\n' >> "$E/extra-block.txt"
+printf 'example.net\niana.org\n' >> "$E/allow-domains.txt"
+printf 'www.iana.org\n' >> "$E/force-block.txt"
+start || { say "mosdns не стартовал (allow/block)"; FAIL=$((FAIL + 1)); }
+expect "example.org (в extra-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status example.org A)"
+expect "example.net (в extra-block И в allow) -> NOERROR" '^NOERROR$' "$(status example.net A)"
+expect "www.iana.org (allow iana.org, но force-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status www.iana.org A)"
+stop
+mv "$E/extra-block.txt.orig" "$E/extra-block.txt"; mv "$E/allow-domains.txt.orig" "$E/allow-domains.txt"
+sed -i '/^www\.iana\.org$/d' "$E/force-block.txt"
+
+say "== fallback: локальный резолвер недоступен -> RU-домен всё равно резолвится через DoH"
+cp "$ROOT/tests/forward-local.dead.yaml" "$E/conf.d/forward-local.yaml"
+start || { say "mosdns не стартовал (dead local)"; FAIL=$((FAIL + 1)); }
+expect "ya.ru при мёртвом локальном резолвере" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short ya.ru A | tail -n 1)"
+if [ -n "$RECHECK_DOMAIN" ]; then
+  expect "$RECHECK_DOMAIN при мёртвом локальном резолвере: исходный внешний ответ сохраняется" '^[0-9]+\.' "$(q +short "$RECHECK_DOMAIN" A | tail -n 1)"
+fi
+expect "PTR частной сети вне ptr-nets при мёртвом резолвере -> ответ получен" '^(NXDOMAIN|SERVFAIL|NOERROR)$' "$(status -x 192.168.1.1)"
+stop
+
+say "== журнал запросов (env MOSDNS_QUERY_LOG)"
+MOSDNS_QUERY_LOG=1 start || { say "mosdns не стартовал (querylog)"; FAIL=$((FAIL + 1)); }
+q +short example.com A >/dev/null
+sleep 1
+expect "query_summary пишет запросы при MOSDNS_QUERY_LOG=1" 'example\.com' "$(grep -m1 '"qname": "example.com."' "$WORK/mosdns.log" || true)"
+stop
+start || { say "mosdns не стартовал (без querylog)"; FAIL=$((FAIL + 1)); }
+q +short example.org A >/dev/null
+sleep 1
+expect "без переменной журнал запросов пуст" '^$' "$(grep -m1 '"qname": "example.org."' "$WORK/mosdns.log" || true)"
+stop
+
+say "== ACL: клиент вне lan-clients.txt получает REFUSED"
+cp "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml"
+grep -v '^127\.0\.0\.0/8$' "$E/lan-clients.txt" > "$E/lan-clients.tmp" && mv "$E/lan-clients.tmp" "$E/lan-clients.txt"
+start || { say "mosdns не стартовал (acl)"; FAIL=$((FAIL + 1)); }
+expect "запрос с 127.0.0.1 без записи в lan-clients -> REFUSED" '^REFUSED$' "$(status example.com A)"
+stop
+
+echo
+say "Итого: успешно $PASS, ошибок $FAIL"
+[ "$FAIL" -eq 0 ]

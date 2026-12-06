@@ -1,0 +1,209 @@
+# Zabbix Agent 2 для mosdns
+
+Агент стоит на той же машине, где работает mosdns v5.3.4: гостевая VM или LXC (либо хост Docker для метрик контейнера).
+Сервер Zabbix забирает данные у агента по порту `10050`. К API `127.0.0.1:9099` сервер не подключается:
+этот порт без авторизации и остаётся на loopback ([ADR 0001](../docs/adr/0001-mcp-api-auth-and-tls.md)).
+В варианте Docker порт `9099` слушает только loopback **внутри** контейнера (в обоих режимах — `macvlan` и `bridge`), поэтому с хоста Docker без доступа в сетевое пространство контейнера `mosdns-metrics.sh` не дойдёт до `/metrics`, а в `macvlan` на хосте отсутствуют и слушатели `53/udp` / `53/tcp`. Для мониторинга Docker-хоста используйте только элементы `Docker:*` (или запускайте сбор `/metrics` из пространства имён контейнера).
+
+## Что мониторится
+
+Хост, штатные ключи агента 2:
+
+- процессор (`system.cpu.util` и вычисленная загрузка);
+- память (`vm.memory.size`);
+- занятость `/` и файловой системы, на которой лежит `/var/lib/mosdns`;
+- трафик интерфейсов, кроме loopback и мостов Docker;
+- процесс `mosdns`, слушатели UDP/53 и TCP/53;
+- доступность самого агента (`agent.ping`).
+
+API mosdns. Скрипт `libexec/mosdns-metrics.sh` читает только `http://127.0.0.1:9099/metrics`
+(или `http://[::1]` с путём `/metrics`). Отдельной ручки health у mosdns нет: живость — это ответ `/metrics`.
+
+Мастер-элемент `mosdns.metrics` отдаёт сырой текст. Зависимые элементы шаблона разбирают его
+препроцессингом Prometheus. Низкоуровневое обнаружение `mosdns.metrics.lld` строит пары
+меток `tag` и `upstream` по рядам `mosdns_forward_query_total`.
+
+Имена рядов сверены с исходниками тега [v5.3.4](https://github.com/IrineSistiana/mosdns/tree/v5.3.4)
+(`plugin/executable/cache`, `forward`, `metrics_collector`; общий префикс регистратора `mosdns_`):
+
+| Ряд | Метки | Смысл |
+|---|---|---|
+| `mosdns_cache_query_total` | `tag` | запросы к кешу |
+| `mosdns_cache_hit_total` | `tag` | попадания |
+| `mosdns_cache_lazy_hit_total` | `tag` | попадания в устаревшую запись |
+| `mosdns_cache_size_current` | `tag` | текущее число записей |
+| `mosdns_forward_query_total` | `tag`, `upstream` | запросы к upstream |
+| `mosdns_forward_err_total` | `tag`, `upstream` | ошибка соединения или таймаут; ответ SERVFAIL сюда не входит |
+| `mosdns_forward_response_latency_millisecond` | `tag`, `upstream` | гистограмма задержки успешного ответа, корзины 1, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 мс |
+| `mosdns_metrics_collector_query_total` | `name` | запросы цепочки (`main` в этом комплекте) |
+| `mosdns_metrics_collector_err_total` | `name` | ошибка шага цепочки |
+| `mosdns_metrics_collector_response_latency_millisecond` | `name` | гистограмма задержки цепочки, те же корзины |
+
+В теге v5.3.4 gauge кеша называется `size_current`. Имя `mosdns_cache_cache_size` не регистрируется.
+Шаблон берёт сумму и число наблюдений гистограмм (`_sum` и `_count`), не отдельные корзины.
+
+Docker, только вариант compose: `docker.ping`, `docker.containers.discovery[false]`,
+`docker.container_info`, `docker.container_stats`. В шаблоне эти элементы выключены.
+Агент контейнеры не останавливает и не создаёт.
+
+Журнал запросов mosdns для мониторинга не включается.
+
+## Установка на госте (Alpine, OpenRC)
+
+Пакет `zabbix-agent2` лежит в репозитории community. Если `apk` его не видит, раскомментируйте строку
+community в `/etc/apk/repositories` и выполните `apk update`. На VM из этого комплекта `curl` уже ставит cloud-init.
+Скрипт метрик предпочитает `curl`: он не следует редиректам. BusyBox `wget` редиректы следует, поэтому скрипт его не использует.
+
+```sh
+doas apk add zabbix-agent2 curl
+doas mkdir -p /etc/zabbix/zabbix_agent2.d /usr/local/libexec
+doas cp zabbix/zabbix_agent2.d/mosdns.conf /etc/zabbix/zabbix_agent2.d/mosdns.conf
+doas cp zabbix/libexec/mosdns-metrics.sh /usr/local/libexec/mosdns-metrics.sh
+doas chmod 0755 /usr/local/libexec/mosdns-metrics.sh
+```
+
+В `/etc/zabbix/zabbix_agent2.conf` нужна строка `Include=/etc/zabbix/zabbix_agent2.d/*.conf`.
+У пакета Alpine её **нет** (подключён только `zabbix_agent2.d/plugins.d/*.conf`), а его
+`HostnameItem=system.run[hostname -f]` падает на узле без FQDN в `/etc/hosts`
+(`character ":" is not allowed in host name`), и агент не начинает слушать порт.
+`mosdns-zabbix-install` дописывает `Include` в конец главного конфига — тогда `HostnameItem=system.hostname`
+из drop-in переопределяет пакетный. При ручной установке добавьте ту же строку сами.
+
+Проверка скрипта на самой машине:
+
+```sh
+/usr/local/libexec/mosdns-metrics.sh up
+/usr/local/libexec/mosdns-metrics.sh metrics | head
+```
+
+`up` печатает `1`, если в ответе есть ряды `mosdns_`, и `0`, если API молчит. Код выхода `up` при этом нулевой,
+чтобы элемент Zabbix оставался поддерживаемым и триггер мог сработать по значению.
+
+Дальше замените `CHANGE_ME` в drop-in (раздел ниже) и включите службу:
+
+```sh
+doas rc-update add zabbix-agent2 default
+doas rc-service zabbix-agent2 start
+doas rc-service zabbix-agent2 status
+```
+
+Служба OpenRC называется `zabbix-agent2`. Отдельного init-скрипта комплект не подменяет: его даёт пакет.
+
+### Cloud-init
+
+В `params.env` параметр `INSTALL_ZABBIX_AGENT=yes` (по умолчанию `no`) добавляет в user-data три файла
+и команду `mosdns-zabbix-install` после `mosdns-firstboot`. Установщик на госте выполняет `apk add zabbix-agent2`.
+Пока в `Server` или `ServerActive` остаётся `CHANGE_ME`, службу он не включает: иначе агент будет резолвить плейсхолдер.
+После правки адреса:
+
+```sh
+doas rc-update add zabbix-agent2 default
+doas rc-service zabbix-agent2 start
+```
+
+Если на хосте есть группа `docker`, установщик добавляет в неё пользователя `zabbix`. На VM без Docker группы нет, шаг пропускается.
+
+## Конфигурация
+
+Файл `zabbix/zabbix_agent2.d/mosdns.conf`:
+
+| Параметр | Что подставить |
+|---|---|
+| `Server` | адрес сервера Zabbix, с которого разрешены пассивные проверки. Несколько адресов — через запятую |
+| `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
+| `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
+| `Plugins.Docker.Endpoint` | закомментирован. На хосте compose снимите комментарий: `unix:///var/run/docker.sock` |
+| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld` |
+
+`UnsafeUserParameters` не нужен: ключи не принимают аргументы из данных элемента.
+
+### PSK
+
+Блок TLS в drop-in закомментирован. Чтобы включить:
+
+1. Создайте ключ на госте, не в Git. Режим `0600`, владелец `zabbix`.
+2. Снимите комментарий с `TLSConnect`, `TLSAccept`, `TLSPSKIdentity`, `TLSPSKFile`.
+3. `TLSPSKIdentity` — своя строка, не `CHANGE_ME_PSK_IDENTITY`.
+4. Тот же ключ и identity пропишите у сервера Zabbix на интерфейсе хоста.
+
+Пока в незакомментированных строках `Server`, `ServerActive` или `TLSPSK*` есть `CHANGE_ME`,
+`mosdns-zabbix-install` службу не запускает.
+
+## Импорт шаблона
+
+Шаблон `zabbix/templates/mosdns-pve.yaml` — экспорт Zabbix 7.0 LTS (`zabbix_export.version: '7.0'`).
+
+В веб-интерфейсе: Data collection → Templates → Import, файл `mosdns-pve.yaml`.
+Группа шаблонов `Templates/Applications`. Техническое имя: `Mosdns PVE by Zabbix agent 2`.
+
+Привяжите шаблон к узлу, у которого интерфейс агента смотрит на гостя (порт `10050`).
+Для пассивных проверок имя узла в Zabbix может не совпадать с `mosdns`; для активных проверок используется `HostnameItem=system.hostname`, поэтому имя узла в Zabbix должно совпадать с `hostname` машины.
+
+На варианте compose после настройки сокета включите элементы `Docker: ping` и правило
+`Docker container discovery`, затем поставьте макрос `{$MOSDNS.DOCKER.MONITOR}` в `1`.
+Пока элементы выключены, отсутствие сокета не делает узел неподдерживаемым.
+
+## Макросы
+
+| Макрос | По умолчанию | Когда срабатывает связанный триггер |
+|---|---|---|
+| `{$MOSDNS.METRICS.INTERVAL}` | `1m` | интервал сбора `/metrics` |
+| `{$MOSDNS.AGENT.NODATA}` | `5m` | нет `agent.ping` |
+| `{$MOSDNS.CACHE.ZERO.TIME}` | `30m` | размер кеша всё это окно равен нулю |
+| `{$MOSDNS.LATENCY.MS}` | `500` | средняя задержка цепочки `main`, миллисекунды |
+| `{$MOSDNS.LATENCY.TIME}` | `5m` | как долго держится эта задержка |
+| `{$MOSDNS.UPSTREAM.ERR.RATE}` | `0.05` | ошибки upstream в секунду |
+| `{$MOSDNS.UPSTREAM.ERR.TIME}` | `5m` | как долго держится эта скорость |
+| `{$MOSDNS.MEMORY.PUSED.MAX}` | `90` | занятая память, проценты |
+| `{$MOSDNS.FS.PUSED.MAX}` | `80` | занятость файловой системы, проценты |
+| `{$MOSDNS.DOCKER.MONITOR}` | `0` | `1` разрешает триггеры Docker |
+| `{$MOSDNS.DOCKER.NAME.MATCHES}` | `^/?mosdns(-pve)?$` | какие контейнеры обнаруживать |
+
+## Триггеры
+
+| Имя | Условие |
+|---|---|
+| mosdns: процесс не запущен | `proc.num[mosdns]=0` |
+| mosdns: API /metrics недоступен | `mosdns.api.up=0` (подавляется, если процесс уже не запущен) |
+| mosdns: UDP/53 не слушается | нет слушателя UDP/53 |
+| mosdns: TCP/53 не слушается | нет слушателя TCP/53 |
+| mosdns: ошибки upstream выше порога | скорость суммы `mosdns_forward_err_total` выше макроса |
+| mosdns: upstream {tag}/{upstream} ошибки выше порога | то же для одной пары меток |
+| mosdns: размер кеша равен нулю | `mosdns_cache_size_current` для `cache_main` равен нулю всё окно |
+| mosdns: высокая задержка ответов | средняя задержка цепочки `main` выше макроса |
+| mosdns: мало свободной памяти | занятая память выше макроса |
+| mosdns: мало места на корневой ФС | занятость `/` выше макроса |
+| mosdns: мало места на томе кеша | занятость тома `/var/lib/mosdns` выше макроса |
+| Zabbix agent: нет данных | нет `agent.ping` дольше макроса |
+| Docker: сервис недоступен | `{$MOSDNS.DOCKER.MONITOR}=1` и `docker.ping=0` |
+| mosdns: контейнер {name} не запущен | тот же макрос и контейнер не running |
+
+Средняя задержка считается по отношению скоростей `CHANGE_PER_SECOND` рядов `_sum` и `_count` (что устойчиво к сбросу счётчиков при перезапуске mosdns).
+Если новых ответов не было или счётчик только что сбросился, вычисляемый элемент не поддерживается, и триггер задержки не открывается.
+Сразу после пустого старта кеш может быть нулевым, пока не пойдут запросы: для этого у триггера есть окно `30m`.
+
+Карта значений `Mosdns service state`: `0` — Down, `1` — Up. Ею пользуются API, слушатели портов, `agent.ping` и `docker.ping`.
+
+## Безопасность
+
+- Порт `10050/tcp` открывайте только с адреса сервера Zabbix. В `Server` не оставляйте `0.0.0.0/0` и не ставьте пустой список.
+- PSK включайте, если агент доступен не только из одной административной сети. Ключ и identity в репозиторий не кладите.
+- Порт `9099` не пробрасывайте и не добавляйте в `Server`. Скрипт сам отвергает URL не на loopback и не на путь `/metrics`.
+- `curl` вызывается без перехода по редиректу и только по `http`. Если ответа `200` нет, сбор считается неудачным.
+- Пользователь `zabbix` читает сокет Docker, но шаблон не вызывает ключей, которые меняют контейнеры.
+- Журнал запросов DNS ради метрик не нужен.
+
+## Проверено в бою
+
+Проверено 2026-12-05 на живом стенде: агент `zabbix-agent2` из пакета Alpine 3.25.0 на двух гостевых VM Alpine 3.25.0
+(слушает `10050`, `mosdns-metrics.sh up` отвечает `1` против боевого mosdns v5.3.4), шаблон импортирован в живой
+Zabbix 8.0 (формат экспорта 7.0 принимается), узлы под мониторингом: `agent.ping`, `mosdns.api.up`, метрики кеша
+и активные проверки работают.
+
+Два требования, подтверждённые практикой:
+
+- Имя узла в Zabbix — короткий hostname (`mosdns-1`), не FQDN: активные проверки ищут узел по `system.hostname`.
+- Пакет Alpine не подключает `/etc/zabbix/zabbix_agent2.d/*.conf` и задаёт ломающийся `HostnameItem` —
+  `mosdns-zabbix-install` исправляет оба (см. раздел установки).
+
+Имена рядов метрик взяты из исходников тега v5.3.4 и подтверждены живым `/metrics`.

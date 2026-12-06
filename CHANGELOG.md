@@ -1,0 +1,74 @@
+# История изменений
+
+Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
+
+## [Unreleased]
+
+### Добавлено
+
+- Zabbix Agent 2 в `zabbix/`: drop-in `zabbix_agent2.d/mosdns.conf` (плейсхолдеры Server/ServerActive и PSK, сокет Docker закомментирован), скрипт `mosdns-metrics.sh` для `http://127.0.0.1:9099/metrics`, шаблон Zabbix 7.0 `templates/mosdns-pve.yaml` (мастер-элемент и зависимые элементы Prometheus, хост, процесс mosdns, Docker выключен макросом). Описание — `zabbix/README.md`. В user-data агент попадает только при `INSTALL_ZABBIX_AGENT=yes`.
+- MCP-сервер `mcp/` (`mosdns-mcp`) для OpenClaw на гостевой Alpine: правка локальной зоны `home.arpa` и PTR, upstream и списков доменов, перезагрузка через `mosdns-ctl` с проверкой и откатом, сводка `GET /metrics`. Транспорт stdio и streamable HTTP. ACL по IP/CIDR (по умолчанию loopback), обязательный bearer-токен на всех TCP-слушателях, TLS с самоподписанным сертификатом для удалённого OpenClaw, отдельная ротация журналов `mcp/logrotate-mosdns-mcp`. API mosdns на `127.0.0.1:9099` без авторизации не менялся. Описание — `mcp/README.md`.
+- `installer/Install-MosdnsPve.ps1`: установщик для Windows (PowerShell 5.1 и 7). Режим Vm вызывает `build-template.sh` и `deploy-clone.sh`. Режим Lxc создаёт непривилегированный контейнер Alpine (`pveam`, `pct`) и ставит тот же комплект mosdns.
+- `tests/installer-remote-test.sh`: офлайн-проверка удалённых скриптов установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`).
+- `installer/Install-MosdnsPve.ps1`: параметры `-Hostname` и `-PtrNets` — переопределяют `VM_HOSTNAME` и `PTR_NETS` из `params.env.example`; валидация имени узла и CIDR IPv4, участие в интерактивных подсказках.
+- Условная пересылка DNS-зон на AD DNS: `ad-zones.txt` (суффиксы прямых зон и обратных `in-addr.arpa`) и `conf.d/forward-ad.yaml` (плагин `forward_ad`, адрес-заглушка до настройки). Ветка в `config.yaml` идёт до развилки RU/foreign, наружу эти имена не уходят; локальные PTR из `ptr-nets.txt` сохраняют приоритет, промах PTR в ad-зоне пересылается AD DNS. Пустой список зон полностью выключает пересылку. `tests/test_dns_offline.py` покрывает маршрутизацию (приоритет над foreign, локальный PTR, оба PTR-fall-through).
+- MCP (`mcp/`): инструменты `mosdns_show_forward_zones` и `mosdns_set_forward_zone` (add/delete суффикса в `ad-zones.txt`), группа upstream `ad` в `mosdns_set_upstream` (IPv4 или tcp://IPv4); файлы добавлены в реестр отката; версия сервера 0.2.0.
+- `AGENTS.md` и слой для ИИ-ассистентов: `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/`, `.cursorignore`,
+  `.claude/settings.json`, `.ai/README.md` (по раскладке ai-tooling-starter-kit).
+- `SECURITY.md`: границы развёртывания, API mosdns на порту 9099 без аутентификации.
+- `.editorconfig`, `.pre-commit-config.yaml` (shellcheck с теми же файлами, что в CI, и yamllint), `.yamllint.yaml`.
+- Шаблон PR `.github/PULL_REQUEST_TEMPLATE.md`.
+- `docs/roadmap.md`: порядок работ (MCP, Zabbix Agent 2 и Docker Compose реализованы и слиты в `main`; развёртывание на PVE 9.2.32 — последним).
+- `docs/adr/TEMPLATE.md` и `docs/adr/0001-mcp-api-auth-and-tls.md`: API mosdns на `127.0.0.1:9099` без авторизации;
+  проверка вызывающего на MCP-сервере (токен и/или источник OpenClaw). OpenClaw на той же ноде PVE — unix-сокет
+  или localhost без TLS; удалённый OpenClaw — TLS с самоподписанным сертификатом и закреплением. Токен по удалённому
+  каналу только поверх TLS; ключ и сертификат в Git не хранятся.
+- Вариант Docker в `docker/`: образ Alpine 3.25.0 с mosdns v5.3.4 (amd64 и arm64, SHA-256 в `docker/mosdns-v5.3.4.sha256`), compose macvlan и запасной bridge, тома конфигурации, списков и кеша, параметры из `params.env`. API остаётся на `127.0.0.1:9099` и не публикуется. Описание — `docker/README.md`.
+- `LICENSE`: лицензия Apache License 2.0 для открытой публикации репозитория.
+
+### Изменено
+
+- `.github/workflows/checks.yml`: переход на `apt-get install python3-yaml yamllint` (совместимость с PEP 668 на `ubuntu-24.04`), добавлены проверки `installer/remote/*.sh`, `yamllint` по всем YAML-файлам репозитория, `tests/installer-remote-test.sh`, проверка BOM/AST/`-DryRun` для `installer/Install-MosdnsPve.ps1` и Go-проверки `mcp/` (`gofmt`, `go vet`, `go test -race`).
+- `.pre-commit-config.yaml`, `.editorconfig`, `.gitignore`, `.dockerignore`: синхронизирован список shell-скриптов, закреплён `utf-8-bom` для `*.ps1` и табуляция для `*.go`/OpenRC, исключены артефакты/секреты (`.pem`, `.key`, `.ppk`, `mcp/mosdns-mcp.env`, `mcp/mosdns-mcp.exe`) и ненужные каталоги из Docker build context.
+- `params.env.example`: секция Docker (сеть macvlan/bridge, родитель, подсеть, режим подстановки параметров, интервал обновления списков).
+- `README.md`, `docs/roadmap.md`, `AGENTS.md`, `SECURITY.md`: синхронизирован статус Zabbix Agent 2, Docker Compose, MCP и установщика, актуализирован список проверок и уточнено поведение `firewall=0` на `net0`.
+- `README.md`, `docs/roadmap.md`, `AGENTS.md`, `installer/README.md`: зафиксировано подтверждённое развёртывание на Proxmox VE 9.2.32 в режиме Vm (2026-12-05); блокер первого прогона на узле снят.
+- `AGENTS.md`, `zabbix/README.md`: зафиксирована боевая проверка Zabbix-части (2026-12-05) — агенты на обеих VM, импорт шаблона в живой Zabbix 8.0, метрики и активные проверки работают; задокументировано требование короткого hostname для имени узла.
+- Документация, конфиги по умолчанию и тесты обезличены перед открытой публикацией: сегмент по умолчанию переведён на нейтральный `10.10.10.0/24`, примеры AD-зоны и тестовых стендов — на `corp.example` и `172.16.50.0/24`, удалены имена конкретных домашних узлов и упоминания закрытого статуса репозитория.
+
+### Безопасность
+
+- MCP-сервер (`mcp/`): обязательный bearer-токен на всех TCP HTTP-слушателях (включая loopback) по ADR 0001; проверка регулярного файла и прав `0600` для файла токена и закрытого TLS-ключа; отказ от IPv4-mapped IPv6 в ACL и проверка локального адреса сокета; изоляция окружения дочерних команд (удаление `MOSDNS_MCP_*`); отключение редиректов и прокси на HTTP-клиенте API `9099`.
+- `update-lists.sh`, `vm/install-mosdns.sh`, `vm/mosdns-ctl.sh`, `lib/host-common.sh`, `lib/render-user-data.sh`: запрет небезопасных протоколов/прокси в `curl`/`wget`, строгий `umask 077`, проверка путей и отказ от симлинков в установщике и удалённых скриптах `installer/remote/prepare-kit.sh` и `decode-user-data.sh`.
+- `docker/Dockerfile`: обёртки `su-exec mosdns:mosdns` для `mosdns-ctl`, `mosdns-update-lists` и `mosdns-restart`, чтобы `docker exec` не оставлял root-файлы в томах; запрет прокси и не-HTTP протоколов в `docker/mosdns-healthcheck.sh`.
+
+### Исправлено
+
+- Core PVE/VM и DNS: исправлены fail-closed переключение в `config.yaml`, ротация логов с правами `mosdns:mosdns`, перезапуск/откат в `update-lists.sh`, `vm/install-mosdns.sh` и `vm/mosdns-ctl.sh`, порядок и валидация параметров в `build-template.sh`/`deploy-clone.sh`, а также изоляция тестов `tests/`.
+- MCP-сервер (`mcp/`): единая транзакция с межпроцессной блокировкой на запись, проверку, перезапуск и откат через `WithoutCancel`; проверка занятости Unix-сокета перед удалением; `ReadTimeout` и graceful shutdown; выделенный каталог логов OpenRC `/var/log/mosdns-mcp/`; переносимость сборки и тестов на Windows.
+- Zabbix (`zabbix/`): исправлена схема Zabbix 7.0 (`trigger_prototypes` на прототипах элементов, префикс `//` во всех `CALCULATED`-элементах, отдельные rate-элементы для расчёта средней задержки, `CUSTOM_VALUE=0` на счётчиках ошибок, маска Docker LLD `^/?mosdns(-pve)?$`), валидация порта и выход с ошибкой при сбое LLD в `mosdns-metrics.sh`.
+- Docker (`docker/`): исправлен разбор флагов после подкоманды в `mosdns-docker.sh`, восьмеричная арифметика IP, первичное обновление списков до цикла ожидания и корректное завершение фонового обновлятора в `entrypoint.sh`, ожидание смены PID в `mosdns-restart.sh`, откат зоны `.lan` при `ENABLE_LAN_ZONE=no` в `apply-params.sh`.
+- Установщик (`installer/`): исправлены сохранение сети LXC после перезагрузки (`.pve-ignore.interfaces`, `lxc.sysctl.net.ipv4.ip_unprivileged_port_start=53`), macvlan с `VLAN_TAG` через `${parent}.${VLAN_TAG}`, разбор вывода BusyBox `nslookup` и `REFUSED` в `dns-check.sh`, проброс кода `curl` в `qm-query.sh`/`lxc-query.sh`, сохранение UTF-8 BOM, экранирование аргументов, IPv6 в `scp` и обработка ошибок в `Install-MosdnsPve.ps1`.
+- Тесты (`tests/`): `updater()` в `update-lists-test.sh` снова передаёт аргументы вызывающего, поэтому сценарий `--force` действительно проверяется (ранее финальная проверка счётчика перезапусков всегда падала).
+- Тесты (`tests/`): переносимость на Windows (Git Bash) — добавлен `tests/lib-python.sh`, который отличает рабочий Python от заглушки Microsoft Store (`python3` с кодом выхода 9009), подбирает `python`/`py -3` и создаёт shim `python3` в PATH офлайн-тестов.
+- Удалённые скрипты установщика (`installer/remote/qm-query.sh`, `lxc-query.sh`): точечное подавление ложного SC2016 (shellcheck 0.11) для `sh -c '...'` — подстановки намеренно выполняются shell'ем внутри гостя/контейнера.
+- MCP (`mcp/scripts/gen-self-signed-cert.sh`): новая сигнатура `<cert> <key> <FQDN> [IPv4 ...]`; subject сертификата — CN=FQDN узла, SAN — `DNS:<FQDN>` и `IP:` для каждого адреса. Раньше у всех узлов был одинаковый `CN=mosdns-mcp`, и клиент на Node.js в общем бандле доверия принимал только первый сертификат (второй узел падал с `DEPTH_ZERO_SELF_SIGNED_CERT`). Добавлен офлайн-тест `tests/gen-self-signed-cert-test.sh`.
+- Zabbix (`zabbix/install-agent.sh`): установщик дописывает `Include=/etc/zabbix/zabbix_agent2.d/*.conf` в конец главного конфига — пакет Alpine этого каталога не подключает, а его `HostnameItem=system.run[hostname -f]` падает без FQDN в `/etc/hosts` (`character ":" is not allowed in host name`), из-за чего агент не слушал порт 10050; `HostnameItem=system.hostname` из drop-in теперь реально переопределяет пакетный. Пути в скрипте переопределяются переменными окружения; добавлен офлайн-тест `tests/zabbix-install-test.sh`.
+- Zabbix (`zabbix/templates/mosdns-pve.yaml`): импорт в живой Zabbix 7.0 — шаги `PROMETHEUS_PATTERN` приведены к канонической схеме `[pattern, value]` и `[pattern, function, sum]` (вторым параметром стоял `sum`, а третьим пустая строка, и импорт падал с «value must be one of value, label, function»); `tests/zabbix-template-test.py` теперь валидирует режимы `value/label/function` и имя функции.
+
+## [0.1.0] - 2026-12-05
+
+Первая версия комплекта.
+
+### Добавлено
+
+- `build-template.sh`: шаблон VM Alpine Linux + cloud-init на Proxmox VE (скачивание образа со сверкой sha512, user-data в snippets, `qm template`); режим `--dry-run`.
+- `deploy-clone.sh`: полный клон шаблона с собственным user-data, IP, шлюзом и DNS.
+- Конфигурация mosdns v5: локальная зона `home.arpa` (опционально `.lan`), PTR для локальных сетей, ACL по `lan-clients.txt`,
+  блокировка рекламы и трекеров с белым списком (Aqara, Xiaomi, Tuya, Apple, Wiren Board, NTP), политика AAAA, кеш с lazy cache.
+- Маршрутизация: российские домены (v2fly `category-ru`) на локальные резолверы, остальные по DoH с запасным DoT (Cloudflare и Quad9), перепроверка ответов из диапазонов РФ.
+- `update-lists.sh`: суточное обновление списков с проверкой, пробным запуском и откатом; `mosdns-install` с проверкой SHA-256 и откатом; `mosdns-ctl` (статус, проверка, переключатели).
+- API и метрики mosdns только на `127.0.0.1:9099`.
+- Параметры в `params.env` (образец `params.env.example`), README с развёртыванием, настройкой DHCP, проверкой и откатом.
+- Тесты: подставные команды PVE, обновление списков и откат, установщик, `mosdns-ctl`, чтение архива v2fly, DNS на настоящем mosdns v5.3.4.
+- CI GitHub Actions `checks.yml`: shellcheck, `sh -n`, офлайн-тесты и DNS-тест с закреплённой SHA-256 mosdns.

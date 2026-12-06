@@ -1,0 +1,9 @@
+# Только для tests/local-test.sh: недоступный локальный резолвер (проверка fallback).
+plugins:
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 1
+      upstreams:
+        - tag: dead_local
+          addr: 192.0.2.1

@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Проверка шаблона Zabbix 7.0: YAML, имена метрик v5.3.4, обязательные элементы и триггеры."""
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "zabbix" / "templates" / "mosdns-pve.yaml"
+YAMLLINT_CFG = ROOT / ".yamllint.yaml"
+
+ALLOWED_METRICS = {
+    "mosdns_cache_query_total",
+    "mosdns_cache_hit_total",
+    "mosdns_cache_lazy_hit_total",
+    "mosdns_cache_size_current",
+    "mosdns_forward_query_total",
+    "mosdns_forward_err_total",
+    "mosdns_forward_thread",
+    "mosdns_forward_response_latency_millisecond_sum",
+    "mosdns_forward_response_latency_millisecond_count",
+    "mosdns_forward_response_latency_millisecond_bucket",
+    "mosdns_forward_conn_opened_total",
+    "mosdns_forward_conn_closed_total",
+    "mosdns_metrics_collector_query_total",
+    "mosdns_metrics_collector_err_total",
+    "mosdns_metrics_collector_thread",
+    "mosdns_metrics_collector_response_latency_millisecond_sum",
+    "mosdns_metrics_collector_response_latency_millisecond_count",
+    "mosdns_metrics_collector_response_latency_millisecond_bucket",
+}
+
+REQUIRED_KEYS = {
+    "mosdns.metrics",
+    "mosdns.api.up",
+    "mosdns.cache.query",
+    "mosdns.cache.hit",
+    "mosdns.cache.lazy_hit",
+    "mosdns.cache.size",
+    "mosdns.query.total",
+    "mosdns.query.err",
+    "mosdns.latency.sum",
+    "mosdns.latency.count",
+    "mosdns.latency.sum.rate",
+    "mosdns.latency.count.rate",
+    "mosdns.latency.ms",
+    "mosdns.forward.query",
+    "mosdns.forward.err",
+    "mosdns.forward.query.rate",
+    "mosdns.forward.err.rate",
+    "mosdns.forward.err.ratio",
+    "mosdns.forward.latency.sum",
+    "mosdns.forward.latency.count",
+    "mosdns.forward.latency.sum.rate",
+    "mosdns.forward.latency.count.rate",
+    "mosdns.forward.latency.ms",
+    "system.cpu.util[,user]",
+    "system.cpu.util[,system]",
+    "system.cpu.util[,idle]",
+    "mosdns.cpu.util",
+    "vm.memory.size[total]",
+    "vm.memory.size[available]",
+    "vm.memory.size[pused]",
+    "vfs.fs.size[/,pused]",
+    "vfs.fs.size[/var/lib/mosdns,pused]",
+    "proc.num[mosdns]",
+    "net.udp.listen[53]",
+    "net.tcp.listen[53]",
+    "agent.ping",
+    "docker.ping",
+}
+
+REQUIRED_TRIGGER_NAMES = {
+    "mosdns: API /metrics недоступен",
+    "mosdns: процесс не запущен",
+    "mosdns: ошибки upstream выше порога",
+    "mosdns: размер кеша равен нулю",
+    "mosdns: высокая задержка ответов",
+}
+
+REQUIRED_MACROS = {
+    "{$MOSDNS.UPSTREAM.ERR.RATE}",
+    "{$MOSDNS.UPSTREAM.ERR.TIME}",
+    "{$MOSDNS.CACHE.ZERO.TIME}",
+    "{$MOSDNS.LATENCY.MS}",
+    "{$MOSDNS.LATENCY.TIME}",
+    "{$MOSDNS.DOCKER.MONITOR}",
+    "{$MOSDNS.MEMORY.PUSED.MAX}",
+    "{$MOSDNS.FS.PUSED.MAX}",
+}
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def lint():
+    module = subprocess.run(
+        [sys.executable, "-m", "yamllint", "-c", str(YAMLLINT_CFG), str(TEMPLATE)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if module.returncode != 0 and "No module named yamllint" in (module.stderr or ""):
+        binary = shutil.which("yamllint")
+        if binary is None:
+            fail("yamllint не найден")
+        module = subprocess.run(
+            [binary, "-c", str(YAMLLINT_CFG), str(TEMPLATE)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    result = module
+    if result.returncode != 0:
+        fail(result.stdout + result.stderr)
+
+
+def walk_items(node, found):
+    if isinstance(node, dict):
+        if "key" in node and "uuid" in node and "name" in node:
+            found.append(node)
+        for value in node.values():
+            walk_items(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            walk_items(value, found)
+
+
+def metric_name(pattern):
+    name = pattern.split("{", 1)[0].strip()
+    if not name or not name.replace("_", "").isalnum():
+        fail(f"пустой шаблон Prometheus: {pattern!r}")
+    return name
+
+
+def main():
+    lint()
+    text = TEMPLATE.read_text(encoding="utf-8")
+    for secret in ("BEGIN PRIVATE", "password:", "TLSPSKFile:"):
+        if secret in text:
+            fail(f"в шаблоне лишнее: {secret}")
+    data = yaml.safe_load(text)
+    export = data["zabbix_export"]
+    if str(export["version"]) != "7.0":
+        fail(f"версия экспорта {export['version']!r}")
+    templates = export["templates"]
+    if len(templates) != 1:
+        fail("ожидается один шаблон")
+    template = templates[0]
+    if template["template"] != "Mosdns PVE by Zabbix agent 2":
+        fail("техническое имя шаблона изменилось, выражения на него завязаны")
+    uuids = []
+
+    def collect_uuids(node):
+        if isinstance(node, dict):
+            if "uuid" in node:
+                uuids.append(node["uuid"])
+            for value in node.values():
+                collect_uuids(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect_uuids(value)
+
+    collect_uuids(export)
+    if len(uuids) != len(set(uuids)):
+        fail("uuid повторяются")
+    for item_uuid in uuids:
+        if len(item_uuid) != 32 or any(ch not in "0123456789abcdef" for ch in item_uuid):
+            fail(f"плохой uuid {item_uuid}")
+
+    items = []
+    walk_items(template, items)
+    keys = {item["key"] for item in items}
+    missing = REQUIRED_KEYS - keys
+    if missing:
+        fail(f"нет элементов: {sorted(missing)}")
+
+    triggers = []
+    for item in template.get("items") or []:
+        for trig in item.get("triggers") or []:
+            triggers.append(trig)
+    for rule in template.get("discovery_rules") or []:
+        for proto in rule.get("item_prototypes") or []:
+            if "triggers" in proto:
+                fail(f"item_prototype {proto.get('key')} использует 'triggers' вместо 'trigger_prototypes'")
+            for trig in proto.get("trigger_prototypes") or []:
+                triggers.append(trig)
+    names = {trig["name"] for trig in triggers}
+    missing_names = REQUIRED_TRIGGER_NAMES - names
+    if missing_names:
+        fail(f"нет триггеров: {sorted(missing_names)}")
+    for trig in triggers:
+        expr = trig["expression"]
+        if "Mosdns PVE by Zabbix agent 2" not in expr and "{$MOSDNS." not in expr:
+            fail(f"триггер без шаблона: {trig['name']}")
+
+    macros = {macro["macro"] for macro in template["macros"]}
+    if not REQUIRED_MACROS <= macros:
+        fail(f"нет макросов: {sorted(REQUIRED_MACROS - macros)}")
+    docker_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.DOCKER.MONITOR}")
+    if str(docker_macro["value"]) != "0":
+        fail("Docker по умолчанию должен быть выключен макросом")
+    docker_name_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.DOCKER.NAME.MATCHES}")
+    docker_name_re = re.compile(str(docker_name_macro["value"]))
+    if not docker_name_re.search("/mosdns-pve") or not docker_name_re.search("mosdns-pve"):
+        fail(f"макрос {{$MOSDNS.DOCKER.NAME.MATCHES}}={docker_name_macro['value']!r} не совпадает с /mosdns-pve")
+
+    maps = template["valuemaps"]
+    if maps[0]["name"] != "Mosdns service state":
+        fail("нет карты значений")
+    mapping = {row["value"]: row["newvalue"] for row in maps[0]["mappings"]}
+    if mapping.get("0") != "Down" or mapping.get("1") != "Up":
+        fail(f"карта значений {mapping}")
+
+    for item in items:
+        key = item["key"]
+        if item.get("type") == "CALCULATED":
+            params = str(item.get("params") or "")
+            if "/Mosdns PVE by Zabbix agent 2/" in params:
+                fail(f"CALCULATED элемент {key} должен ссылаться на //key вместо имени шаблона: {params!r}")
+            if "//" not in params:
+                fail(f"CALCULATED элемент {key} не содержит ссылку //key: {params!r}")
+        if key.startswith("docker.") and "prototype" not in item.get("name", "").lower():
+            if item.get("status") != "DISABLED" and "{#" not in key:
+                fail(f"элемент Docker должен быть выключен: {key}")
+        if item.get("type") == "DEPENDENT" and key.startswith("mosdns.") and "{#" not in key:
+            master = (item.get("master_item") or {}).get("key")
+            if master != "mosdns.metrics":
+                fail(f"{key} зависит не от mosdns.metrics")
+        for step in item.get("preprocessing") or []:
+            if step.get("type") != "PROMETHEUS_PATTERN":
+                continue
+            params = step.get("parameters") or []
+            if len(params) < 2:
+                fail(f"{key}: у PROMETHEUS_PATTERN должно быть минимум 2 параметра")
+            mode = params[1]
+            if mode == "value":
+                if len(params) != 2:
+                    fail(f"{key}: режим value — ровно 2 параметра, сейчас {len(params)}")
+            elif mode == "function":
+                if len(params) != 3:
+                    fail(f"{key}: режим function — ровно 3 параметра, сейчас {len(params)}")
+                elif params[2] not in {"sum", "avg", "min", "max", "count", "stddev", "stdvar", "topk", "bottomk", "quantile"}:
+                    fail(f"{key}: неизвестная функция Prometheus {params[2]!r}")
+            elif mode == "label":
+                if len(params) != 3 or not params[2]:
+                    fail(f"{key}: режим label требует непустое имя метки третьим параметром")
+            else:
+                fail(f"{key}: второй параметр PROMETHEUS_PATTERN должен быть value/label/function, не {mode!r}")
+            name = metric_name(params[0])
+            if name not in ALLOWED_METRICS:
+                fail(f"{key}: неизвестная метрика {name}")
+            if name in {"mosdns_forward_err_total", "mosdns_metrics_collector_err_total"}:
+                if step.get("error_handler") != "CUSTOM_VALUE" or str(step.get("error_handler_params")) != "0":
+                    fail(f"{key}: счётчик ошибок {name} должен иметь error_handler=CUSTOM_VALUE (0)")
+
+    for rule in template.get("discovery_rules") or []:
+        if str(rule.get("key", "")).startswith("docker.") and rule.get("status") != "DISABLED":
+            fail("правило LLD Docker должно быть выключено")
+
+    print("ok zabbix template")
+
+
+if __name__ == "__main__":
+    main()

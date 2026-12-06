@@ -1,0 +1,27 @@
+//go:build windows
+
+package runtime
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func lockDir(dir string) (func(), error) {
+	root, releaseMem, err := acquireInProcessLock(dir)
+	if err != nil {
+		return nil, err
+	}
+	backup := filepath.Join(root, ".mcp-backup")
+	if err := os.MkdirAll(backup, 0o700); err != nil {
+		releaseMem()
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(backup, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		releaseMem()
+		return nil, err
+	}
+	_ = file.Close()
+	return releaseMem, nil
+}

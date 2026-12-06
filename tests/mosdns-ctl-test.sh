@@ -1,0 +1,103 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+cp -R "$ROOT/mosdns" "$WORK/config"
+cp "$ROOT/config.yaml" "$WORK/config/"
+mkdir -p "$WORK/bin" "$WORK/config/generated"
+export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$ROOT/vm/common.sh"
+export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
+export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP
+printf '0\n' > "$RESTART_COUNT"
+REAL_SLEEP=$(command -v sleep)
+cat > "$WORK/bin/mosdns" <<'SH'
+#!/bin/sh
+[ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+while :; do "$REAL_SLEEP" 0.1; done
+SH
+cat > "$WORK/bin/dig" <<'SH'
+#!/bin/sh
+[ "$6" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
+SH
+cat > "$WORK/bin/restart-test" <<'SH'
+#!/bin/sh
+count=$(cat "$RESTART_COUNT")
+printf '%s\n' "$((count + 1))" > "$RESTART_COUNT"
+[ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
+SH
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
+case $(uname -s) in
+  MSYS*|MINGW*|CYGWIN*)
+    if ! command -v flock >/dev/null 2>&1; then
+      cp "$WORK/bin/sleep" "$WORK/bin/flock"
+    fi ;;
+esac
+chmod +x "$WORK/bin/"*
+export PATH="$WORK/bin:$PATH"
+
+ctl() { sh "$ROOT/vm/mosdns-ctl.sh" "$@"; }
+ptr=$MOSDNS_DIR/generated/ptr-home.txt
+aaaa=$MOSDNS_DIR/conf.d/aaaa-policy.yaml
+printf 'fixture PTR\n' > "$ptr"
+cp "$ptr" "$WORK/expected-ptr"
+
+if TRIAL_SCENARIO=fail ctl lan on; then exit 1; fi
+cmp "$ROOT/mosdns/local-zones.txt" "$MOSDNS_DIR/local-zones.txt"
+cmp "$ROOT/mosdns/hosts-home.txt" "$MOSDNS_DIR/hosts-home.txt"
+cmp "$WORK/expected-ptr" "$ptr"
+[ "$(cat "$RESTART_COUNT")" = 0 ]
+
+if RESTART_SCENARIO=fail ctl aaaa block; then exit 1; fi
+cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$aaaa"
+cmp "$WORK/expected-ptr" "$ptr"
+[ "$(cat "$RESTART_COUNT")" = 2 ]
+
+if TRIAL_SCENARIO=fail ctl querylog on; then exit 1; fi
+[ ! -e "$MOSDNS_CONFD" ]
+cmp "$WORK/expected-ptr" "$ptr"
+[ "$(cat "$RESTART_COUNT")" = 2 ]
+
+ctl aaaa block
+cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
+grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+[ "$(cat "$RESTART_COUNT")" = 3 ]
+
+# Неверный аргумент переключателя не меняет файлы и не вызывает перезапуск
+if ctl aaaa bogus 2>/dev/null; then exit 1; fi
+cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
+[ "$(cat "$RESTART_COUNT")" = 3 ]
+
+# CRLF в hosts-home.txt: gen-ptr, lan on и lan off работают корректно
+printf 'wb.home.arpa 10.10.10.2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
+ctl gen-ptr
+grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+ctl lan on
+grep -Fxq 'wb.lan 10.10.10.2 #lan' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq 'lan #lan' "$MOSDNS_DIR/local-zones.txt"
+ctl lan off
+grep -Fxq '#lan: wb.lan 10.10.10.2' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq '#lan: lan' "$MOSDNS_DIR/local-zones.txt"
+
+# querylog on / off
+ctl querylog on
+grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
+ctl querylog off
+grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
+
+# render_listener_config для нестандартного listen (например 10.10.10.53:53)
+sed 's/0\.0\.0\.0:53/10.10.10.53:53/g' "$ROOT/config.yaml" > "$WORK/custom-listen.yaml"
+(
+  # shellcheck source=vm/common.sh
+  . "$MOSDNS_LIB"
+  render_listener_config "$WORK/custom-listen.yaml" 15353 15354 > "$WORK/trial.yaml"
+  [ "$(grep -c 'listen: "127.0.0.1:15353"' "$WORK/trial.yaml")" = 2 ]
+  grep -Fq 'http: "127.0.0.1:15354"' "$WORK/trial.yaml"
+  MOSDNS_DIR=$WORK
+  cp "$WORK/custom-listen.yaml" "$WORK/config.yaml"
+  [ "$(dns_probe_target)" = "10.10.10.53" ]
+)
+printf 'Проверка переключателей и отката конфигурации пройдена.\n'

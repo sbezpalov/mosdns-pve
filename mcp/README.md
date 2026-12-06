@@ -1,0 +1,171 @@
+# MCP-сервер mosdns
+
+Сервер даёт OpenClaw инструменты для домашнего DNS на гостевой Alpine (VM или LXC) узла Proxmox VE 9.2.32. Он читает и правит файлы каталога mosdns (`/etc/mosdns`), записывает изменения атомарно и проверяет через `mosdns-ctl check` с автоматическим откатом из копии при ошибке, а при `reload=true` (или `mosdns_reload`) перезагружает службу так же, как это уже делает комплект: `mosdns-ctl reload` (сборка PTR и перезапуск OpenRC). Метрики берутся с loopback API.
+
+Стек — Go и официальный SDK [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) v1.9.0. Один статический бинарник не тянет интерпретатор на гостевую систему с 512 МБ памяти; сам mosdns тоже написан на Go. Каталог `mcp/` — отдельный модуль, скрипты комплекта по-прежнему на shell и Python без сторонних библиотек.
+
+Граница доступа принята в [`docs/adr/0001-mcp-api-auth-and-tls.md`](../docs/adr/0001-mcp-api-auth-and-tls.md) и здесь не пересматривается. API mosdns на `127.0.0.1:9099` остаётся без авторизации. Этот сервер его наружу не публикует.
+
+## Инструменты
+
+Запись выполняется только при `confirm=true`. `dry_run=true` показывает новое содержимое и ничего не пишет. `reload=true` у инструментов записи после успешной проверки вызывает ту же перезагрузку, что и `mosdns_reload`.
+
+| Инструмент | Что делает |
+|---|---|
+| `mosdns_status` | состояние службы (`mosdns-ctl status`) и размеры файлов конфигурации |
+| `mosdns_health` | жив ли API: `GET /metrics` |
+| `mosdns_metrics` | сводка Prometheus: запросы, кеш, ошибки и задержка upstream |
+| `mosdns_show_hosts` | записи `hosts-home.txt`, зоны, сети PTR и текст PTR |
+| `mosdns_set_host` | добавить, заменить или удалить имя→IPv4 в локальной зоне и пересобрать PTR |
+| `mosdns_set_ptr_net` | добавить или удалить IPv4 CIDR в `ptr-nets.txt` |
+| `mosdns_show_listen` | адреса DNS (UDP/TCP) и `api.http` |
+| `mosdns_set_listen` | сменить `listen` UDP и TCP; `api.http` не меняется |
+| `mosdns_show_routes` | локальные резолверы, DoH/DoT и размеры списков |
+| `mosdns_show_forward_zones` | зоны условной пересылки (`ad-zones.txt`) и upstream группы `ad` |
+| `mosdns_set_forward_zone` | добавить или удалить суффикс в `ad-zones.txt` (прямые и обратные зоны) |
+| `mosdns_set_upstream` | добавить, заменить или удалить адрес в группе `local`, `doh`, `dot` или `ad` |
+| `mosdns_list_rules` | домены списка `allow`, `force_block`, `extra_block` или `extra_ru` |
+| `mosdns_set_rule` | добавить или удалить домен в одном из этих списков |
+| `mosdns_reload` | `mosdns-ctl check`, затем `mosdns-ctl reload`, затем повторный `GET /metrics` |
+
+Имя в `mosdns_set_host` должно входить в зону из `local-zones.txt`. Выключенная зона `.lan` пишется строкой `#lan:` и в PTR не попадает, пока её не включит `mosdns-ctl lan on`. PTR собирается по тем же правилам, что `mosdns-ctl gen-ptr`: первое имя для IPv4 побеждает. Файлы `lists/`, которые подменяет `update-lists.sh`, инструменты не переписывают.
+
+Смена адреса самой VM — операция хоста Proxmox (`deploy-clone.sh`, cloud-init). Её в наборе нет. `mosdns_set_listen` меняет только адрес, на котором процесс mosdns принимает DNS, если он задан в `config.yaml`.
+
+## Что есть у API mosdns v5.3.4
+
+Сверено с тегом `v5.3.4` репозитория IrineSistiana/mosdns (`coremain/mosdns.go`, `plugin/executable/cache/cache.go`, `plugin/executable/forward/utils.go`):
+
+- `GET /metrics` — Prometheus. Кеш: `mosdns_cache_query_total`, `mosdns_cache_hit_total`, `mosdns_cache_lazy_hit_total`, `mosdns_cache_size_current` (метка `tag="cache_main"`). Цепочка `main`: `mosdns_metrics_collector_query_total` и `mosdns_metrics_collector_err_total`. Upstream с тегом: `mosdns_forward_query_total`, `mosdns_forward_err_total`, гистограмма `mosdns_forward_response_latency_millisecond`.
+- `GET /plugins/cache_main/flush`, `GET /plugins/cache_main/dump`, `POST /plugins/cache_main/load_dump`.
+- `GET /debug/pprof/...`.
+
+Метода, который меняет конфигурацию, маршруты, адрес или перезагружает процесс, у API нет. Эти действия идут через файлы и `mosdns-ctl`. Сервер MCP вызывает только `GET /metrics`. Сброс кеша, дамп и pprof он не открывает. Отдельной ручки health нет: живость — это ответ `/metrics`.
+
+## Установка на гостевой Alpine
+
+Собрать статический бинарник на машине с Go 1.25 (проверено на Go 1.25.14) и перенести его в гость. На самом госте компилятор не нужен.
+
+```sh
+cd mcp
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o mosdns-mcp ./cmd/mosdns-mcp
+```
+
+На госте, из корня распакованного комплекта (бинарник собран в `mcp/mosdns-mcp`):
+
+```sh
+install -m 0755 mcp/mosdns-mcp /usr/local/bin/mosdns-mcp
+install -m 0755 mcp/openrc/mosdns-mcp /etc/init.d/mosdns-mcp
+install -m 0600 mcp/mosdns-mcp.env.example /etc/conf.d/mosdns-mcp
+install -m 0644 mcp/logrotate-mosdns-mcp /etc/logrotate.d/mosdns-mcp
+rc-update add mosdns-mcp default
+rc-service mosdns-mcp start
+```
+
+OpenRC нужен, когда слушатель HTTP или unix-сокет должен жить сам. Логи службы пишутся в `/var/log/mosdns-mcp/mosdns-mcp.log` (отдельно от `/var/log/mosdns`, которым владеет пользователь `mosdns`). Для stdio OpenClaw запускает бинарник как дочерний процесс, служба не нужна. Каталог конфигурации по умолчанию — `/etc/mosdns`, команда — `/usr/local/sbin/mosdns-ctl`. Процессу нужна запись в этот каталог и право перезапускать OpenRC, на госте это root.
+
+## Конфигурация
+
+Образец без секретов — [`mosdns-mcp.env.example`](mosdns-mcp.env.example).
+
+| Переменная | По умолчанию | Смысл |
+|---|---|---|
+| `MOSDNS_MCP_TRANSPORT` | `stdio` | `stdio` или `http` |
+| `MOSDNS_MCP_LISTEN` | `127.0.0.1:8765` | `host:port` или путь сокета (`/run/mosdns-mcp.sock`) |
+| `MOSDNS_MCP_SOCKET_MODE` | `0660` | режим сокета; запись для «остальных» отклоняется |
+| `MOSDNS_MCP_ACL` | `127.0.0.1/32,::1/128` | кто может открыть HTTP |
+| `MOSDNS_MCP_TOKEN` | пусто | bearer-токен; в Git не класть |
+| `MOSDNS_MCP_TOKEN_FILE` | пусто | файл токена, режим `0600`; если задан, важнее переменной |
+| `MOSDNS_MCP_TLS_CERT` / `MOSDNS_MCP_TLS_KEY` | пусто | пара для удалённого слушателя |
+| `MOSDNS_MCP_CONFIG_DIR` | `/etc/mosdns` | каталог конфигурации |
+| `MOSDNS_MCP_CTL` | `/usr/local/sbin/mosdns-ctl` | проверка и перезагрузка |
+| `MOSDNS_MCP_API_URL` | `http://127.0.0.1:9099` | только loopback; другой хост процесс не примет |
+
+`MOSDNS_MCP_TOKEN_FILE` имеет приоритет над `MOSDNS_MCP_TOKEN`. Хвост перевода строки в файле снимается. Файл токена и файл приватного ключа TLS (`MOSDNS_MCP_TLS_KEY`) принимаются только с правами «только владелец» (`0600`/`0400`, без доступа группе и остальным). Сравнение секрета идёт по SHA-256 через `subtle.ConstantTimeCompare`, длина предъявленной строки короткого пути не даёт.
+
+## Кто может подключиться
+
+Два разных участка, как в ADR.
+
+**OpenClaw → MCP.** На stdio токен и ACL не проверяются: процесс запущен тем пользователем, от которого работает OpenClaw. На unix-сокете источник ограничивает режим файла (по умолчанию `0660`); если токен задан, он всё равно требуется в заголовке `Authorization: Bearer`. На TCP адрес клиента берётся из соединения, заголовок `X-Forwarded-For` не учитывается. Сети `0.0.0.0/0` и `::/0` в ACL отклоняются при старте.
+
+**MCP → API mosdns.** Только `http://127.0.0.1` или `http://[::1]`. Авторизации на этом участке нет и не добавляется.
+
+### Та же нода, без TLS
+
+OpenClaw в том же госте, где mosdns:
+
+```json5
+{
+  mcp: {
+    servers: {
+      mosdns: {
+        command: "/usr/local/bin/mosdns-mcp",
+        args: ["serve"],
+        env: {
+          MOSDNS_MCP_TRANSPORT: "stdio",
+          MOSDNS_MCP_CONFIG_DIR: "/etc/mosdns",
+        },
+      },
+    },
+  },
+}
+```
+
+Долгоживущий сокет на том же госте: `MOSDNS_MCP_TRANSPORT=http`, `MOSDNS_MCP_LISTEN=/run/mosdns-mcp.sock`. В OpenClaw это HTTP на сокете не описывается отдельным полем; для сокета удобнее stdio. Любой TCP-слушатель (в том числе loopback `127.0.0.1:8765`) требует bearer-токен (`MOSDNS_MCP_TOKEN` или `MOSDNS_MCP_TOKEN_FILE`), как закреплено в ADR 0001. Loopback HTTP допускается без TLS (например, за локальным SSH-туннелем), а адрес не из loopback без сертификата и токена процесс не откроет: секрет не должен идти открытым текстом.
+
+OpenClaw на хосте Proxmox и mosdns в госте — разные сетевые пространства. Localhost хоста до гостя не доходит. Доступ с хоста той же ноды — SSH-туннель к loopback MCP в госте (слушатель остаётся на `127.0.0.1`) либо вариант удалённого клиента ниже. Туннель не заменяет TLS, если клиент позже откроет эндпоинт напрямую.
+
+### Удалённый OpenClaw, самоподписанный сертификат
+
+Слушатель не на loopback требует и сертификат, и токен. ACL должен включать адрес клиента, иначе будет 403.
+
+```sh
+install -d -m 0700 /etc/mosdns-mcp/tls
+sh mcp/scripts/gen-self-signed-cert.sh \
+  /etc/mosdns-mcp/tls/cert.pem /etc/mosdns-mcp/tls/key.pem \
+  mosdns.home.arpa 10.10.10.53
+```
+
+Правило именования: subject CN — полное DNS-имя узла (FQDN), SAN — `DNS:<FQDN>` плюс `IP:` для каждого переданного IPv4. CN обязан быть уникальным на каждый узел: клиент на Node.js/OpenSSL различает якоря доверия по subject, и сертификаты с одинаковым CN в одном бандле схлопываются — доверенным остаётся только первый.
+
+Ключ после генерации — режим `0600`. В репозиторий не копируется. Скрипт вызывает `openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes` и передаёт SAN через временный `openssl.cnf`: флаг `-addext` есть не у каждого `openssl` в Alpine. Отпечаток SHA-256 — это хэш DER, как у `openssl x509 -fingerprint -sha256`.
+
+```sh
+openssl x509 -in /etc/mosdns-mcp/tls/cert.pem -noout -fingerprint -sha256
+mosdns-mcp fingerprint /etc/mosdns-mcp/tls/cert.pem
+```
+
+На стороне OpenClaw токен передаётся ссылкой на переменную, не литералом. В документации OpenClaw для MCP-сервера есть `sslVerify`, `clientCert` и `clientKey` и нет поля отпечатка. `sslVerify: false` проверку отключает и принятой модели не соответствует. Сертификат закрепляют так: копируют `cert.pem` на хост OpenClaw и добавляют его в хранилище доверия процесса/ОС (например, `NODE_EXTRA_CA_CERTS=/path/to/cert.pem` для Node-рантайма OpenClaw или в системное хранилище CA хоста OpenClaw). Перед первым включением сверьте отпечаток командой `openssl s_client -connect 10.10.10.53:8765 -servername mosdns.home.arpa </dev/null 2>/dev/null | openssl x509 -fingerprint -sha256 -noout` с выводом `mosdns-mcp fingerprint`. Пока отпечаток не совпал, удалённый клиент не подключается. Смена пары: новый сертификат на госте, новый отпечаток у клиента, старый ключ удалить после смены. Канал stdio и сокет на той же машине от сертификата не зависят.
+
+```json5
+{
+  mcp: {
+    servers: {
+      mosdns: {
+        url: "https://10.10.10.53:8765/mcp",
+        transport: "streamable-http",
+        headers: {
+          Authorization: "Bearer ${MOSDNS_MCP_TOKEN}",
+        },
+        sslVerify: true,
+      },
+    },
+  },
+}
+```
+
+Путь HTTP — `/mcp`. Токен в примере — ссылка на окружение OpenClaw, не значение.
+
+## Проверки
+
+Из каталога `mcp/`, Go 1.25:
+
+```sh
+gofmt -l .
+go test ./...
+go vet ./...
+shellcheck -x scripts/gen-self-signed-cert.sh openrc/mosdns-mcp
+```
+
+Живой Proxmox VE и запущенный mosdns этими тестами не поднимаются: API подменяется локальным HTTP-сервером, `mosdns-ctl` — функцией в тесте.

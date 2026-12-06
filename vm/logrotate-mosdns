@@ -1,0 +1,10 @@
+/var/log/mosdns/mosdns.log {
+    su mosdns mosdns
+    weekly
+    rotate 4
+    maxsize 50M
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

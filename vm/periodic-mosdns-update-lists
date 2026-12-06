@@ -1,0 +1,4 @@
+#!/bin/sh
+# Запускается crond через run-parts (/etc/periodic/daily, обычно в 02:00).
+# Итог (в том числе ошибки загрузки) пишется в syslog с тегом mosdns-update-lists.
+/usr/local/sbin/mosdns-update-lists --quiet 2>&1 | logger -t mosdns-update-lists -p daemon.notice

@@ -1,0 +1,26 @@
+/params.env
+
+# Секреты и локальные настройки (в репозитории остаются только *.example)
+.env
+.env.*
+!.env.example
+*.local
+.claude/settings.local.json
+.claude/worktrees/
+
+# Кеши и мусор ОС
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Данные контейнера Docker (конфигурация, списки, кеш)
+docker/data/
+
+# Сборка MCP и локальные ключи (в репозитории остаётся только *.example)
+mcp/mosdns-mcp
+mcp/mosdns-mcp.exe
+mcp/mosdns-mcp.env
+mcp/certs/
+**/*.pem
+**/*.key
+*.ppk

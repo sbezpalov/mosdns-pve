@@ -1,0 +1,156 @@
+# AGENTS.md — mosdns-pve
+
+> Общие инструкции для ИИ-агентов и людей. Codex, Cursor, Kimi Code, Devin/Windsurf, OpenCode,
+> DeepSeek Harness, Copilot CLI и другие совместимые с AGENTS.md инструменты читают этот файл сами.
+> Claude Code и Gemini CLI подключают его через свои файлы (`CLAUDE.md`, `GEMINI.md`).
+> Файл короткий: здесь только то, чего не видно из кода.
+
+## 1. Проект
+
+Комплект для Proxmox VE: скрипты создают мини-VM (Alpine Linux + cloud-init, 1 vCPU, 512 МБ, диск 2 ГБ)
+с DNS-маршрутизатором [mosdns v5](https://github.com/IrineSistiana/mosdns) для домашней сети и умного дома.
+VM отвечает на локальную зону `home.arpa` и PTR, режет рекламу и трекеры, российские домены отправляет
+локальным резолверам, остальные — по DoH/DoT, кеширует ответы и сама обновляет списки с откатом.
+Сегмент по умолчанию — `10.10.10.0/24`
+(Wiren Board `10.10.10.2`, Home Assistant `10.10.10.3`, VM mosdns `10.10.10.53`).
+Главное: DNS не должен ломать автоматику умного дома (облака Aqara, Xiaomi, Tuya, Apple, NTP в белом списке),
+а каждая замена бинарника и списков имеет проверку и откат. Подробности и порядок запросов — в `README.md`.
+
+## 2. Стек
+
+- Bash — скрипты на хосте PVE (`build-template.sh`, `deploy-clone.sh`, `lib/`, `installer/remote/`) и на VM (`vm/`, `update-lists.sh`).
+  Часть скриптов на VM и на узле PVE запускается под BusyBox `sh` / POSIX `sh` (Alpine, OpenRC): CI проверяет их и `shellcheck`, и `sh -n`.
+- PowerShell 5.1 / 7 — установщик для Windows (`installer/Install-MosdnsPve.ps1`, обязательна кодировка UTF-8 с BOM).
+- Python 3 — только стандартная библиотека для `vm/flatten-dlc.py` и базовых тестов; для проверки шаблонов и YAML (`tests/zabbix-template-test.py`, `tests/docker-test.sh`) дополнительно нужны `PyYAML` и `yamllint`.
+- Go 1.25 — отдельный модуль `mcp/` (MCP-сервер, официальный `github.com/modelcontextprotocol/go-sdk`). В скрипты комплекта не входит.
+- YAML — конфигурация mosdns v5 (`config.yaml`, `mosdns/conf.d/`), шаблон cloud-init, шаблон Zabbix 7.0, compose Docker.
+- Alpine Linux (cloud-образ nocloud), cloud-init, OpenRC, Proxmox VE 8.x/9.x (`qm`, `pct`, `pvesm`).
+- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `.github/workflows/checks.yml`).
+- GitHub Actions (`ubuntu-24.04`), pre-commit (необязательно, повторяет проверки CI).
+
+## 3. Структура
+
+| Путь | Назначение |
+|---|---|
+| `build-template.sh` | на хосте PVE: создать шаблон VM (скачать образ Alpine, собрать user-data, `qm template`) |
+| `deploy-clone.sh` | на хосте PVE: клонировать шаблон, задать IP, шлюз, DNS и запустить |
+| `update-lists.sh` | на VM: обновление списков с проверкой и откатом (ставится как `mosdns-update-lists`) |
+| `params.env.example` | все параметры; рабочая копия `params.env` в git не попадает |
+| `config.yaml` | конфигурация mosdns v5 (цепочка обработки запроса) |
+| `mosdns/` | файлы, которые попадают в `/etc/mosdns` на VM: списки, `hosts-home.txt`, `conf.d/` |
+| `cloud-init/` | шаблон user-data (плейсхолдеры `@@...@@` подставляет `lib/render-user-data.sh`) |
+| `lib/` | общие функции и генератор user-data (работают на хосте PVE) |
+| `vm/` | скрипты и службы, которые ставятся на VM: OpenRC, cron, logrotate, `mosdns-ctl`, установщик |
+| `installer/` | установщик для Windows (`Install-MosdnsPve.ps1`) и удалённые скрипты PVE/LXC (`installer/remote/`) |
+| `docs/` | планы (`roadmap.md`) и архитектурные решения (`adr/`) |
+| `tests/` | офлайн-тесты (shell и Python), DNS-тест с настоящим mosdns, `local-test.sh` |
+| `mcp/` | MCP-сервер для OpenClaw: модуль Go, тесты, `README.md` |
+| `zabbix/` | Zabbix Agent 2: drop-in, скрипт метрик loopback, шаблон 7.0, `README.md` |
+| `docker/` | необязательный вариант без VM: образ Alpine, compose macvlan/bridge, `README.md` |
+| `.github/` | CI (`workflows/checks.yml`) и шаблон PR |
+| `.ai/`, `.claude/`, `.cursor/`, `CLAUDE.md`, `GEMINI.md` | слой для ИИ-ассистентов, см. «Раскладка инструментов» |
+| `README.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE` | описание и развёртывание, политика безопасности, история версий, лицензия Apache-2.0 |
+
+## 4. Статус / текущий приоритет
+
+- Версия 0.1.0 (2026-12-05), см. `CHANGELOG.md`.
+- CI (`checks.yml`): shellcheck и `sh -n`, офлайн-тесты, DNS-тест на mosdns v5.3.4. Число тестов здесь
+  не фиксируется: смотрите вывод запуска.
+- Проверено в QEMU на Alpine 3.25.0: загрузка, cloud-init, SSH, mosdns, Guest Agent, ежедневное обновление списков (`README.md`).
+- Развёртывание на настоящем Proxmox VE подтверждено (2026-12-05) на двух узлах (PVE 9.2.32 и PVE 9.2.24;
+  предупреждение о версии не мешает установке): установщик `installer/Install-MosdnsPve.ps1` в режиме Vm собрал
+  шаблон 9053 и клоны 153; проверки установщика и запросы по сети (локальная зона, PTR, блокировка, DoH, API `9099`
+  только на `127.0.0.1`) прошли на обоих стендах.
+- Следующий шаг на вашем стенде: вписать адреса своих устройств в `mosdns/hosts-home.txt` на VM, перевести клиентов/DHCP
+  на адреса развёрнутых VM, при желании — проверить режим Lxc установщика.
+- MCP-сервер есть в `mcp/`, покрыт локальными тестами Go и проверен на живых гостях Alpine (2026-12-05): служба `mosdns-mcp`
+  (TLS + bearer-токен + ACL по ADR 0001) и подключение OpenClaw (`openclaw mcp doctor`: ok). На узле Proxmox VE как таковом
+  он не запускался — ему там и не нужно.
+- Zabbix Agent 2 проверен в бою (2026-12-05): агенты на гостевых VM (порт 10050, hostname из drop-in),
+  шаблон импортирован в живой Zabbix 8.0 (экспорт формата 7.0), мониторинг активен: `agent.ping`, `mosdns.api.up`, метрики кеша
+  и активные проверки работают. Имя узла в Zabbix должно совпадать с коротким hostname агента (не FQDN), иначе активные
+  проверки не находят узел.
+- Docker Compose есть в `docker/` (образ v5.3.4, macvlan и bridge). Это не замена VM. Прогон macvlan на домашнем LAN ещё не делался.
+
+## 5. Как вносить изменения (агент)
+
+- Перед правкой прочитайте `README.md` (порядок обработки запроса и ограничения) и затронутый скрипт целиком.
+- Проверки из корня репозитория. Все команды синхронизированы с `.github/workflows/checks.yml`:
+  ```sh
+  shellcheck -x build-template.sh deploy-clone.sh update-lists.sh lib/*.sh vm/*.sh \
+    vm/openrc-mosdns vm/periodic-mosdns-update-lists tests/*.sh \
+    installer/remote/*.sh \
+    mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
+    zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
+    docker/mosdns-docker.sh docker/apply-params.sh docker/entrypoint.sh \
+    docker/mosdns-healthcheck.sh docker/mosdns-restart.sh
+  for script in update-lists.sh vm/*.sh vm/openrc-mosdns vm/periodic-mosdns-update-lists \
+    installer/remote/ct-prep.sh installer/remote/dns-check.sh \
+    installer/remote/lxc-query.sh installer/remote/probe-host.sh \
+    installer/remote/qm-query.sh \
+    mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
+    zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
+    docker/apply-params.sh docker/entrypoint.sh docker/mosdns-healthcheck.sh \
+    docker/mosdns-restart.sh; do
+    sh -n "$script"
+  done
+  yamllint -c .yamllint.yaml config.yaml mosdns/conf.d/*.yaml tests/*.yaml \
+    zabbix/templates/*.yaml docker/docker-compose*.yml \
+    .github/workflows/*.yml .pre-commit-config.yaml .yamllint.yaml
+  bash tests/render-user-data-test.sh
+  python3 -B tests/test_flatten_dlc.py
+  bash tests/update-lists-test.sh
+  bash tests/install-mosdns-test.sh
+  bash tests/mosdns-ctl-test.sh
+  bash tests/zabbix-metrics-test.sh
+  bash tests/zabbix-install-test.sh
+  python3 -B tests/zabbix-template-test.py
+  bash tests/installer-remote-test.sh
+  bash tests/gen-self-signed-cert-test.sh
+  bash tests/docker-test.sh
+  python3 -B tests/test_dns_offline.py /path/to/mosdns   # mosdns v5.3.4, нужна сверка SHA-256 как в CI
+  ( cd mcp && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./... )
+  ```
+  Для Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, для `mcp/` — Go 1.25, для проверки установщика — `pwsh`. `pre-commit run --all-files` запускает shellcheck и yamllint.
+- На Windows (Git Bash) команды из `checks.yml` тоже работают, с оговорками:
+  - `python3` из Microsoft Store — заглушка (код выхода 9009). Офлайн-тесты сами подбирают рабочий интерпретатор через `tests/lib-python.sh` (`python3` → `python` → `py -3`) и кладут shim `python3` в PATH; Python-файлы напрямую запускайте как `py -3 -B tests/test_flatten_dlc.py` (и `zabbix-template-test.py`, `test_dns_offline.py`).
+  - `shellcheck` — `winget install koalaman.shellcheck`, `yamllint` — `py -3 -m pip install --user yamllint`; `flock` в Git Bash нет, тесты подставляют заглушку сами.
+  - Для DNS-теста подходит и Windows-сборка mosdns v5.3.4 (`mosdns-windows-amd64.zip` из того же релиза; SHA-256 в `checks.yml` закреплён только для linux-amd64).
+  - Без gcc (`CGO_ENABLED=0`) `go test -race` недоступен — локально запускайте `go test -count=1 ./...`.
+- Создание VM и всё остальное, что трогает хост PVE, проверяйте только через `--dry-run` и тесты с подставными командами.
+- Меняете логику — меняйте и тест; поведение, видимое пользователю, отражайте в `README.md` и `CHANGELOG.md` (раздел `Unreleased`).
+- Закреплённые значения (версия mosdns, SHA-256 в `checks.yml`, SHA коммитов действий GitHub) обновляйте осознанно и вместе с проверкой суммы.
+- Не переписывайте рабочий код и логику ради стиля: правки минимальные, одна логическая правка на коммит (Conventional Commits: `fix:`, `docs:`, `chore:`).
+- Ветка и PR; в `main` напрямую не коммитьте. PR не вливайте сами: слияние — решение владельца.
+- Файлы `mosdns/lists/*` — стартовые заглушки, настоящие списки скачивает VM при первом запуске; не заменяйте их большими выгрузками.
+- В документах нет заглушек и пометок «сделать потом». Незакрытый вопрос формулируйте в статусе (раздел 4).
+
+## 6. Безопасность (NEVER)
+
+- Коммитить или выводить секреты: `params.env`, приватные SSH-ключи, токены, пароли. В `params.env` ключ задаётся **путём** к публичному ключу;
+  в репозитории остаются только `*.example`.
+- Класть в репозиторий серийные номера, MAC-адреса, коды и пароли устройств умного дома; в `hosts-home.txt` — только имена и IP.
+- Менять рабочую систему без явной команды владельца: хост PVE, запущенные VM и сам DNS работают в режиме «только чтение».
+  Без команды не запускать `qm create|clone|start|stop|destroy|rollback`, `pct create|start|stop|destroy|exec`, `pvesm set`, не править `/etc/mosdns` на живой VM,
+  не переключать DHCP и DNS сети.
+- Публиковать API mosdns (`9099`) за пределами `127.0.0.1` VM: у него нет аутентификации. Доступ — через SSH-туннель
+  (`README.md`), любое исключение закрывается файрволом PVE или роутера.
+- Открывать порт `53` наружу: mosdns отвечает только клиентам из `mosdns/lan-clients.txt` (остальным `REFUSED`), но это не замена файрвола.
+- Включать журнал запросов (`mosdns-ctl querylog on`) и оставлять его включённым: в нём персональные данные.
+- Выполнять `git push` без явной команды владельца; использовать `--force`; вливать PR самостоятельно.
+- Менять настройки репозитория GitHub: видимость, защиту веток, секреты Actions.
+- Ослаблять проверки (SHA-256, sha512 образа Alpine, `shellcheck`, откат при сбое) ради «чтобы заработало».
+- Предлагать решения по биллингу GitHub или менять тарифный план. Если GitHub Actions не запускается по лимитам или отчётам
+  биллинга — опирайтесь на локальные проверки теми же командами, что в `checks.yml` (раздел 5).
+
+## 7. Критерии готовности
+
+- `shellcheck` и все тесты из раздела 5 проходят; новая логика покрыта тестом.
+- `README.md` и `CHANGELOG.md` отражают изменение; в документах нет заглушек и пометок «сделать потом».
+- В диффе нет секретов и `params.env`; новые параметры добавлены в `params.env.example` с комментарием.
+- Для изменений, которые трогают развёртывание на PVE, в PR указано, что проверено через `--dry-run`, а что ещё нет.
+
+## Раскладка инструментов
+
+Артефакты — в `.ai/artifacts/` (общие для всех инструментов). Подробности — `.ai/README.md`.
+Планы, исследования и другие результаты сессий, которые нужно сохранить, кладите туда, имя `YYYY-MM-DD-тема.md` (тема латиницей).

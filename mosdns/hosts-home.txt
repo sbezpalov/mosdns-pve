@@ -1,0 +1,26 @@
+# Локальные имена. Формат mosdns hosts (НЕ как /etc/hosts): <правило-домена> <IP> [<IP> ...]
+# Без префикса — полное совпадение (full:). Префиксы: full: domain: keyword: regexp:
+# После правки: mosdns-ctl reload  (пересоберёт PTR, проверит конфиг, перезапустит сервис).
+
+# --- инфраструктура ---
+dns.home.arpa        10.10.10.53
+gw.home.arpa         10.10.10.1
+
+# --- сегмент умного дома 10.10.10.0/24 ---
+wb.home.arpa         10.10.10.2
+mqtt.home.arpa       10.10.10.2
+ha.home.arpa         10.10.10.3
+smart.home.arpa      10.10.10.3
+
+# --- хабы Aqara / Zigbee: адреса подставьте свои и раскомментируйте ---
+# aqara-m3-pri.home.arpa  10.10.10.XX
+# aqara-m3-sec.home.arpa  10.10.10.XX
+# aqara-m1s.home.arpa     10.10.10.XX
+
+# --- то же для зоны .lan (включается командой mosdns-ctl lan on) ---
+#lan: wb.lan          10.10.10.2
+#lan: mqtt.lan        10.10.10.2
+#lan: ha.lan          10.10.10.3
+#lan: smart.lan       10.10.10.3
+#lan: dns.lan         10.10.10.53
+#lan: gw.lan          10.10.10.1
