@@ -165,7 +165,7 @@ create_args=(
   --swap 0
   --rootfs "${STORAGE}:${DISK_GB}"
   --unprivileged 1
-  --onboot 1
+  --onboot 0
   --ssh-public-keys "$SSH_PUBKEY_FILE"
   --nameserver "$VM_NAMESERVER"
   --searchdomain "$SEARCH_DOMAIN"
@@ -257,6 +257,8 @@ pct exec "$CTID" -- chmod 755 /usr/local/sbin/mosdns-dns-check
 
 msg "первичная настройка mosdns (это может занять несколько минут)"
 pct exec "$CTID" -- /usr/local/sbin/mosdns-firstboot "$MOSDNS_VERSION"
+msg "включение автозапуска контейнера $CTID"
+pct set "$CTID" --onboot 1
 
 printf 'result_net=%s\n' "$net_mode"
 printf 'result_ip=%s\n' "$VM_IP"

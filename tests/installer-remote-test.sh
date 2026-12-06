@@ -168,27 +168,42 @@ SH
 
 # --- lxc-deploy.sh: тип хранилища для корневого тома ---------------------------
 lxc_kit=$WORK/lxc-kit
-mkdir -p "$lxc_kit/lib"
+mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
 touch "$lxc_kit/vm-admin.pub"
-printf '#!/bin/bash\nexit 42\n' > "$lxc_kit/lib/render-user-data.sh"
-chmod +x "$lxc_kit/lib/render-user-data.sh"
+cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
+#!/bin/bash
+[ "$lxc_capture_create" = 1 ] || exit 42
+SH
+printf '#!/bin/bash\nexit 0\n' > "$lxc_kit/remote/decode-user-data.sh"
+chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh"
 
 # Удалённый Bash вызывает функции даже после добавления системных каталогов в PATH.
 # shellcheck disable=SC2329
 lxc_storage_plan() (
-  export lxc_kit lxc_target="$1"
+  export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
   pct() {
     if [ "$1" = status ]; then
       # После первой проверки этот CTID может занять другой оператор.
-      [ ! -e "$lxc_kit/$lxc_target.checked" ] || return 0
-      : > "$lxc_kit/$lxc_target.checked"
+      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.checked"
+      [ ! -e "$checked" ] || return 0
+      : > "$checked"
       return 1
+    fi
+    if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
+      printf '%s\n' "$@" > "$lxc_kit/pct-create"
+      return 43
     fi
     printf '%s\n' "$*" >> "$lxc_kit/pct-unexpected"
     return 99
   }
   qm() { return 1; }
-  pveam() { return 99; }
+  pveam() {
+    case "$*" in
+      update) : ;;
+      'list local'|'available --section system') printf 'system alpine-3.25-default_20261201_amd64.tar.xz\n' ;;
+      *) return 99 ;;
+    esac
+  }
   ip() { printf '%s\n' "$*" >> "$lxc_kit/ip-unexpected"; return 99; }
   pvesm() {
     printf 'Name Type Status Total Used Available\n'
@@ -216,6 +231,12 @@ lxc_out=$(lxc_storage_plan vm-only 2>&1) || lxc_status=$?
 printf '%s\n' "$lxc_out" | grep -Fq 'rootdir' || fail "lxc-deploy не сообщил, что хранилищу нужен тип rootdir"
 [ ! -e "$lxc_kit/ip-unexpected" ] || fail "lxc-deploy тронул пробный интерфейс, который не создавал"
 [ ! -e "$lxc_kit/pct-unexpected" ] || fail "lxc-deploy обратился внутрь контейнера, который не запускал"
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create: $lxc_out"
+lxc_onboot=$(awk 'prev == "--onboot" { print; exit } { prev=$0 }' "$lxc_kit/pct-create")
+[ "$lxc_onboot" = 0 ] || fail "lxc-deploy включил автозапуск до готовности контейнера"
 
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin
