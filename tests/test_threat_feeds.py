@@ -1,0 +1,200 @@
+"""Unit tests for vm/threat-feeds.py (Python standard library only)."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "vm" / "threat-feeds.py"
+INCO_CA = ROOT / "vm" / "inco-enterprise-ca.pem"
+
+
+def run_helper(*args):
+    return subprocess.run(
+        [sys.executable, str(HELPER), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class ThreatFeedsHelperTest(unittest.TestCase):
+    def test_validate_url(self):
+        self.assertEqual(run_helper("validate-url", "https://hub.mscs.ru/feeds/domain-blocklist").returncode, 0)
+        for bad in (
+            "http://hub.mscs.ru/feeds/domain-blocklist",
+            "https://user:pass@hub.mscs.ru/feeds/domain-blocklist",
+            "https://token@hub.mscs.ru/feeds/domain-blocklist",
+            "-https://hub.mscs.ru/feeds/domain-blocklist",
+            "https://hub.mscs.ru/feeds/bad url",
+            "https:///nohost",
+        ):
+            with self.subTest(url=bad):
+                res = run_helper("validate-url", bad)
+                self.assertNotEqual(res.returncode, 0)
+
+    def test_write_curl_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            tok = tmp_dir / "feed.token"
+            cfg = tmp_dir / "curl.cfg"
+            tok.write_text('abc"123\\def\n', encoding="utf-8")
+            if os.name == "posix":
+                os.chmod(tok, 0o600)
+
+            res = run_helper("write-curl-auth", "--token-file", str(tok), "--out", str(cfg))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), 'header = "Authorization: Bearer abc\\"123\\\\def"\n')
+            if os.name == "posix":
+                self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
+
+                os.chmod(tok, 0o644)
+                bad_mode = run_helper("write-curl-auth", "--token-file", str(tok), "--out", str(cfg))
+                self.assertNotEqual(bad_mode.returncode, 0)
+                os.chmod(tok, 0o600)
+
+                link = tmp_dir / "link.token"
+                link.symlink_to(tok)
+                self.assertNotEqual(run_helper("write-curl-auth", "--token-file", str(link), "--out", str(cfg)).returncode, 0)
+
+            for bad_content in ("", "   \n", "Bearer secret123\n", "line1\nline2\n"):
+                tok.write_text(bad_content, encoding="utf-8")
+                self.assertNotEqual(run_helper("write-curl-auth", "--token-file", str(tok), "--out", str(cfg)).returncode, 0)
+
+    def test_build_ca_bundle_pinning_and_extra_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dummy_sys = tmp_dir / "empty-sys.pem"
+            dummy_sys.write_text("", encoding="utf-8")
+            bundle = tmp_dir / "bundle.pem"
+
+            res = run_helper(
+                "build-ca-bundle",
+                "--out", str(bundle),
+                "--system-ca", str(dummy_sys),
+                "--inco-ca", str(INCO_CA),
+                "--trust-inco", "yes",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("BEGIN CERTIFICATE", bundle.read_text(encoding="utf-8"))
+
+            tampered = tmp_dir / "tampered.pem"
+            inco_text = INCO_CA.read_text(encoding="utf-8")
+            tampered.write_text(inco_text.replace("lRK9luSsystk", "lRK9luSsystX", 1), encoding="utf-8")
+            fallback_sys = tmp_dir / "sys.pem"
+            fallback_sys.write_text(inco_text, encoding="utf-8")
+            bundle2 = tmp_dir / "bundle2.pem"
+            res_bad = run_helper(
+                "build-ca-bundle",
+                "--out", str(bundle2),
+                "--system-ca", str(fallback_sys),
+                "--inco-ca", str(tampered),
+                "--trust-inco", "yes",
+            )
+            self.assertEqual(res_bad.returncode, 0, res_bad.stderr)
+            self.assertIn("SHA-256", res_bad.stderr)
+            self.assertEqual(bundle2.read_text(encoding="utf-8").count("BEGIN CERTIFICATE"), 1)
+
+            priv = tmp_dir / "priv.pem"
+            priv.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+            res_priv = run_helper(
+                "build-ca-bundle",
+                "--out", str(bundle),
+                "--system-ca", str(fallback_sys),
+                "--trust-inco", "no",
+                "--extra-ca", str(priv),
+            )
+            self.assertNotEqual(res_priv.returncode, 0)
+
+            res_extra = run_helper(
+                "build-ca-bundle",
+                "--out", str(bundle),
+                "--system-ca", str(dummy_sys),
+                "--trust-inco", "no",
+                "--extra-ca", str(INCO_CA),
+            )
+            self.assertEqual(res_extra.returncode, 0, res_extra.stderr)
+            self.assertIn("BEGIN CERTIFICATE", bundle.read_text(encoding="utf-8"))
+
+    def test_normalize_domains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src = tmp_dir / "domains.txt"
+            out = tmp_dir / "out.txt"
+            src.write_text(
+                "# comment\n"
+                "evil.example # inline comment\n"
+                "||phish.example^\n"
+                "@@||allow.example^\n"
+                "0.0.0.0 malware.example\n"
+                "127.0.0.1 localhost\n"
+                "domain:Evil.Example.\n"
+                "||1.2.3.4^\n",
+                encoding="utf-8",
+            )
+            res = run_helper("normalize-domains", "--out", str(out), str(src))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                out.read_text(encoding="utf-8"),
+                "domain:evil.example\ndomain:malware.example\ndomain:phish.example\n",
+            )
+
+            html = tmp_dir / "err.html"
+            html.write_text("<!DOCTYPE html><html><body>502</body></html>\n", encoding="utf-8")
+            self.assertNotEqual(run_helper("normalize-domains", "--out", str(out), str(html)).returncode, 0)
+
+            garbage = tmp_dir / "garbage.txt"
+            garbage.write_text("not a domain !!!\n", encoding="utf-8")
+            self.assertNotEqual(run_helper("normalize-domains", "--out", str(out), str(garbage)).returncode, 0)
+
+            self.assertNotEqual(
+                run_helper("normalize-domains", "--out", str(out), "--max-entries", "2", str(src)).returncode,
+                0,
+            )
+            self.assertNotEqual(
+                run_helper("normalize-domains", "--out", str(out), "--max-bytes", "10", str(src)).returncode,
+                0,
+            )
+
+    def test_normalize_ips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src = tmp_dir / "ips.txt"
+            out = tmp_dir / "out.txt"
+            src.write_text(
+                "# INCO IBL sample\n"
+                "10.10.10.5 ; RFC1918\n"
+                "192.168.1.0/24\n"
+                "100.64.0.1\n"
+                "169.254.169.254\n"
+                "198.51.100.77 # doc range\n"
+                "fc00::1\n"
+                "93.184.216.34 # public\n"
+                "198.51.100.10-198.51.100.11\n"
+                "93.184.216.32/30\n"
+                "2606:2800:220:1::/64\n",
+                encoding="utf-8",
+            )
+            res = run_helper("normalize-ips", "--out", str(out), "--drop-private", "yes", str(src))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                out.read_text(encoding="utf-8"),
+                "93.184.216.32/30\n2606:2800:220:1::/64\n",
+            )
+
+            res_keep = run_helper("normalize-ips", "--out", str(out), "--drop-private", "no", str(src))
+            self.assertEqual(res_keep.returncode, 0, res_keep.stderr)
+            kept = out.read_text(encoding="utf-8")
+            self.assertIn("10.10.10.5/32", kept)
+            self.assertIn("198.51.100.77/32", kept)
+
+            bad = tmp_dir / "bad-ip.txt"
+            bad.write_text("999.999.1.1\n", encoding="utf-8")
+            self.assertNotEqual(run_helper("normalize-ips", "--out", str(out), str(bad)).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

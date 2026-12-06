@@ -138,8 +138,10 @@ class RoutingTest(unittest.TestCase):
         (tree / "lists/ru-domains.txt").write_text("domain:ru.test\n", encoding="ascii")
         (tree / "lists/geoip-ru.txt").write_text("198.18.0.0/15\n", encoding="ascii")
         (tree / "extra-block.txt").write_text("blocked.test\nallowed.test\n", encoding="ascii")
-        (tree / "allow-domains.txt").write_text("allowed.test\nforced.test\n", encoding="ascii")
+        (tree / "allow-domains.txt").write_text("allowed.test\nforced.test\nallow-threat.test\nallow-bad-ip.test\n", encoding="ascii")
         (tree / "force-block.txt").write_text("forced.test\n", encoding="ascii")
+        (tree / "lists/threat-domains.txt").write_text("domain:malware.test\ndomain:allow-threat.test\n", encoding="ascii")
+        (tree / "lists/threat-ips.txt").write_text("198.51.100.77/32\n", encoding="ascii")
         local = stack.enter_context(upstream({
             "ru.test": "192.0.2.10",
             "bad.ru.test": "10.0.0.1",
@@ -152,6 +154,10 @@ class RoutingTest(unittest.TestCase):
             "fail.ru.test": "203.0.113.41",
             "geo.test": "198.18.0.20",
             "allowed.test": "203.0.113.50",
+            "allow-threat.test": "203.0.113.60",
+            "malware.test": "203.0.113.61",
+            "bad-ip.test": "198.51.100.77",
+            "allow-bad-ip.test": "198.51.100.77",
             "host.ad.test": "203.0.113.99",
         }))
         ad = stack.enter_context(upstream({
@@ -220,6 +226,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "98.10.10.10.in-addr.arpa", 12), (0, ["ad98.ad.test"]))
         # обратная ad-зона вне ptr-nets (частная сеть) тоже уходит на AD DNS
         self.assertEqual(query(self.port, "1.55.16.172.in-addr.arpa", 12), (0, ["ad55.ad.test"]))
+
+    def test_threat_feeds(self):
+        self.assertEqual(query(self.port, "malware.test"), (3, []))
+        self.assertEqual(query(self.port, "allow-threat.test"), (0, ["203.0.113.60"]))
+        self.assertEqual(query(self.port, "bad-ip.test"), (3, []))
+        self.assertEqual(query(self.port, "allow-bad-ip.test"), (0, ["198.51.100.77"]))
 
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {

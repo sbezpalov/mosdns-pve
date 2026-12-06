@@ -39,7 +39,8 @@ flowchart LR
    прочие частные сети уходят локальным резолверам.
 3. Локальная зона: неизвестное имя A — `NXDOMAIN`, прочие типы записей для известного имени — пустой `NOERROR`.
 4. Политика AAAA (по флагу `BLOCK_AAAA`).
-5. Блокировка: `force-block.txt` всегда побеждает; иначе `ads-domains.txt`, если имени нет в `allow-domains.txt`.
+5. Блокировка: `force-block.txt` всегда побеждает; иначе `lists/threat-domains.txt` (опциональные фиды безопасности) и `ads-domains.txt`,
+   если имени нет в `allow-domains.txt`.
 6. Кеш.
 7. Зоны из `ad-zones.txt` (например, домен Active Directory и его обратные зоны) — условная пересылка на AD DNS
    из `conf.d/forward-ad.yaml`; пустой список выключает пересылку. Наружу эти имена не уходят.
@@ -48,7 +49,8 @@ flowchart LR
 9. Остальные — зарубежные (DoH Cloudflare и Quad9 параллельно, при сбое DoT).
 10. Если зарубежный ответ попал в диапазоны России (`geoip-ru.txt`), домен перепроверяется у локального резолвера
     (CDN и геозависимые сервисы отдают российским клиентам «свои» адреса); при неудаче остаётся исходный ответ.
-11. Ограничение TTL 60–86400 с.
+11. Опционально: если IP в ответе входит в `lists/threat-ips.txt` и имени нет в `allow-domains.txt`, отдаётся `NXDOMAIN`.
+12. Ограничение TTL 60–86400 с.
 
 ## Состав комплекта
 
@@ -265,13 +267,28 @@ curl -s http://127.0.0.1:9099/metrics | head
 Команды `aaaa`, `lan` и `querylog` восстанавливают затронутые файлы, если проверка конфигурации,
 перезапуск или контрольный запрос завершаются ошибкой. Для ручных правок сохраняйте копию файлов перед редактированием.
 
-Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter), geoip RU;
+Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`;
 читает категории v2fly из архива через Python 3 (до 32 МиБ после декомпрессии);
 проверяет, что списки не пустые (пороги в `update-lists.conf`); запускает пробный экземпляр mosdns на копии конфигурации с новыми списками
 (127.0.0.1:15353); только потом подменяет файлы атомарным `rename`, перезапускает службу и делает контрольный запрос.
 При ошибке замены, перезапуска или контрольного запроса скрипт восстанавливает прежние списки и, если требовалось,
 перезапускает службу с ними. Одновременные запуски обновлятора блокируются через `flock`.
 Кеш сохраняется в `/var/lib/mosdns/cache.dump` (он же `/etc/mosdns/state/cache.dump`).
+
+## Фиды безопасности (Threat Intelligence)
+
+По умолчанию внешние фиды безопасности **выключены** (в `mosdns/lists/threat-domains.txt` и `threat-ips.txt` лежат пустые заглушки). Подключение настраивается в `/etc/mosdns/update-lists.conf` (на VM или в томе Docker):
+
+- **Доменные фиды (`THREAT_DOMAIN_URLS`)** — основной сценарий для DNS (фишинг, malware, C2): принимаются HTTPS-ссылки в форматах «домен на строку», `hosts` или AdGuard `||domain^`. Проверка идёт после `force-block.txt` и до кеша; `allow-domains.txt` защищает сервисы умного дома от ложных срабатываний.
+- **IP-фиды (`THREAT_IP_URLS`)** — строго опционально (`resp_ip`): блокирует ответ внешнего апстрима, если возвращённый IP попал в `threat-ips.txt` (кроме доменов из `allow-domains.txt`). При загрузке `THREAT_IP_DROP_PRIVATE=yes` по умолчанию отбрасывает частные, loopback, link-local и CGNAT-диапазоны. Учитывайте риск shared hosting и CDN: один скомпрометированный IP может задеть другие сайты на том же сервере.
+- **Подключение `hub.mscs.ru`:** сохраните выданный токен в `/etc/mosdns/threat-feed.token` с правами `0600` (только raw-токен, без `Bearer `) и раскомментируйте в `update-lists.conf`:
+  ```sh
+  THREAT_DOMAIN_URLS="https://hub.mscs.ru/feeds/domain-blocklist"
+  THREAT_TOKEN_FILE="/etc/mosdns/threat-feed.token"
+  # THREAT_IP_URLS="https://hub.mscs.ru/feeds/ip-blocklist"   # по желанию
+  ```
+- **Доверие TLS:** для `hub.mscs.ru` в комплект включён публичный корневой сертификат `INCO Enterprise Root` ([`vm/inco-enterprise-ca.pem`](vm/inco-enterprise-ca.pem)) с проверкой отпечатка SHA-256 (`e5a84476...`). Он добавляется только во временный бандл на время скачивания TI-фидов и не попадает в системное хранилище VM; для собственного CA можно указать `THREAT_CA_FILE`.
+- **Изоляция сбоев:** недоступность TI-источника не срывает обновление базовых списков (`ru-domains`, `ads-domains`, `geoip-ru`) и временно использует последнюю удачную копию (до `THREAT_MAX_STALE_DAYS=7` суток); при ошибке конфигурации (`http://`, неверные права токена) кэш не применяется.
 
 ## Обновление mosdns
 
@@ -331,6 +348,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 |---|---|
 | `bash tests/render-user-data-test.sh` | `--dry-run`, сборку и клонирование с подставными командами PVE, сверку SHA-512, настройки сети и cloud-init |
 | `python3 -B tests/test_flatten_dlc.py` | Чтение архива v2fly, фильтрацию включений и обработку некорректных категорий |
+| `python3 -B tests/test_threat_feeds.py` | Нормализация доменных/IP TI-фидов (`drop_private`), проверка URL/токена `0600` и пин `INCO Enterprise Root` |
 | `bash tests/update-lists-test.sh` | Обновление списков с локальными источниками и откат при сбоях |
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации и восстановление прежних файлов |

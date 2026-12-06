@@ -21,13 +21,42 @@ printf '2001:0DB8::/32 # comment\r\n' > "$WORK/geo6"
 printf '192.0.2.0/24\n' > "$WORK/geo6-wrong-family"
 printf '# empty feed\n' > "$WORK/geo6-empty"
 
-export REAL_MV REAL_SLEEP RESTART_STATE="$WORK/restart-count"
+export REAL_MV REAL_SLEEP RESTART_STATE="$WORK/restart-count" FIXTURE_DIR="$WORK" TI_CURL_LOG="$WORK/ti-curl.log"
 REAL_MV=$(command -v mv)
 REAL_SLEEP=$(command -v sleep)
 cat > "$WORK/bin/curl" <<'SH'
 #!/bin/sh
-[ "$#" -eq 4 ] && [ "$1" = -- ] && [ "$3" = -o ] || exit 2
-cp "$2" "$4"
+url=
+out=
+has_k=0
+has_cacert=0
+max_redirs=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -K) has_k=1; [ -f "$2" ] || exit 3; shift 2 ;;
+    --cacert) has_cacert=1; [ -s "$2" ] || exit 4; shift 2 ;;
+    --max-redirs) max_redirs=$2; shift 2 ;;
+    --proto|--proto-redir|--retry-delay|--connect-timeout|--max-time|--max-filesize|--retry) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+[ -n "$url" ] && [ -n "$out" ] || exit 2
+case "$url" in
+  https://fixture/*)
+    [ "$has_cacert" -eq 1 ] || exit 5
+    printf 'url=%s cacert=%s auth=%s redirs=%s\n' "$url" "$has_cacert" "$has_k" "${max_redirs:-unset}" >> "$TI_CURL_LOG"
+    if [ "${TI_CURL_FAIL:-0}" = 1 ]; then
+      exit 22
+    fi
+    name=${url#https://fixture/}
+    cp "$FIXTURE_DIR/$name" "$out"
+    ;;
+  *)
+    cp "$url" "$out"
+    ;;
+esac
 SH
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
@@ -148,4 +177,54 @@ updater
 [ "$(cat "$RESTART_STATE")" = 1 ]
 updater --force
 [ "$(cat "$RESTART_STATE")" = 2 ]
+
+# --- Фиды безопасности (Threat Intelligence): доменный и IP-слои ----------------
+printf 'malware.example\n||phish.example^\n0.0.0.0 badhost.example\n' > "$WORK/ti-domains.txt"
+printf '10.10.10.50\n192.0.2.99\n93.184.216.34\n' > "$WORK/ti-ips.txt"
+printf 'secret-feed-token\n' > "$WORK/ti.token"
+chmod 0600 "$WORK/ti.token"
+cp "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/sys-ca.pem"
+: > "$TI_CURL_LOG"
+
+THREAT_DOMAIN_URLS="https://fixture/ti-domains.txt" \
+THREAT_IP_URLS="https://fixture/ti-ips.txt" \
+THREAT_TOKEN_FILE="$WORK/ti.token" \
+THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+  updater
+
+grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq 'domain:phish.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq 'domain:badhost.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+if grep -Eq '^(10\.10\.10\.50|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
+  exit 1
+fi
+grep -Fq 'cacert=1 auth=1 redirs=0' "$TI_CURL_LOG"
+[ "$(cat "$RESTART_STATE")" = 3 ]
+
+# Сбой TI-источника не ломает базовые списки и использует сохранённую копию
+TI_CURL_FAIL=1 \
+THREAT_DOMAIN_URLS="https://fixture/ti-domains.txt" \
+THREAT_IP_URLS="https://fixture/ti-ips.txt" \
+THREAT_TOKEN_FILE="$WORK/ti.token" \
+THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+  updater
+grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+
+# Ошибка конфигурации (http:// вместо https://) не поднимает кэш и не ломает базовые списки
+THREAT_DOMAIN_URLS="http://fixture/ti-domains.txt" \
+THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+  updater
+if grep -Fq 'malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; then
+  exit 1
+fi
+grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+
 printf 'Проверка замены и отката списков пройдена.\n'

@@ -25,6 +25,7 @@
   каналу только поверх TLS; ключ и сертификат в Git не хранятся.
 - Вариант Docker в `docker/`: образ Alpine 3.25.0 с mosdns v5.3.4 (amd64 и arm64, SHA-256 в `docker/mosdns-v5.3.4.sha256`), compose macvlan и запасной bridge, тома конфигурации, списков и кеша, параметры из `params.env`. API остаётся на `127.0.0.1:9099` и не публикуется. Описание — `docker/README.md`.
 - `LICENSE`: лицензия Apache License 2.0 для открытой публикации репозитория.
+- Опциональные фиды безопасности (Threat Intelligence) в `update-lists.sh`, `vm/threat-feeds.py`, `config.yaml` и `mosdns/update-lists.conf`: доменные (`THREAT_DOMAIN_URLS`, `lists/threat-domains.txt`) и IP (`THREAT_IP_URLS`, `lists/threat-ips.txt` через `resp_ip` с `THREAT_IP_DROP_PRIVATE=yes`), готовый пример для `hub.mscs.ru`, Bearer-токен из файла `0600` (`curl -K` без редиректов), универсальный `THREAT_CA_FILE` и встроенный публичный `INCO Enterprise Root` ([`vm/inco-enterprise-ca.pem`](vm/inco-enterprise-ca.pem)) со сверкой SHA-256 отпечатка, ограниченный загрузкой TI-фидов; read-only статистика в `mosdns-ctl status` и MCP `mosdns_show_routes`/`mosdns_status`; тесты `tests/test_threat_feeds.py`, расширение `tests/update-lists-test.sh` и `tests/test_dns_offline.py`.
 
 ### Изменено
 

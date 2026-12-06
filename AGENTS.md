@@ -99,6 +99,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
     .github/workflows/*.yml .pre-commit-config.yaml .yamllint.yaml
   bash tests/render-user-data-test.sh
   python3 -B tests/test_flatten_dlc.py
+  python3 -B tests/test_threat_feeds.py
   bash tests/update-lists-test.sh
   bash tests/install-mosdns-test.sh
   bash tests/mosdns-ctl-test.sh
