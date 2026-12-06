@@ -186,23 +186,6 @@ fi
 # --- probe-guest.sh: факты о гостевой VM/LXC и права doas/sudo ----------------
 guest_bin=$WORK/guest-bin
 mkdir -p "$guest_bin"
-cat > "$guest_bin/id" <<'SH'
-#!/bin/sh
-printf '1000\n'
-SH
-cat > "$guest_bin/doas" <<'SH'
-#!/bin/sh
-[ "${1:-}" = "-n" ] && [ "${2:-}" = "true" ] && exit 0
-exit 1
-SH
-cat > "$guest_bin/sudo" <<'SH'
-#!/bin/sh
-exit 1
-SH
-cat > "$guest_bin/rc-service" <<'SH'
-#!/bin/sh
-printf ' * status: started\n'
-SH
 cat > "$guest_bin/dig" <<'SH'
 #!/bin/sh
 printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 100\n'
@@ -224,8 +207,18 @@ printf 'log:\n  level: info\n' > "$probe_dir/config.yaml"
 printf '#!/bin/sh\necho v5.3.4\n' > "$WORK/mock-mosdns"
 chmod +x "$WORK/mock-mosdns"
 
-probe_out=$(PATH="$guest_bin:$PATH" MOSDNS_DIR="$probe_dir" MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_SBIN_DIR="$probe_sbin" \
-  sh "$ROOT/installer/remote/probe-guest.sh")
+# Функции остаются подстановками после того, как гостевой скрипт добавит системные каталоги в PATH.
+# shellcheck disable=SC2329  # Подстановки вызываются из дочернего Bash.
+probe_guest() (
+  id() { printf '1000\n'; }
+  doas() { [ "${1:-}" = -n ] && [ "${2:-}" = true ]; }
+  sudo() { return 1; }
+  rc-service() { printf ' * status: started\n'; }
+  export -f id doas sudo rc-service
+  bash "$ROOT/installer/remote/probe-guest.sh"
+)
+
+probe_out=$(MOSDNS_DIR="$probe_dir" MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_SBIN_DIR="$probe_sbin" probe_guest)
 printf '%s\n' "$probe_out" | grep -Fxq 'doas=yes' || fail "probe-guest: не определил doas=yes"
 printf '%s\n' "$probe_out" | grep -Fxq 'sudo=no' || fail "probe-guest: не определил sudo=no"
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_dir=yes' || fail "probe-guest: не нашёл MOSDNS_DIR/config.yaml"
@@ -233,8 +226,7 @@ printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_bin=yes' || fail "probe-guest: н
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_upgrade=no' || fail "probe-guest: неверный статус mosdns_upgrade"
 printf '%s\n' "$probe_out" | grep -Fxq 'service_status=started' || fail "probe-guest: не определил service_status=started"
 
-probe_missing=$(PATH="$guest_bin:$PATH" MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" \
-  sh "$ROOT/installer/remote/probe-guest.sh")
+probe_missing=$(MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" probe_guest)
 printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest: должен сообщать mosdns_dir=no"
 
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
@@ -332,7 +324,10 @@ grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade 
 # --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
 verify_bin=$WORK/verify-bin
 mkdir -p "$verify_bin"
-cp "$guest_bin/rc-service" "$verify_bin/rc-service"
+cat > "$verify_bin/rc-service" <<'SH'
+#!/bin/sh
+printf ' * status: started\n'
+SH
 cat > "$verify_bin/curl" <<'SH'
 #!/bin/sh
 printf '# HELP mosdns_up up\nmosdns_up 1\n'
@@ -358,9 +353,17 @@ chmod +x "$verify_bin/"*
 printf '#!/bin/sh\necho up\n' > "$MOSDNS_SBIN_DIR/mosdns-upgrade"
 chmod +x "$MOSDNS_SBIN_DIR/mosdns-upgrade"
 
-verify_out=$(PATH="$verify_bin:$PATH" MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_BIN="$WORK/mock-mosdns" \
-  MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_SBIN_DIR="$MOSDNS_SBIN_DIR" \
-  sh "$ROOT/installer/remote/guest-verify.sh")
+# shellcheck disable=SC2329  # Подстановки вызываются из дочернего Bash.
+verify_guest() (
+  rc-service() { "$verify_bin/rc-service" "$@"; }
+  curl() { "$verify_bin/curl" "$@"; }
+  dig() { "$verify_bin/dig" "$@"; }
+  export verify_bin
+  export -f rc-service curl dig
+  bash "$ROOT/installer/remote/guest-verify.sh"
+)
+
+verify_out=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
 printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_upgrade=yes' || fail "guest-verify: нет mosdns_upgrade=yes"
 printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_version=v5.3.4' || fail "guest-verify: нет mosdns_version=v5.3.4"
 printf '%s\n' "$verify_out" | grep -Fxq 'service=started' || fail "guest-verify: нет service=started"
@@ -378,9 +381,7 @@ cat > "$verify_bin/rc-service" <<'SH'
 printf ' * status: stopped\n'
 SH
 chmod +x "$verify_bin/curl" "$verify_bin/rc-service"
-verify_fail=$(PATH="$verify_bin:$PATH" MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_BIN="$WORK/mock-mosdns" \
-  MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_SBIN_DIR="$MOSDNS_SBIN_DIR" \
-  sh "$ROOT/installer/remote/guest-verify.sh")
+verify_fail=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
 printf '%s\n' "$verify_fail" | grep -Fxq 'api=fail' || fail "guest-verify не сообщил api=fail"
 printf '%s\n' "$verify_fail" | grep -Fxq 'service=stopped' || fail "guest-verify не сообщил service=stopped"
 
