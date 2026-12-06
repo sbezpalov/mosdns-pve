@@ -21,6 +21,7 @@
 - **DNS:** `python3 -B tests/test_dns_offline.py /path/to/mosdns` (с бинарником `mosdns` v5.3.4).
 
 Скрипты, затрагивающие хост Proxmox VE (`build-template.sh`, `deploy-clone.sh`), в PR проверяйте через `--dry-run` и подставные тесты.
+Офлайн-тест сборки шаблона требует Perl с модулем `JSON::PP`. Проверить модуль можно командой `perl -MJSON::PP -e 1`.
 
 ## Инварианты проекта
 

@@ -52,6 +52,7 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   [ "$(id -u)" -eq 0 ] || fail "запускайте от root на хосте PVE"
   need qm pvesm curl sha512sum stat sort qemu-img numfmt perl
+  perl -MJSON::PP -e 1 >/dev/null 2>&1 || fail "Perl-модуль JSON::PP нужен для чтения размера образа из qemu-img"
   if qm status "$VMID" >/dev/null 2>&1; then
     fail "VMID $VMID уже существует. Выберите другой (--vmid) или удалите VM вручную."
   fi

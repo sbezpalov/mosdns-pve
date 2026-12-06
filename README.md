@@ -393,6 +393,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 Для офлайн-проверок под Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, а для `mcp/` — Go 1.25. На Windows DNS-тест можно
 запускать напрямую с `mosdns.exe`, а shell-тесты запускать через Git Bash с `python3` и `jq` в PATH.
 В Git Bash без `flock` тесты замен и отката используют подставную блокировку. Реальная блокировка проверяется под Linux.
+Для `build-template.sh` на PVE и его офлайн-теста нужен Perl с модулем `JSON::PP`. Команда `perl -MJSON::PP -e 1` проверяет доступность модуля.
 
 Для проверки интернет-источников, живых апстримов, журнала запросов и дополнительных сценариев используйте
 `./tests/local-test.sh` на Linux. Дополнительно нужны `curl`, `dig` или `dnspython` и доступ в интернет.

@@ -110,6 +110,19 @@ dry_run "$ROOT/build-template.sh"
 dry_run "$ROOT/deploy-clone.sh" --vmid 153 --start
 grep -Fq '[dry-run] qm start 153' "$WORK/preview" || fail "не показан запуск VM"
 
+# Интерпретатор есть, но модуль JSON::PP может отсутствовать в минимальной системе.
+mkdir "$WORK/no-json-pp"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/no-json-pp/perl"
+chmod +x "$WORK/no-json-pp/perl"
+if PATH="$WORK/no-json-pp:$PATH" WORKDIR="$WORK/without-json-pp" \
+  "$ROOT/build-template.sh" --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub" \
+  > "$WORK/json-pp.log" 2>&1; then
+  fail "сборка началась без модуля JSON::PP"
+fi
+grep -Fq 'Perl-модуль JSON::PP' "$WORK/json-pp.log" || fail "нет точной диагностики отсутствия JSON::PP"
+[ ! -e "$WORK/without-json-pp" ] && [ ! -e "$MOCK_PVE_CALLS" ] \
+  || fail "без JSON::PP скрипт обратился к PVE или изменил файлы"
+
 mkdir "$WORK/cache"
 WORKDIR="$WORK/cache" "$ROOT/build-template.sh" --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
 cmp "$MOCK_IMAGE" "$WORK/cache/alpine-3.25.0-x86_64-cloudinit-r0.qcow2" || fail "в кеше нет проверенного образа"
