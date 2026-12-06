@@ -37,7 +37,12 @@ case "$1" in
     if [ "$2" = 9053 ]; then printf 'template: 1\n'
     else printf 'net0: virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=10\n'; fi ;;
   status) exit 1 ;;
-  create|clone|set|template) ;;
+  clone)
+    if [ -n "${MOCK_CLONE_HOSTS:-}" ]; then
+      printf 'changed.home.arpa 198.51.100.9\n' > "$MOCK_CLONE_HOSTS"
+    fi
+    [ "${MOCK_CLONE_FAILURE:-0}" = 0 ] ;;
+  create|set|template) ;;
   *) exit 2 ;;
 esac
 SH
@@ -46,7 +51,9 @@ cat > "$WORK/bin/pvesm" <<'SH'
 printf 'pvesm %s\n' "$*" >> "$MOCK_PVE_CALLS"
 case "$1" in
   status) printf 'Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n' ;;
-  path) printf '%s/%s\n' "$MOCK_PVE_SNIPPETS" "${2##*/}" ;;
+  path)
+    [ "${MOCK_SNIPPET_PATH_FAILURE:-0}" = 0 ] || exit 23
+    printf '%s/%s\n' "$MOCK_PVE_SNIPPETS" "${2##*/}" ;;
   *) exit 2 ;;
 esac
 SH
@@ -164,6 +171,28 @@ extract /etc/mosdns/hosts-home.txt | cmp "$WORK/custom-hosts" - || fail "пот�
 cp "$snippet" "$WORK/expected.yaml"
 if deploy --mosdns-version v4.0.0; then fail "принята версия вне ветки v5"; fi
 cmp "$WORK/expected.yaml" "$snippet" || fail "ошибка затронула существующий сниппет"
+
+: > "$MOCK_PVE_CALLS"
+if MOCK_SNIPPET_PATH_FAILURE=1 deploy > "$WORK/path-failure.log" 2>&1; then
+  fail "развёртывание прошло без пути к сниппету"
+fi
+if grep -q '^qm clone ' "$MOCK_PVE_CALLS"; then
+  fail "клон начали создавать до проверки пути к сниппету"
+fi
+cmp "$WORK/expected.yaml" "$snippet" || fail "сбой поиска хранилища изменил существующий сниппет"
+
+if MOCK_CLONE_FAILURE=1 deploy > "$WORK/clone-failure.log" 2>&1; then
+  fail "сбой qm clone остался незамеченным"
+fi
+cmp "$WORK/expected.yaml" "$snippet" || fail "сбой клонирования изменил существующий сниппет"
+if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-clone.*" >/dev/null; then
+  fail "после сбоя клонирования остался временный сниппет"
+fi
+
+printf 'snapshot.home.arpa 198.51.100.8\n' > "$WORK/snapshot-hosts"
+MOCK_CLONE_HOSTS="$WORK/snapshot-hosts" deploy --hosts-file "$WORK/snapshot-hosts"
+grep -Fxq 'snapshot.home.arpa 198.51.100.8' <<< "$(extract /etc/mosdns/hosts-home.txt)" \
+  || fail "в клон попал изменившийся после подготовки список хостов"
 
 (
   export PVE_KIT_ROOT=$ROOT
