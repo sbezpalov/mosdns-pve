@@ -19,7 +19,7 @@ apk add --no-cache \
   bind-tools \
   logrotate \
   openssh \
-  util-linux
+  flock
 
 if [ -f /etc/ssh/sshd_config ]; then
   if grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
@@ -48,6 +48,8 @@ EOF
     chmod 0644 /etc/ssh/sshd_config
   fi
   if command -v sshd >/dev/null 2>&1; then
+    # В чистом Alpine ключи узла ещё не созданы. -A сохраняет существующие ключи.
+    ssh-keygen -A
     sshd -t
   fi
 fi

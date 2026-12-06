@@ -284,10 +284,11 @@ run_id=${WORK##*.}
 name=mosdns-pve-smoke-$run_id
 net=$name-net
 image=mosdns-pve-smoke:$run_id
+ssh_image=mosdns-pve-smoke:$run_id-ssh
 cleanup_smoke() {
   "${DOCKER[@]}" rm -fv "$name" >/dev/null 2>&1 || true
   "${DOCKER[@]}" network rm "$net" >/dev/null 2>&1 || true
-  "${DOCKER[@]}" image rm "$image" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" image rm "$image" "$ssh_image" >/dev/null 2>&1 || true
 }
 trap 'cleanup_smoke; rm -rf -- "$WORK"' EXIT
 
@@ -389,3 +390,28 @@ wait_smoke
   grep -Fxq operator /etc/mosdns/ownership/file
 '
 ok "повторный запуск с закрытым каталогом списков и новым файлом оператора"
+
+# Проверяем ct-prep с настоящим OpenSSH на чистом Alpine из той же закреплённой базы.
+ssh_context=$WORK/ssh
+mkdir -p "$ssh_context"
+cp "$ROOT/installer/remote/ct-prep.sh" "$ssh_context/ct-prep.sh"
+sed -n '/^FROM alpine:/ { p; q; }' "$ROOT/docker/Dockerfile" > "$ssh_context/Dockerfile"
+[ -s "$ssh_context/Dockerfile" ] || fail "не удалось найти базовый Alpine для теста SSH"
+cat >> "$ssh_context/Dockerfile" <<'DOCKERFILE'
+COPY ct-prep.sh /tmp/ct-prep.sh
+RUN set -eu; \
+    test ! -e /etc/ssh/ssh_host_ed25519_key.pub; \
+    trap 'rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub' EXIT; \
+    sh /tmp/ct-prep.sh; \
+    command -v flock >/dev/null; \
+    before=$(sha256sum /etc/ssh/ssh_host_ed25519_key.pub); \
+    sh /tmp/ct-prep.sh; \
+    test "$before" = "$(sha256sum /etc/ssh/ssh_host_ed25519_key.pub)"; \
+    config=$(sshd -T); \
+    printf '%s\n' "$config" | grep -Fixq 'pubkeyauthentication yes'; \
+    printf '%s\n' "$config" | grep -Fixq 'passwordauthentication no'; \
+    printf '%s\n' "$config" | grep -Fixq 'kbdinteractiveauthentication no'; \
+    printf '%s\n' "$config" | grep -Eiq '^permitrootlogin (without-password|prohibit-password)$'
+DOCKERFILE
+"${DOCKER[@]}" build -t "$ssh_image" "$ssh_context"
+ok "подготовка SSH на чистом Alpine и повторное использование ключей узла"

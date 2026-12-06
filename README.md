@@ -135,6 +135,7 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
 
 Установщик для Windows (PowerShell): [installer/README.md](installer/README.md).
 Для режима LXC у хранилища корневого тома должен быть тип `rootdir`, у хранилища шаблонов — `vztmpl`.
+При первом запуске LXC установщик создаёт недостающие ключи SSH-сервера и проверяет его конфигурацию.
 
 Требуется: PVE 8.x или новее (нужны `qm`, `pvesm`, `import-from`), root на хосте, выход хоста в интернет
 (образ Alpine с `dl-cdn.alpinelinux.org`), VM выходит в интернет через шлюз (GitHub, зеркала Alpine).
