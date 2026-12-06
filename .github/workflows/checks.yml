@@ -69,44 +69,20 @@ jobs:
           MOSDNS_DOCKER_SMOKE=0 bash tests/docker-test.sh
       - name: Check PowerShell installer
         shell: pwsh
-        run: |
-          $ps1 = (Resolve-Path 'installer/Install-MosdnsPve.ps1').Path
-          $bytes = [System.IO.File]::ReadAllBytes($ps1)
-          if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
-            throw 'Install-MosdnsPve.ps1 must keep UTF-8 BOM for Windows PowerShell 5.1'
-          }
-          $tokens = $null; $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$tokens, [ref]$errors)
-          if ($errors -and $errors.Count -gt 0) {
-            throw ($errors | Out-String)
-          }
-          $pub = Join-Path ([System.IO.Path]::GetTempPath()) 'mosdns-ci-test.pub'
-          Set-Content -Path $pub -Value 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ci@test' -Encoding Ascii
-          & $ps1 -Mode Vm -DryRun -PveHost 10.0.0.2 -TemplateVmid 9053 -Vmid 153 -VmPublicKey $pub
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $ps1 -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $pub -Vlan 10
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -User root -KeepConfig -WithZabbix -NoRestart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $arch = Join-Path ([System.IO.Path]::GetTempPath()) 'mosdns-ci-kit.tar.gz'
-          tar -czf $arch config.yaml update-lists.sh
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash -LiteralPath $arch -Algorithm SHA256).Hash.ToLowerInvariant()
-          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $arch -KitSha256 $hash
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $badHash = '0' * 64
-          if ($hash -eq $badHash) { $badHash = '1' * 64 }
-          & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $arch -KitSha256 $badHash
-          if ($LASTEXITCODE -eq 0) { throw 'Expected failure on mismatched -KitSha256' }
-          & ./tests/installer-staging-test.ps1
-          exit 0
+        run: ./tests/installer-powershell-test.ps1
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
       - name: Test MCP server (Go)
+        working-directory: mcp
         run: |
-          cd mcp
-          export GOTOOLCHAIN=auto
-          test -z "$(gofmt -l .)"
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
           go vet ./...
           go test -race -count=1 ./...
       - name: Test DNS routes with mosdns v5.3.4
@@ -121,3 +97,55 @@ jobs:
           unzip -p "$work/mosdns.zip" mosdns > "$work/mosdns"
           chmod 0755 "$work/mosdns"
           python3 -B tests/test_dns_offline.py "$work/mosdns"
+
+  native:
+    name: Native checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            python: python
+            cgo: '0'
+          - os: macos-15
+            python: python3
+            cgo: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
+      - name: Test portable Python helpers
+        env:
+          MOSDNS_TEST_PYTHON: ${{ matrix.python }}
+          PYTHONUTF8: '1'
+        run: |
+          "$MOSDNS_TEST_PYTHON" -B tests/test_flatten_dlc.py
+          "$MOSDNS_TEST_PYTHON" -B tests/test_threat_feeds.py
+      - name: Test MCP server
+        working-directory: mcp
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: |
+          go vet ./...
+          if [ "$CGO_ENABLED" = 1 ]; then
+            go test -race -count=1 ./...
+          else
+            go test -count=1 ./...
+          fi
+      - name: Test installer on Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/installer-powershell-test.ps1
+      - name: Test installer on PowerShell 7 for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/installer-powershell-test.ps1

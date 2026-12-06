@@ -375,6 +375,7 @@ VM с 512 МБ памяти работает с запасом; диск 2 ГБ 
 ## Проверки при разработке
 
 GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerShell-установщик, Go-модуль `mcp/`, запускает офлайн-тесты и прогоняет DNS на mosdns v5.3.4 с закреплённой SHA-256.
+На Windows и macOS CI проверяет переносимые Python-тесты и MCP. На Windows CI дополнительно запускает установщик в Windows PowerShell 5.1 и PowerShell 7, на macOS включает детектор гонок Go.
 Те же проверки можно запускать локально.
 
 | Команда | Что проверяет |
@@ -389,7 +390,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`, `probe-guest.sh`, `guest-upgrade.sh`, `guest-verify.sh`) |
-| `pwsh -File tests/installer-staging-test.ps1` | Изоляцию временных каталогов параллельных запусков установщика |
+| `pwsh -NoProfile -File tests/installer-powershell-test.ps1` | Синтаксис, кодировку, `-DryRun`, SHA-256 и изоляцию временных каталогов установщика |
 | `bash tests/docker-test.sh` | Docker: shellcheck, hadolint, render из `params.env`, API на `127.0.0.1:9099`, `docker compose config`; при доступном демоне — сборка образа и smoke |
 | `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |

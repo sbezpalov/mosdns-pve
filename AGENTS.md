@@ -113,7 +113,8 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   bash tests/gen-self-signed-cert-test.sh
   bash tests/docker-test.sh
   python3 -B tests/test_dns_offline.py /path/to/mosdns   # mosdns v5.3.4, нужна сверка SHA-256 как в CI
-  ( cd mcp && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./... )
+  pwsh -NoProfile -File tests/installer-powershell-test.ps1
+  ( cd mcp && unformatted=$(gofmt -l .) && test -z "$unformatted" && go vet ./... && go test -race -count=1 ./... )
   ```
   Для Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, для `mcp/` — Go 1.25, для проверки установщика — `pwsh`. `pre-commit run --all-files` запускает shellcheck и yamllint.
 - На Windows (Git Bash) команды из `checks.yml` тоже работают, с оговорками:
