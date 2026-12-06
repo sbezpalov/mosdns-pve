@@ -6,6 +6,7 @@
   Копирует комплект на узел и запускает уже существующие скрипты.
   Режим Vm: build-template.sh и deploy-clone.sh.
   Режим Lxc: шаблон Alpine через pveam, контейнер через pct, файлы из lib/render-user-data.sh.
+  Режим Upgrade: безопасное обновление комплекта на уже развёрнутой VM/LXC по SSH через mosdns-upgrade с проверкой SHA-256 и откатом.
   Пароль узла запрашивается через Read-Host -AsSecureString и никуда не записывается.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
@@ -31,6 +32,13 @@ param(
   [string]$VmPublicKey,
   [string]$ParentNic,
   [string]$VztmplStorage,
+  [string]$TargetHost,
+  [string]$KitArchive,
+  [string]$KitSha256,
+  [switch]$KeepConfig,
+  [switch]$WithZabbix,
+  [switch]$NoRestart,
+  [switch]$RemoteDryRun,
   [switch]$Force,
   [switch]$DryRun
 )
@@ -52,6 +60,8 @@ $script:ExitCode = 0
 $script:Session = $null
 $script:Credential = $null
 $script:UseSudo = $false
+$script:Escalator = ''
+$script:RemoteShell = 'bash'
 $script:Stage = ''
 $script:UploadPath = ''
 $script:RemoteFinal = ''
@@ -264,9 +274,10 @@ function Resolve-Setting {
 }
 
 function Read-DeployMode {
-  Write-InstallerLine 'Режим развёртывания:'
+  Write-InstallerLine 'Режим работы:'
   Write-InstallerLine '  1) LXC-контейнер. Ожидается Proxmox VE 9.2.32. Сеть: macvlan, иначе veth.'
   Write-InstallerLine '  2) Виртуальная машина Alpine: qm и cloud-init из скриптов комплекта.'
+  Write-InstallerLine '  3) Обновление (Upgrade): обновить комплект на уже развёрнутой VM/LXC по SSH (mosdns-upgrade + SHA-256).'
   while ($true) {
     $rawMode = Read-Host 'Номер режима'
     if ($null -eq $rawMode) { $rawMode = '' }
@@ -274,7 +285,8 @@ function Read-DeployMode {
     switch ($answer) {
       { $_ -in @('1', 'lxc', 'Lxc') } { return 'Lxc' }
       { $_ -in @('2', 'vm', 'Vm') } { return 'Vm' }
-      default { Write-InstallerLine 'Введите 1 или 2.' 'Warn' }
+      { $_ -in @('3', 'upgrade', 'Upgrade') } { return 'Upgrade' }
+      default { Write-InstallerLine 'Введите 1, 2 или 3.' 'Warn' }
     }
   }
 }
@@ -284,7 +296,8 @@ function Resolve-ModeName {
   switch ($Value.ToLowerInvariant()) {
     'lxc' { return 'Lxc' }
     'vm' { return 'Vm' }
-    default { throw "Режим должен быть Lxc или Vm, сейчас: $Value" }
+    'upgrade' { return 'Upgrade' }
+    default { throw "Режим должен быть Lxc, Vm или Upgrade, сейчас: $Value" }
   }
 }
 
@@ -328,11 +341,106 @@ function Resolve-InstallerSetting {
   $modeValue = $Mode
   if (-not $script:Bound.ContainsKey('Mode')) {
     if (-not (Test-ConsoleInteractive)) {
-      throw 'Неинтерактивный запуск: укажите -Mode Lxc или -Mode Vm.'
+      throw 'Неинтерактивный запуск: укажите -Mode Lxc, -Mode Vm или -Mode Upgrade.'
     }
     $modeValue = Read-DeployMode
   }
   $modeValue = Resolve-ModeName $modeValue
+
+  if ($modeValue -eq 'Upgrade') {
+    if (($DryRun -or $WhatIfPreference) -and $RemoteDryRun) {
+      throw 'Укажите либо -DryRun (локальный план без SSH), либо -RemoteDryRun (проверка на VM/LXC по SSH).'
+    }
+    $hasTarget = $script:Bound.ContainsKey('TargetHost') -and -not [string]::IsNullOrWhiteSpace($TargetHost)
+    $hasPve = $script:Bound.ContainsKey('PveHost') -and -not [string]::IsNullOrWhiteSpace($PveHost)
+    if ($hasTarget -and $hasPve -and $TargetHost -ne $PveHost) {
+      throw 'В режиме Upgrade указаны разные значения -TargetHost и -PveHost. Укажите один адрес.'
+    }
+    $hostValue = ''
+    if ($hasTarget) {
+      $hostValue = $TargetHost.Trim()
+    }
+    elseif ($hasPve) {
+      $hostValue = $PveHost.Trim()
+    }
+    else {
+      $hostValue = Resolve-Setting -Name '-TargetHost' -Label 'Адрес VM/LXC mosdns' -Current '' -Required -WasBound:$false
+    }
+    $portValue = [string]$Port
+    if (-not $script:Bound.ContainsKey('Port') -and (Test-ConsoleInteractive)) {
+      $portValue = Read-OrDefault -Label 'SSH-порт' -Current $portValue
+    }
+    $userValue = 'alpine'
+    if ($script:Bound.ContainsKey('User')) {
+      $userValue = $User
+    }
+    elseif (Test-ConsoleInteractive) {
+      $userValue = Read-OrDefault -Label 'Логин SSH на VM/LXC (alpine для VM, root для LXC)' -Current $userValue
+    }
+    if ($hostValue -notmatch '^[A-Za-z0-9_.:-]{1,253}$') { throw "Недопустимый адрес VM/LXC: $hostValue" }
+    if ($portValue -notmatch '^[0-9]+$' -or [int]$portValue -lt 1 -or [int]$portValue -gt 65535) {
+      throw 'SSH-порт должен быть 1..65535.'
+    }
+    if ($userValue -notmatch '^[A-Za-z_][A-Za-z0-9_-]{0,31}$') { throw "Недопустимый логин SSH: $userValue" }
+    foreach ($pair in @(@('адрес', $hostValue), @('логин', $userValue))) {
+      Assert-SafeToken -Name $pair[0] -Value $pair[1]
+    }
+    if (-not [string]::IsNullOrWhiteSpace($KeyFile)) {
+      Test-PrivateKeyFile $KeyFile
+    }
+
+    $kitSha = ''
+    if (-not [string]::IsNullOrWhiteSpace($KitSha256)) {
+      if ([string]::IsNullOrWhiteSpace($KitArchive)) {
+        throw '-KitSha256 применим только вместе с -KitArchive.'
+      }
+      if ($KitSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw '-KitSha256 должен содержать 64 шестнадцатеричных символа.'
+      }
+      $kitSha = $KitSha256.ToLowerInvariant()
+    }
+    $kitArchivePath = ''
+    $kitArchiveHash = ''
+    if (-not [string]::IsNullOrWhiteSpace($KitArchive)) {
+      if (-not (Test-Path -LiteralPath $KitArchive -PathType Leaf)) {
+        throw "Архив комплекта не найден: $KitArchive"
+      }
+      $archiveItem = Get-Item -LiteralPath $KitArchive
+      if ($archiveItem.Length -le 0) {
+        throw "Архив комплекта пуст: $KitArchive"
+      }
+      if ($archiveItem.Length -gt 64MB) {
+        throw "Архив комплекта слишком большой (> 64 МБ): $KitArchive"
+      }
+      $actualHash = (Get-FileHash -LiteralPath $archiveItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+      if (-not [string]::IsNullOrWhiteSpace($kitSha) -and $actualHash -ne $kitSha) {
+        throw "SHA-256 архива не совпадает: ожидалось $kitSha, получено $actualHash."
+      }
+      $kitArchivePath = $archiveItem.FullName
+      $kitArchiveHash = $actualHash
+    }
+
+    $script:Cfg = @{
+      Mode         = 'Upgrade'
+      PveHost      = $hostValue
+      Port         = [int]$portValue
+      User         = $userValue
+      KeyFile      = $KeyFile
+      KitArchive   = $kitArchivePath
+      KitSha256    = $kitArchiveHash
+      KeepConfig   = [bool]$KeepConfig
+      WithZabbix   = [bool]$WithZabbix
+      NoRestart    = [bool]$NoRestart
+      RemoteDryRun = [bool]$RemoteDryRun
+    }
+    return
+  }
+
+  foreach ($upgradeParam in @('TargetHost', 'KitArchive', 'KitSha256', 'KeepConfig', 'WithZabbix', 'NoRestart', 'RemoteDryRun')) {
+    if ($script:Bound.ContainsKey($upgradeParam)) {
+      throw "Параметр -$upgradeParam поддерживается только в режиме -Mode Upgrade."
+    }
+  }
 
   $hostValue = Resolve-Setting -Name '-PveHost' -Label 'Адрес узла Proxmox' -Current $PveHost -Required -WasBound:$script:Bound.ContainsKey('PveHost')
   $portValue = [string]$Port
@@ -502,6 +610,28 @@ function Show-Plan {
   $cfg = $script:Cfg
   $auth = 'пароль будет запрошен в этой сессии и не попадёт в план'
   if (-not [string]::IsNullOrWhiteSpace($cfg['KeyFile'])) { $auth = "ключ $($cfg['KeyFile'])" }
+  if ($cfg['Mode'] -eq 'Upgrade') {
+    $sourceDesc = "локальный комплект $($script:RepoRoot) -> .tar.gz + SHA-256"
+    if (-not [string]::IsNullOrWhiteSpace($cfg['KitArchive'])) {
+      $sourceDesc = "архив $($cfg['KitArchive']) (SHA-256: $($cfg['KitSha256'].Substring(0, 16))...)"
+    }
+    $flags = New-Object System.Collections.Generic.List[string]
+    if ($cfg['KeepConfig']) { [void]$flags.Add('--keep-config') }
+    if ($cfg['WithZabbix']) { [void]$flags.Add('--with-zabbix') }
+    if ($cfg['NoRestart']) { [void]$flags.Add('--no-restart') }
+    $flagsText = 'стандартные'
+    if ($flags.Count -gt 0) { $flagsText = ($flags -join ' ') }
+    Write-InstallerLine 'Режим проверки: по SSH ничего не отправляется и на VM/LXC ничего не меняется.'
+    Write-InstallerLine "Режим Upgrade, цель $($cfg['PveHost']):$($cfg['Port']), логин $($cfg['User']), вход: $auth."
+    Write-InstallerLine "Источник: $sourceDesc. Флаги mosdns-upgrade: $flagsText."
+    Add-Check -Name 'Режим' -Value 'Upgrade' -Status 'ПЛАН'
+    Add-Check -Name 'Цель' -Value "$($cfg['User'])@$($cfg['PveHost']):$($cfg['Port'])" -Status 'ПЛАН'
+    Add-Check -Name 'Источник' -Value $sourceDesc -Status 'ПЛАН'
+    Add-Check -Name 'Обновление' -Value "mosdns-upgrade ($flagsText)" -Status 'ПЛАН'
+    Add-Check -Name 'DNS, порт 53' -Value 'проверка после обновления' -Status 'ПЛАН'
+    Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status 'ПЛАН'
+    return
+  }
   $idLabel = 'VMID'
   $commands = "build-template.sh; deploy-clone.sh --vmid $($cfg['Vmid']) --start"
   $net = "virtio, мост $($cfg['Bridge'])"
@@ -557,7 +687,9 @@ function Initialize-Transport {
     Import-Module Posh-SSH -ErrorAction Stop
     $script:Transport = 'posh'
     Write-InstallerLine 'Пароль не записывается в журнал, транскрипт, историю команд и аргументы.'
-    $password = Protect-Secret (Read-Host -AsSecureString -Prompt 'Пароль узла Proxmox')
+    $pwdPrompt = 'Пароль узла Proxmox'
+    if ($cfg['Mode'] -eq 'Upgrade') { $pwdPrompt = 'Пароль SSH для VM/LXC' }
+    $password = Protect-Secret (Read-Host -AsSecureString -Prompt $pwdPrompt)
     if ($null -eq $password -or $password.Length -eq 0) { throw 'Пароль пустой.' }
     $script:Credential = New-Object System.Management.Automation.PSCredential($cfg['User'], $password)
     return
@@ -732,12 +864,12 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
   $full = $full -replace "`r`n", "`n" -replace "`r", "`n"
   $utf8 = New-Object System.Text.UTF8Encoding $false
   $payload = [Convert]::ToBase64String($utf8.GetBytes($full))
-  $useSudo = $script:UseSudo -and -not $AsUser
-  if ($useSudo) {
-    $remote = "printf '%s' '$payload' | base64 -d | sudo -n bash"
+  $escalate = (-not [string]::IsNullOrWhiteSpace($script:Escalator)) -and (-not $AsUser)
+  if ($escalate) {
+    $remote = "printf '%s' '$payload' | base64 -d | $($script:Escalator) $($script:RemoteShell)"
   }
   else {
-    $remote = "printf '%s' '$payload' | base64 -d | bash"
+    $remote = "printf '%s' '$payload' | base64 -d | $($script:RemoteShell)"
   }
   if ($script:Transport -eq 'posh') {
     $invoke = @{
@@ -847,10 +979,12 @@ function Assert-NodeReady {
   $uid = [string]$facts['uid']
   if ($uid -eq '0') {
     $script:UseSudo = $false
+    $script:Escalator = ''
     Add-Check -Name 'Права' -Value 'root' -Status 'OK'
   }
   elseif ([string]$facts['sudo'] -eq 'yes') {
     $script:UseSudo = $true
+    $script:Escalator = 'sudo -n'
     Add-Check -Name 'Права' -Value 'sudo без пароля' -Status 'OK'
     Write-InstallerLine 'Вход не от root. Команды qm, pct и скрипты комплекта пойдут через sudo -n. Пароль в sudo не передаётся.'
   }
@@ -1352,6 +1486,284 @@ function Invoke-LxcProvision {
   return $net
 }
 
+function Get-UpgradeKitRelativePath {
+  $rels = New-Object System.Collections.Generic.List[string]
+  foreach ($name in @('config.yaml', 'update-lists.sh')) {
+    [void]$rels.Add($name)
+  }
+  foreach ($dir in @('vm', 'mosdns')) {
+    $full = Join-Path $script:RepoRoot $dir
+    foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File)) {
+      $rel = $file.FullName.Substring($script:RepoRoot.Length).TrimStart('\', '/')
+      $unixRel = $rel -replace '\\', '/'
+      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$|\.token$') { continue }
+      if ($unixRel -match '\.pem$' -and $unixRel -ne 'vm/inco-enterprise-ca.pem') { continue }
+      [void]$rels.Add($unixRel)
+    }
+  }
+  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh')) {
+    $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    if (Test-Path -LiteralPath $optFull -PathType Leaf) {
+      [void]$rels.Add($opt)
+    }
+  }
+  return $rels
+}
+
+function New-UpgradeKitArchive {
+  $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+  $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) "mosdns-pve-upgrade-$stamp"
+  if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+  New-Item -ItemType Directory -Path $stageDir | Out-Null
+  $script:Stage = $stageDir
+
+  $archiveDest = Join-Path $stageDir 'mosdns-pve-kit.tar.gz'
+  if (-not [string]::IsNullOrWhiteSpace($script:Cfg['KitArchive'])) {
+    Copy-Item -LiteralPath $script:Cfg['KitArchive'] -Destination $archiveDest -Force
+    return [pscustomobject]@{ Path = $archiveDest; Sha256 = $script:Cfg['KitSha256'] }
+  }
+
+  $kitDir = Join-Path $stageDir 'kit'
+  New-Item -ItemType Directory -Path $kitDir | Out-Null
+  foreach ($rel in @(Get-UpgradeKitRelativePath)) {
+    $source = Join-Path $script:RepoRoot ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+      throw "В комплекте нет файла: $rel"
+    }
+    $dest = Join-Path $kitDir ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    Copy-TextUnix -Source $source -Destination $dest
+  }
+
+  $tar = Get-Command tar -ErrorAction SilentlyContinue
+  if ($null -eq $tar) {
+    throw 'Для упаковки комплекта требуется утилита tar (Windows tar.exe) либо укажите готовый архив через -KitArchive.'
+  }
+  $entries = @('config.yaml', 'update-lists.sh', 'vm', 'mosdns')
+  if (Test-Path -LiteralPath (Join-Path $kitDir 'zabbix') -PathType Container) {
+    $entries += 'zabbix'
+  }
+  $tarOutput = & $tar.Source --format ustar -czf $archiveDest -C $kitDir @entries 2>&1
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $archiveDest -PathType Leaf)) {
+    throw "Не удалось упаковать комплект в tar.gz.`n$(Get-TailText (($tarOutput | Out-String)))"
+  }
+  $archiveInfo = Get-Item -LiteralPath $archiveDest
+  if ($archiveInfo.Length -le 0) {
+    throw 'Собранный архив комплекта оказался пустым.'
+  }
+  $sha = (Get-FileHash -LiteralPath $archiveDest -Algorithm SHA256).Hash.ToLowerInvariant()
+  return [pscustomobject]@{ Path = $archiveDest; Sha256 = $sha }
+}
+
+function Assert-GuestReady {
+  $script:RemoteShell = 'sh'
+  $script:Escalator = ''
+  $script:UseSudo = $false
+  $probePath = Join-Path $script:RepoRoot 'installer/remote/probe-guest.sh'
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $body = [System.IO.File]::ReadAllText($probePath, $utf8)
+  $result = Invoke-NodeCommand -Body $body -TimeoutSec 60 -AsUser
+  $facts = ConvertFrom-AssignmentText $result.Stdout
+
+  if (-not $facts.ContainsKey('mosdns_dir') -or [string]$facts['mosdns_dir'] -ne 'yes') {
+    throw 'На целевом узле нет /etc/mosdns/config.yaml. Проверьте, что указан адрес VM/LXC с mosdns, а не хост Proxmox VE.'
+  }
+  $uid = ''
+  if ($facts.ContainsKey('uid')) { $uid = [string]$facts['uid'] }
+  $doasVal = ''
+  if ($facts.ContainsKey('doas')) { $doasVal = [string]$facts['doas'] }
+  $sudoVal = ''
+  if ($facts.ContainsKey('sudo')) { $sudoVal = [string]$facts['sudo'] }
+
+  if ($uid -eq '0') {
+    $script:Escalator = ''
+    $script:UseSudo = $false
+    Add-Check -Name 'Права' -Value 'root' -Status 'OK'
+  }
+  elseif ($doasVal -eq 'yes') {
+    $script:Escalator = 'doas -n'
+    $script:UseSudo = $true
+    Add-Check -Name 'Права' -Value 'doas без пароля' -Status 'OK'
+  }
+  elseif ($sudoVal -eq 'yes') {
+    $script:Escalator = 'sudo -n'
+    $script:UseSudo = $true
+    Add-Check -Name 'Права' -Value 'sudo без пароля' -Status 'OK'
+  }
+  else {
+    throw 'Нужен вход root либо doas/sudo без пароля на VM/LXC.'
+  }
+
+  $missing = @()
+  foreach ($tool in @('tar', 'sha256sum', 'awk', 'dig', 'curl')) {
+    if (-not $facts.ContainsKey($tool) -or [string]$facts[$tool] -ne 'yes') {
+      $missing += $tool
+    }
+  }
+  if ($missing.Count -gt 0) {
+    throw ("На VM/LXC отсутствуют обязательные команды: " + ($missing -join ', '))
+  }
+
+  $hostLabel = $script:Cfg['PveHost']
+  if ($facts.ContainsKey('hostname') -and -not [string]::IsNullOrWhiteSpace([string]$facts['hostname'])) {
+    $hostLabel = [string]$facts['hostname']
+  }
+  $osLabel = 'linux'
+  if ($facts.ContainsKey('os') -and -not [string]::IsNullOrWhiteSpace([string]$facts['os'])) {
+    $osLabel = [string]$facts['os']
+  }
+  Add-Check -Name 'Доступ SSH' -Value "$hostLabel ($osLabel)" -Status 'OK'
+}
+
+function Send-UpgradeArchiveToGuest {
+  param([Parameter(Mandatory = $true)][string]$ArchivePath)
+  $created = (Invoke-NodeCommand -Body 'mktemp -d /tmp/mosdns-pve-upgrade.XXXXXXXXXX' -TimeoutSec 30 -AsUser).Stdout.Trim()
+  if ($created -notmatch '^/tmp/mosdns-pve-upgrade\.[A-Za-z0-9._-]+$') {
+    throw "Не удалось создать временный каталог на VM/LXC: $created"
+  }
+  $script:UploadPath = $created
+  $script:RemotePromoted = $false
+  Invoke-NodeCommand -Body "chmod 700 -- '$created'" -TimeoutSec 20 -AsUser | Out-Null
+
+  if ($script:Transport -eq 'posh') {
+    $common = Get-PoshBound
+    $common['OperationTimeout'] = 300
+    $common['Destination'] = $created
+    $common['Path'] = $ArchivePath
+    Set-SCPItem @common
+  }
+  else {
+    $cfg = $script:Cfg
+    $scp = (Get-Command scp -ErrorAction Stop).Source
+    $hostSpec = $cfg['PveHost']
+    if ($hostSpec -match ':') { $hostSpec = "[$hostSpec]" }
+    $target = "$($cfg['User'])@${hostSpec}:$created/"
+    $scpArgs = @(Get-SshPrefix) + @('-P', [string]$cfg['Port'], '--', $ArchivePath, $target)
+    $sent = Invoke-OpenSshProcess -FileName $scp -ArgumentList $scpArgs -TimeoutSec 300
+    if ($sent.ExitCode -ne 0) {
+      throw "scp завершился с кодом $($sent.ExitCode).`n$(Get-TailText $sent.Text)"
+    }
+  }
+  return ($created + '/' + [System.IO.Path]::GetFileName($ArchivePath))
+}
+
+function Invoke-GuestVerify {
+  $verifyPath = Join-Path $script:RepoRoot 'installer/remote/guest-verify.sh'
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $body = [System.IO.File]::ReadAllText($verifyPath, $utf8)
+  $raw = Invoke-NodeCommand -Body $body -TimeoutSec 60
+  $facts = ConvertFrom-AssignmentText $raw.Stdout
+
+  $failed = $false
+  $upgradeOk = ($facts.ContainsKey('mosdns_upgrade') -and [string]$facts['mosdns_upgrade'] -eq 'yes')
+  $upgradeStatus = 'ОШИБКА'
+  $upgradeVal = 'нет'
+  if ($upgradeOk) {
+    $upgradeStatus = 'OK'
+    $upgradeVal = '/usr/local/sbin/mosdns-upgrade'
+  }
+  else {
+    $failed = $true
+  }
+  Add-Check -Name 'mosdns-upgrade' -Value $upgradeVal -Status $upgradeStatus
+
+  if ($facts.ContainsKey('mosdns_version') -and -not [string]::IsNullOrWhiteSpace([string]$facts['mosdns_version'])) {
+    Add-Check -Name 'Версия mosdns' -Value ([string]$facts['mosdns_version']) -Status 'OK'
+  }
+
+  $svc = 'unknown'
+  if ($facts.ContainsKey('service')) { $svc = [string]$facts['service'] }
+  $noRestart = [bool]$script:Cfg['NoRestart']
+  if ($svc -eq 'started') {
+    Add-Check -Name 'Служба mosdns' -Value 'started' -Status 'OK'
+  }
+  elseif ($noRestart) {
+    Add-Check -Name 'Служба mosdns' -Value "$svc (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
+  }
+  else {
+    Add-Check -Name 'Служба mosdns' -Value $svc -Status 'ОШИБКА'
+    $failed = $true
+  }
+
+  $api = 'fail'
+  if ($facts.ContainsKey('api')) { $api = [string]$facts['api'] }
+  if ($api -eq 'ok') {
+    Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status 'OK'
+  }
+  elseif ($noRestart -and $svc -ne 'started') {
+    Add-Check -Name 'API mosdns' -Value 'служба не перезапускалась (-NoRestart)' -Status 'ПРЕДУПРЕЖДЕНИЕ'
+  }
+  else {
+    Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099 не отвечает' -Status 'ОШИБКА'
+    $failed = $true
+  }
+
+  $localSt = 'UNKNOWN'
+  if ($facts.ContainsKey('dns_local_status') -and -not [string]::IsNullOrWhiteSpace([string]$facts['dns_local_status'])) {
+    $localSt = [string]$facts['dns_local_status']
+  }
+  if ($localSt -eq 'NOERROR' -or $localSt -eq 'NXDOMAIN') {
+    Add-Check -Name 'DNS :53 локально' -Value $localSt -Status 'OK'
+  }
+  elseif ($noRestart -and $svc -ne 'started') {
+    Add-Check -Name 'DNS :53 локально' -Value "$localSt (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
+  }
+  else {
+    Add-Check -Name 'DNS :53 локально' -Value $localSt -Status 'ОШИБКА'
+    $failed = $true
+  }
+
+  $extSt = 'UNKNOWN'
+  if ($facts.ContainsKey('dns_external_status') -and -not [string]::IsNullOrWhiteSpace([string]$facts['dns_external_status'])) {
+    $extSt = [string]$facts['dns_external_status']
+  }
+  $extAns = ''
+  if ($facts.ContainsKey('dns_external_answer')) { $extAns = [string]$facts['dns_external_answer'] }
+  if ($extSt -eq 'NOERROR' -and -not [string]::IsNullOrWhiteSpace($extAns)) {
+    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt; $extAns" -Status 'OK'
+  }
+  elseif ($noRestart -and $svc -ne 'started') {
+    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
+  }
+  else {
+    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt; $extAns" -Status 'ОШИБКА'
+    $failed = $true
+  }
+
+  if ($failed) {
+    throw 'Проверка mosdns после обновления не прошла.'
+  }
+}
+
+function Invoke-GuestUpgrade {
+  Assert-GuestReady
+  $pkg = New-UpgradeKitArchive
+  Write-InstallerLine "Архив комплекта подготовлен (SHA-256: $($pkg.Sha256))."
+  Add-Check -Name 'SHA-256 архива' -Value ($pkg.Sha256.Substring(0, 16) + '...') -Status 'OK'
+  Write-InstallerLine 'Копирование архива комплекта на VM/LXC.'
+  $remoteArchive = Send-UpgradeArchiveToGuest -ArchivePath $pkg.Path
+
+  $exports = Get-ExportBlock @{
+    UPGRADE_ARCHIVE     = $remoteArchive
+    UPGRADE_SHA256      = $pkg.Sha256
+    UPGRADE_DRY_RUN     = $(if ($script:Cfg['RemoteDryRun']) { '1' } else { '0' })
+    UPGRADE_KEEP_CONFIG = $(if ($script:Cfg['KeepConfig']) { '1' } else { '0' })
+    UPGRADE_WITH_ZABBIX = $(if ($script:Cfg['WithZabbix']) { '1' } else { '0' })
+    UPGRADE_NO_RESTART  = $(if ($script:Cfg['NoRestart']) { '1' } else { '0' })
+  }
+  $upgradeScriptPath = Join-Path $script:RepoRoot 'installer/remote/guest-upgrade.sh'
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $upgradeBody = [System.IO.File]::ReadAllText($upgradeScriptPath, $utf8)
+  Write-InstallerLine 'Запуск mosdns-upgrade на VM/LXC.'
+  Invoke-NodeCommand -Body ($exports + "`n" + $upgradeBody) -TimeoutSec 300 -Live | Out-Null
+
+  if ($script:Cfg['RemoteDryRun']) {
+    Add-Check -Name 'Обновление' -Value 'dry-run на VM/LXC (без изменений)' -Status 'OK'
+    return
+  }
+  Add-Check -Name 'Обновление' -Value 'mosdns-upgrade выполнен' -Status 'OK'
+  Invoke-GuestVerify
+}
+
 function Invoke-Install {
   Resolve-InstallerSetting
   $preview = $false
@@ -1363,6 +1775,10 @@ function Invoke-Install {
   }
   Initialize-Transport
   Connect-Node
+  if ($script:Cfg['Mode'] -eq 'Upgrade') {
+    Invoke-GuestUpgrade
+    return
+  }
   Assert-NodeReady
   Initialize-StageDirectory
   Copy-KitToStage
@@ -1399,9 +1815,11 @@ catch {
   Add-Check -Name 'Установка' -Value (Get-TailText $message 400) -Status 'ОШИБКА'
 }
 finally {
-  if (-not $script:RemotePromoted -and $script:UseSudo -and -not [string]::IsNullOrWhiteSpace($script:UploadPath)) {
-    try { Invoke-NodeCommand -Body "rm -rf -- '$($script:UploadPath)'" -TimeoutSec 15 -AsUser -AllowFail | Out-Null }
-    catch { Write-Verbose 'Не удалось удалить временный каталог загрузки на узле.' }
+  if (-not $script:RemotePromoted -and -not [string]::IsNullOrWhiteSpace($script:UploadPath)) {
+    if ($script:UploadPath -match '^/tmp/mosdns-pve-(upload|upgrade)\.[A-Za-z0-9._-]+$' -and ($script:UseSudo -or $script:Cfg['Mode'] -eq 'Upgrade')) {
+      try { Invoke-NodeCommand -Body "rm -rf -- '$($script:UploadPath)'" -TimeoutSec 15 -AsUser -AllowFail | Out-Null }
+      catch { Write-Verbose 'Не удалось удалить временный каталог загрузки на узле.' }
+    }
   }
   Close-NodeSession
   Clear-InstallerSecret
