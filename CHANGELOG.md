@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Исправлено
+
+- Threat feeds (`vm/threat-feeds.py`, `update-lists.sh`): URL, начинающийся с `-h`, обходил валидацию `validate-url` — argparse подкоманд трактовал его как флаг помощи и завершался с кодом 0; подкоманды создаются с `add_help=False`, а вызывающий скрипт передаёт URL после `--`. Точечные `shellcheck disable` для ложных SC2269 (`installer/remote/guest-verify.sh`) и SC2016 (`tests/zabbix-metrics-test.sh`, намеренная тестовая инъекция).
+
 ### Добавлено
 
 - Zabbix Agent 2 в `zabbix/`: drop-in `zabbix_agent2.d/mosdns.conf` (плейсхолдеры Server/ServerActive и PSK, сокет Docker закомментирован), скрипт `mosdns-metrics.sh` для `http://127.0.0.1:9099/metrics` и мониторинга списков/TI-фидов (`lists`), шаблон Zabbix 7.0 `templates/mosdns-pve.yaml` (мастер-элемент и зависимые элементы Prometheus, списки и возраст TI-фидов с триггерами устаревания, хост, процесс mosdns, Docker выключен макросом). Описание — `zabbix/README.md`. В user-data агент попадает только при `INSTALL_ZABBIX_AGENT=yes`.

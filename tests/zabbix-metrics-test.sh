@@ -277,6 +277,7 @@ PY
 # Отсутствующие файлы дают present=0 и не ломают JSON; conf не исполняется как shell
 lists_empty=$WORK/lists-empty
 mkdir -p "$lists_empty"
+# shellcheck disable=SC2016  # литерал $(touch ...) — намеренная инъекция для проверки, что conf разбирается awk, а не исполняется
 printf 'THREAT_DOMAIN_URLS=$(touch %s/pwned)\n' "$WORK" > "$lists_empty/update-lists.conf"
 lists_missing=$(MOSDNS_DIR="$lists_empty" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
 [ ! -e "$WORK/pwned" ] || fail "update-lists.conf был выполнен вместо разбора awk"

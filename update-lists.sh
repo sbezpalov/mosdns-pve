@@ -320,7 +320,7 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   fi
 
   for u in "$@"; do
-    if ! python3 "$THREAT_HELPER" validate-url "$u"; then
+    if ! python3 "$THREAT_HELPER" validate-url -- "$u"; then
       clear_threat_cache "$name"
       write_threat_stub "$name" "$out"
       return 0

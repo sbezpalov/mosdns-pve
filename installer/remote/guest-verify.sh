@@ -20,6 +20,7 @@ sanitize_val() {
 probe_host=127.0.0.1
 if [ -r "$MOSDNS_LIB" ]; then
   detected=$(
+    # shellcheck disable=SC2269  # повторное присвоение нужно, чтобы экспортировать переменную для sourced common.sh
     MOSDNS_DIR=$MOSDNS_DIR
     export MOSDNS_DIR
     # shellcheck disable=SC1090

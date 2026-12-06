@@ -394,34 +394,34 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Threat intelligence feed helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_url = sub.add_parser("validate-url")
+    p_url = sub.add_parser("validate-url", add_help=False)
     p_url.add_argument("url")
 
-    p_auth = sub.add_parser("write-curl-auth")
+    p_auth = sub.add_parser("write-curl-auth", add_help=False)
     p_auth.add_argument("--token-file", required=True)
     p_auth.add_argument("--out", required=True)
 
-    p_ca = sub.add_parser("build-ca-bundle")
+    p_ca = sub.add_parser("build-ca-bundle", add_help=False)
     p_ca.add_argument("--out", required=True)
     p_ca.add_argument("--system-ca", default="")
     p_ca.add_argument("--inco-ca", default="")
     p_ca.add_argument("--trust-inco", choices=("yes", "no"), default="yes")
     p_ca.add_argument("--extra-ca", default="")
 
-    p_dom = sub.add_parser("normalize-domains")
+    p_dom = sub.add_parser("normalize-domains", add_help=False)
     p_dom.add_argument("--out", required=True)
     p_dom.add_argument("--max-bytes", type=int, default=16 * 1024 * 1024)
     p_dom.add_argument("--max-entries", type=int, default=250000)
     p_dom.add_argument("inputs", nargs="+")
 
-    p_ip = sub.add_parser("normalize-ips")
+    p_ip = sub.add_parser("normalize-ips", add_help=False)
     p_ip.add_argument("--out", required=True)
     p_ip.add_argument("--drop-private", choices=("yes", "no"), default="yes")
     p_ip.add_argument("--max-bytes", type=int, default=16 * 1024 * 1024)
     p_ip.add_argument("--max-entries", type=int, default=250000)
     p_ip.add_argument("inputs", nargs="+")
 
-    p_stale = sub.add_parser("check-stale")
+    p_stale = sub.add_parser("check-stale", add_help=False)
     p_stale.add_argument("--file", required=True)
     p_stale.add_argument("--max-days", type=int, default=7)
 
