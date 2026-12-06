@@ -2,12 +2,14 @@ package mosdnsapi
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseBaseLoopbackOnly(t *testing.T) {
@@ -66,5 +68,21 @@ func TestMetricsReusesDefaultConnection(t *testing.T) {
 	}
 	if got := connections.Load(); got != 1 {
 		t.Fatalf("три запроса открыли %d соединений, ожидалось одно", got)
+	}
+}
+
+func TestReadyStopsSlowProbeAtReadinessDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client := &Client{BaseURL: srv.URL, HTTP: srv.Client(), ReadyFor: 50 * time.Millisecond}
+	if err := client.Ready(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ожидалось истечение срока проверки, получено %v", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("проверка заняла весь срок вызывающего запроса: %v", err)
 	}
 }

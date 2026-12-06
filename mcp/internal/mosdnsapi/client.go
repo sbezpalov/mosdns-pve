@@ -92,23 +92,33 @@ func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
 
 // Ready повторяет GET /metrics, пока служба не ответит или не выйдет срок.
 func (c *Client) Ready(ctx context.Context) error {
-	deadline := time.Now().Add(c.ReadyFor)
+	readyCtx := ctx
+	if c.ReadyFor > 0 {
+		var cancel context.CancelFunc
+		readyCtx, cancel = context.WithTimeout(ctx, c.ReadyFor)
+		defer cancel()
+	}
 	var last error
 	for {
-		_, err := c.Metrics(ctx)
-		if err == nil {
+		_, last = c.Metrics(readyCtx)
+		if last == nil {
 			return nil
 		}
-		last = err
-		if c.ReadyFor <= 0 || time.Now().After(deadline) {
-			return fmt.Errorf("API mosdns не подтвердил /metrics: %w", last)
+		if c.ReadyFor <= 0 || readyCtx.Err() != nil {
+			break
 		}
 		timer := time.NewTimer(200 * time.Millisecond)
 		select {
-		case <-ctx.Done():
+		case <-readyCtx.Done():
 			timer.Stop()
-			return ctx.Err()
 		case <-timer.C:
 		}
+		if readyCtx.Err() != nil {
+			break
+		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("API mosdns не подтвердил /metrics: %w", last)
 }
