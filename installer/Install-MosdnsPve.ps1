@@ -1534,15 +1534,20 @@ function New-UpgradeKitArchive {
     Copy-TextUnix -Source $source -Destination $dest
   }
 
-  $tar = Get-Command tar -ErrorAction SilentlyContinue
-  if ($null -eq $tar) {
-    throw 'Для упаковки комплекта требуется утилита tar (Windows tar.exe) либо укажите готовый архив через -KitArchive.'
+  # Предпочитаем штатный bsdtar Windows: GNU tar из Git/MSYS в PATH трактует «C:\...» как удалённый хост.
+  $tarSource = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (-not (Test-Path -LiteralPath $tarSource -PathType Leaf)) {
+    $tar = Get-Command tar -ErrorAction SilentlyContinue
+    if ($null -eq $tar) {
+      throw 'Для упаковки комплекта требуется утилита tar (Windows tar.exe) либо укажите готовый архив через -KitArchive.'
+    }
+    $tarSource = $tar.Source
   }
   $entries = @('config.yaml', 'update-lists.sh', 'vm', 'mosdns')
   if (Test-Path -LiteralPath (Join-Path $kitDir 'zabbix') -PathType Container) {
     $entries += 'zabbix'
   }
-  $tarOutput = & $tar.Source --format ustar -czf $archiveDest -C $kitDir @entries 2>&1
+  $tarOutput = & $tarSource --format ustar -czf $archiveDest -C $kitDir @entries 2>&1
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $archiveDest -PathType Leaf)) {
     throw "Не удалось упаковать комплект в tar.gz.`n$(Get-TailText (($tarOutput | Out-String)))"
   }
