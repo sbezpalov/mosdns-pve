@@ -55,6 +55,7 @@ cp params.env.example params.env
 У контейнера свой адрес в LAN (`VM_IP`), порт 53 хоста остаётся свободен. Клиенты и DHCP option 6 указывают на `VM_IP`, как на адрес VM.
 
 Родительский интерфейс должен существовать на хосте. Docker включает на нём promiscuous mode — это свойство macvlan, без него кадры до контейнера не доходят.
+Подключение macvlan к физической LAN рассчитано на Linux-хост. Поддерживаемые платформы перечислены в [документации Docker](https://docs.docker.com/engine/network/drivers/macvlan/#platform-support-and-requirements).
 
 ```sh
 ./docker/mosdns-docker.sh config    # показать итоговый compose, ничего не создавая
