@@ -1,0 +1,187 @@
+#!/bin/bash
+# Офлайн-тест безопасного обновления комплекта на VM (vm/upgrade-kit.sh).
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+mkdir -p "$WORK/bin"
+export REAL_SLEEP RESTART_COUNT="$WORK/restarts"
+printf '0\n' > "$RESTART_COUNT"
+REAL_SLEEP=$(command -v sleep)
+
+cat > "$WORK/bin/mosdns" <<'SH'
+#!/bin/sh
+[ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+while :; do "$REAL_SLEEP" 0.1; done
+SH
+cat > "$WORK/bin/dig" <<'SH'
+#!/bin/sh
+if [ "$6" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] && [ "$(cat "$RESTART_COUNT")" = 1 ]; then
+  printf ';; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 100\n'
+  exit 0
+fi
+printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 100\n'
+SH
+cat > "$WORK/bin/restart-test" <<'SH'
+#!/bin/sh
+count=$(cat "$RESTART_COUNT")
+printf '%s\n' "$((count + 1))" > "$RESTART_COUNT"
+[ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
+SH
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
+case $(uname -s) in
+  MSYS*|MINGW*|CYGWIN*)
+    if ! command -v flock >/dev/null 2>&1; then
+      cp "$WORK/bin/sleep" "$WORK/bin/flock"
+    fi ;;
+esac
+chmod +x "$WORK/bin/"*
+export PATH="$WORK/bin:$PATH"
+
+export MOSDNS_BIN="$WORK/bin/mosdns" CHECK_PORT=15553 RESTART_CMD=restart-test
+export MAINTENANCE_LOCK="$WORK/upgrade.lock"
+
+setup_vm() {
+  rm -rf -- "$WORK/vm"
+  export MOSDNS_DIR="$WORK/vm/etc/mosdns"
+  export MOSDNS_LIB_DIR="$WORK/vm/usr/local/lib/mosdns"
+  export MOSDNS_SBIN_DIR="$WORK/vm/usr/local/sbin"
+  export INIT_DIR="$WORK/vm/etc/init.d"
+  export CONFD_DIR="$WORK/vm/etc/conf.d"
+  export SYSCTL_DIR="$WORK/vm/etc/sysctl.d"
+  export LOGROTATE_DIR="$WORK/vm/etc/logrotate.d"
+  export PERIODIC_DIR="$WORK/vm/etc/periodic/daily"
+  export ZABBIX_LIBEXEC_DIR="$WORK/vm/usr/local/libexec"
+  mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
+    "$MOSDNS_LIB_DIR" "$MOSDNS_SBIN_DIR" "$INIT_DIR" "$CONFD_DIR" "$SYSCTL_DIR" \
+    "$LOGROTATE_DIR" "$PERIODIC_DIR" "$ZABBIX_LIBEXEC_DIR" \
+    "$WORK/vm/etc/zabbix/zabbix_agent2.d"
+
+  # Имитируем старую установленную VM с пользовательским listen и своими конфигами
+  sed 's/listen: "0\.0\.0\.0:53"/listen: "10.10.10.53:53"/g' "$ROOT/config.yaml" > "$MOSDNS_DIR/config.yaml"
+  printf '# старый mosdns-ctl\n' > "$MOSDNS_SBIN_DIR/mosdns-ctl"
+  printf '# старый update-lists\n' > "$MOSDNS_SBIN_DIR/mosdns-update-lists"
+  printf '# старый zabbix-metrics\n' > "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh"
+  printf 'custom.home.arpa 10.10.10.42\n' > "$MOSDNS_DIR/hosts-home.txt"
+  printf 'home.arpa\n' > "$MOSDNS_DIR/local-zones.txt"
+  printf '10.10.10.0/24\n' > "$MOSDNS_DIR/ptr-nets.txt"
+  printf '10.0.0.0/8\n127.0.0.0/8\n' > "$MOSDNS_DIR/lan-clients.txt"
+  printf 'domain:custom-allow.example\n' > "$MOSDNS_DIR/allow-domains.txt"
+  printf 'domain:custom-force.example\n' > "$MOSDNS_DIR/force-block.txt"
+  printf 'domain:custom-extra.example\n' > "$MOSDNS_DIR/extra-block.txt"
+  printf 'domain:custom-ru.example\n' > "$MOSDNS_DIR/extra-ru.txt"
+  printf '10.0.0.0/8\n' > "$MOSDNS_DIR/private-nets.txt"
+  printf '127.0.0.0/8\n' > "$MOSDNS_DIR/bogus-ips.txt"
+  printf 'THREAT_DOMAIN_URLS="https://hub.mscs.ru/feeds/domain-blocklist"\n' > "$MOSDNS_DIR/update-lists.conf"
+  printf 'my-secret-token\n' > "$MOSDNS_DIR/threat-feed.token"
+  cp "$ROOT/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml"
+  printf '# custom local\n' >> "$MOSDNS_DIR/conf.d/forward-local.yaml"
+  cp "$ROOT/mosdns/conf.d/forward-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
+  cp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml"
+  printf 'export MOSDNS_QUERY_LOG=1\n' > "$CONFD_DIR/mosdns"
+  printf 'Server=10.10.10.100\n' > "$WORK/vm/etc/zabbix/zabbix_agent2.d/mosdns.conf"
+  printf '0\n' > "$RESTART_COUNT"
+}
+
+upgrade() { sh "$ROOT/vm/upgrade-kit.sh" "$@"; }
+
+# 1. --dry-run ничего не меняет и не перезапускает службу
+setup_vm
+dry_out=$(upgrade --from "$ROOT" --dry-run)
+printf '%s\n' "$dry_out" | grep -Fq 'Итого [dry-run]:' || fail "dry-run не напечатал итог"
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "dry-run изменил mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "dry-run создал ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "dry-run вызвал перезапуск"
+
+# 2. Полное обновление из каталога: системные файлы обновлены, пользовательские и listen сохранены
+upgrade --from "$ROOT"
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "mosdns-ctl не обновлён"
+cmp -s "$ROOT/update-lists.sh" "$MOSDNS_SBIN_DIR/mosdns-update-lists" || fail "mosdns-update-lists не обновлён"
+cmp -s "$ROOT/vm/threat-feeds.py" "$MOSDNS_LIB_DIR/threat-feeds.py" || fail "threat-feeds.py не добавлен"
+cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "inco-enterprise-ca.pem не добавлен"
+cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "mosdns-upgrade не установлен"
+cmp -s "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" || fail "mosdns-metrics.sh не обновлён"
+cmp -s "$ROOT/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" || fail "mosdns-zabbix-install не добавлен"
+[ -f "$MOSDNS_DIR/ad-zones.txt" ] || fail "ad-zones.txt не добавлен"
+[ -f "$MOSDNS_DIR/conf.d/forward-ad.yaml" ] || fail "forward-ad.yaml не добавлен"
+[ -f "$MOSDNS_DIR/lists/threat-domains.txt" ] || fail "threat-domains.txt не добавлен"
+[ -f "$MOSDNS_DIR/lists/threat-ips.txt" ] || fail "threat-ips.txt не добавлен"
+
+[ "$(grep -c 'listen: "10.10.10.53:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] || fail "listen не сохранён в config.yaml"
+grep -Fq 'http: "127.0.0.1:9099"' "$MOSDNS_DIR/config.yaml" || fail "api.http изменился в config.yaml"
+grep -Fxq 'custom.home.arpa 10.10.10.42' "$MOSDNS_DIR/hosts-home.txt" || fail "перезаписан hosts-home.txt"
+grep -Fxq 'domain:custom-allow.example' "$MOSDNS_DIR/allow-domains.txt" || fail "перезаписан allow-domains.txt"
+grep -Fq 'hub.mscs.ru' "$MOSDNS_DIR/update-lists.conf" || fail "перезаписан update-lists.conf"
+grep -Fxq 'my-secret-token' "$MOSDNS_DIR/threat-feed.token" || fail "задет threat-feed.token"
+grep -Fxq '# custom local' "$MOSDNS_DIR/conf.d/forward-local.yaml" || fail "перезаписан forward-local.yaml"
+grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$CONFD_DIR/mosdns" || fail "перезаписан conf.d/mosdns"
+grep -Fxq 'Server=10.10.10.100' "$WORK/vm/etc/zabbix/zabbix_agent2.d/mosdns.conf" || fail "перезаписан zabbix config"
+grep -Fxq '42.10.10.10.in-addr.arpa. 300 IN PTR custom.home.arpa.' "$MOSDNS_DIR/generated/ptr-home.txt" || fail "PTR не пересобран"
+[ "$(cat "$RESTART_COUNT")" = 1 ] || fail "ожидался 1 перезапуск после обновления"
+
+# 3. Повторный запуск идемпотентен
+upgrade --from "$ROOT"
+[ "$(cat "$RESTART_COUNT")" = 1 ] || fail "повторный запуск не должен вызывать перезапуск"
+
+# 4. --keep-config сохраняет config.yaml без изменений
+printf '\n# keep-me\n' >> "$MOSDNS_DIR/config.yaml"
+printf '# old ctl again\n' > "$MOSDNS_SBIN_DIR/mosdns-ctl"
+upgrade --from "$ROOT" --keep-config
+grep -Fxq '# keep-me' "$MOSDNS_DIR/config.yaml" || fail "--keep-config перезаписал config.yaml"
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "--keep-config не обновил скрипты"
+
+# 5. Обновление из архива .tar.gz с проверкой SHA-256 и защитой от path traversal
+setup_vm
+mkdir -p "$WORK/archive-stage/mosdns-pve-main"
+cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" \
+  "$WORK/archive-stage/mosdns-pve-main/"
+tar -czf "$WORK/kit.tar.gz" -C "$WORK/archive-stage" mosdns-pve-main
+good_sha=$(sha256sum "$WORK/kit.tar.gz" | awk '{print $1}')
+
+if upgrade --from "$WORK/kit.tar.gz" --sha256 0000000000000000000000000000000000000000000000000000000000000000 2>/dev/null; then
+  fail "принят архив с неверным SHA-256"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "ошибка SHA-256 изменила файлы"
+
+# Архив с .. в пути отклоняется до распаковки
+mkdir -p "$WORK/sub"
+printf 'pwn\n' > "$WORK/evil.txt"
+tar -Pczf "$WORK/bad-traversal.tar.gz" -C "$WORK/sub" ../evil.txt
+if upgrade --from "$WORK/bad-traversal.tar.gz" 2>/dev/null; then
+  fail "принят архив с path traversal"
+fi
+
+upgrade --from "$WORK/kit.tar.gz" --sha256 "$good_sha"
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "архивное обновление не обновило mosdns-ctl"
+[ "$(cat "$RESTART_COUNT")" = 1 ] || fail "архивное обновление не перезапустило сервис"
+
+# 6. Откат при сбое пробного запуска, перезапуска и DNS-пробы
+setup_vm
+if TRIAL_SCENARIO=fail upgrade --from "$ROOT" 2>/dev/null; then
+  fail "сбой пробного запуска не остановил обновление"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "пробный сбой изменил mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "пробный сбой создал ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой вызвал перезапуск"
+
+setup_vm
+if RESTART_SCENARIO=fail upgrade --from "$ROOT" 2>/dev/null; then
+  fail "сбой перезапуска не остановил обновление"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при сбое перезапуска не вернул mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат не удалил новый ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате"
+
+setup_vm
+if DNS_SCENARIO=servfail upgrade --from "$ROOT" 2>/dev/null; then
+  fail "сбой DNS-пробы не остановил обновление"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при SERVFAIL не вернул mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат при SERVFAIL не удалил ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате после SERVFAIL"
+
+printf 'Проверка безопасного обновления комплекта пройдена.\n'

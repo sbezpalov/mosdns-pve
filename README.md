@@ -72,7 +72,7 @@ mosdns/                  файлы, которые попадают в /etc/mos
 update-lists.sh          обновление списков -> /usr/local/sbin/mosdns-update-lists
 cloud-init/user-data.yaml.tpl   шаблон cloud-init
 lib/                     общие функции и генератор user-data (на хосте PVE)
-vm/                      скрипты и службы, ставящиеся на VM (OpenRC, cron, logrotate, mosdns-ctl)
+vm/                      скрипты и службы, ставящиеся на VM (OpenRC, cron, logrotate, mosdns-ctl, mosdns-upgrade)
 installer/               установщик для Windows (PowerShell 5.1/7) для режимов VM и LXC (см. installer/README.md)
 mcp/                     MCP-сервер на Go для OpenClaw (см. mcp/README.md)
 zabbix/                  Zabbix Agent 2: drop-in, скрипт метрик, шаблон 7.0 (см. zabbix/README.md)
@@ -290,7 +290,9 @@ curl -s http://127.0.0.1:9099/metrics | head
 - **Доверие TLS:** для `hub.mscs.ru` в комплект включён публичный корневой сертификат `INCO Enterprise Root` ([`vm/inco-enterprise-ca.pem`](vm/inco-enterprise-ca.pem)) с проверкой отпечатка SHA-256 (`e5a84476...`). Он добавляется только во временный бандл на время скачивания TI-фидов и не попадает в системное хранилище VM; для собственного CA можно указать `THREAT_CA_FILE`.
 - **Изоляция сбоев:** недоступность TI-источника не срывает обновление базовых списков (`ru-domains`, `ads-domains`, `geoip-ru`) и временно использует последнюю удачную копию (до `THREAT_MAX_STALE_DAYS=7` суток); при ошибке конфигурации (`http://`, неверные права токена) кэш не применяется.
 
-## Обновление mosdns
+## Обновление mosdns и комплекта на VM
+
+Обновить только бинарник `mosdns`:
 
 ```sh
 mosdns-install            # последний стабильный v5.x
@@ -302,9 +304,23 @@ mosdns-install v5.3.4     # конкретная версия
 разрешает установку без опубликованной суммы. При сбое перезапуска или контрольного DNS-запроса установщик возвращает
 предыдущий бинарник. Обновления бинарника и списков используют общую блокировку обслуживания.
 
-Чтобы обновить скрипты и конфигурацию комплекта на существующей установке, сохраните свои конфиги и разверните
-проверочный клон с отдельным IP. После проверки перенесите свои настройки и переключите DHCP. Команда `mosdns-install`
-обновляет бинарник mosdns. Cloud-init применяет файлы комплекта при первом запуске клона.
+Чтобы обновить скрипты, шаблоны и `config.yaml` на уже развёрнутой VM без пересоздания клона:
+
+```sh
+# 1. Предварительный план (ничего не меняет)
+mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256> --dry-run
+
+# 2. Обновление (или из распакованного каталога комплекта: sh ./vm/upgrade-kit.sh --from .)
+mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256>
+```
+
+`mosdns-upgrade` обновляет системные скрипты, сервисные файлы, политики и `config.yaml` (сохраняя текущие `listen`
+серверов и `api.http: 127.0.0.1:9099`), добавляет недостающие новые файлы (`ad-zones.txt`, `forward-ad.yaml`,
+`lists/threat-*.txt`), но **не перезаписывает** пользовательские `hosts-home.txt`, `allow-domains.txt`,
+`force-block.txt`, `extra-*.txt`, `ad-zones.txt`, `update-lists.conf`, `forward-local.yaml`/`forward-foreign.yaml`,
+токены и настройки Zabbix. Перед подменой запускает пробный экземпляр на `127.0.0.1:15353`, а при ошибке перезапуска
+или проверки DNS откатывает все изменения. Флаг `--keep-config` оставляет текущий `config.yaml` нетронутым;
+`--with-zabbix` принудительно обновляет хелперы Zabbix (иначе — автоматически, если они уже стоят).
 
 ## Откат
 
@@ -352,6 +368,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/update-lists-test.sh` | Обновление списков с локальными источниками и откат при сбоях |
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации и восстановление прежних файлов |
+| `bash tests/upgrade-kit-test.sh` | Обновление комплекта на VM (`mosdns-upgrade`), сохранение пользовательских конфигов и откат при сбоях |
 | `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`) |

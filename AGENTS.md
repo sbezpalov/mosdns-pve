@@ -103,6 +103,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   bash tests/update-lists-test.sh
   bash tests/install-mosdns-test.sh
   bash tests/mosdns-ctl-test.sh
+  bash tests/upgrade-kit-test.sh
   bash tests/zabbix-metrics-test.sh
   bash tests/zabbix-install-test.sh
   python3 -B tests/zabbix-template-test.py
