@@ -8,13 +8,15 @@
 #      прочие частные PTR — на локальные резолверы;
 #   3. локальная зона home.arpa (+ опционально .lan) из hosts-home.txt;
 #   4. политика AAAA (conf.d/aaaa-policy.yaml);
-#   5. блокировка рекламы/трекеров (кроме allow-domains.txt; force-block.txt блокируется всегда);
+#   5. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt;
+#      force-block.txt блокируется всегда);
 #   6. кеш с lazy cache;
 #   7. зоны из ad-zones.txt -> AD DNS (conf.d/forward-ad.yaml); пустой список = пересылка выключена;
 #   8. домены из российских списков -> локальные резолверы (conf.d/forward-local.yaml);
 #      остальные -> DoH (Cloudflare + Quad9) с fallback на DoT (conf.d/forward-foreign.yaml);
 #   9. если «внешний» ответ попал в geoip RU — перепроверка локальным резолвером;
-#  10. минимальный/максимальный TTL.
+#  10. опционально: блокировка ответа по IP из threat-ips.txt (кроме allow-domains.txt);
+#  11. минимальный/максимальный TTL.
 # ECS (EDNS Client Subnet) не используется: плагины ecs/ecs_handler не подключены.
 
 log:
@@ -88,6 +90,18 @@ plugins:
     args:
       files:
         - force-block.txt
+
+  - tag: threat_domains      # опциональные фиды безопасности (пусто = выключено)
+    type: domain_set
+    args:
+      files:
+        - lists/threat-domains.txt
+
+  - tag: threat_ips          # опциональные IP/CIDR фидов безопасности (пусто = выключено)
+    type: ip_set
+    args:
+      files:
+        - lists/threat-ips.txt
 
   - tag: block_domains
     type: domain_set
@@ -238,6 +252,10 @@ plugins:
       - matches: qname $force_block
         exec: reject 3
       - matches:
+          - qname $threat_domains
+          - "!qname $allow_domains"
+        exec: reject 3
+      - matches:
           - qname $block_domains
           - "!qname $allow_domains"
         exec: reject 3
@@ -266,6 +284,11 @@ plugins:
           - "!mark 1"
           - resp_ip $geoip_ru
         exec: $recheck_ru
+
+      - matches:
+          - "!qname $allow_domains"
+          - resp_ip $threat_ips
+        exec: reject 3
 
       - matches: has_resp
         exec: ttl 60-86400

@@ -208,7 +208,7 @@ case "$cmd" in
   status)
     if [ -x "$MOSDNS_BIN" ]; then "$MOSDNS_BIN" version; fi
     rc-service "$SERVICE" status 2>&1 || true
-    for f in ru-domains ads-domains geoip-ru; do
+    for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
       p="$MOSDNS_DIR/lists/$f.txt"
       if [ -e "$p" ]; then
         printf '%-14s %8s строк, обновлён %s\n' "$f" "$(wc -l < "$p")" "$(date -r "$p" '+%Y-%m-%d %H:%M')"

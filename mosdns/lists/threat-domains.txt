@@ -1,0 +1,1 @@
+# Заполняется mosdns-update-lists при заданном THREAT_DOMAIN_URLS (фиды безопасности: домены).

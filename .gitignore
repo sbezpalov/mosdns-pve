@@ -22,5 +22,8 @@ mcp/mosdns-mcp.exe
 mcp/mosdns-mcp.env
 mcp/certs/
 **/*.pem
+!vm/inco-enterprise-ca.pem
 **/*.key
 *.ppk
+mosdns/threat-feed.token
+*.token

@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""Helper for optional Threat Intelligence feeds in mosdns-update-lists."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import os
+import re
+import ssl
+import stat
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+INCO_ENTERPRISE_CA_SHA256 = (
+    "e5a84476a61983ff1444f0e5ba0db37bba372b140e8dbdd118e99296a6f6b237"
+)
+
+_PEM_CERT_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----\s+.*?-----END CERTIFICATE-----",
+    re.DOTALL,
+)
+_LABEL_RE = re.compile(r"^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$")
+_ADGUARD_RULE_RE = re.compile(r"^\|\|([A-Za-z0-9._-]+)\^$")
+_PLAIN_DOMAIN_RE = re.compile(r"^(?:domain:)?([A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9-]+)\.?$")
+_HOSTS_LINE_RE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1)[ \t]+([A-Za-z0-9._-]+)\.?$")
+_HOSTS_SKIP = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "local",
+        "0.0.0.0",
+        "broadcasthost",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
+)
+
+_NON_PUBLIC_V4 = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("198.18.0.0/15"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+)
+
+_NON_PUBLIC_V6 = (
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("::ffff:0:0/96"),
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("100::/64"),
+    ipaddress.IPv6Network("2001:db8::/32"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("ff00::/8"),
+)
+
+
+def _fail(msg: str) -> None:
+    print(f"ОШИБКА: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def _warn(msg: str) -> None:
+    print(f"ПРЕДУПРЕЖДЕНИЕ: {msg}", file=sys.stderr)
+
+
+def _extract_cert_blocks(text: str) -> list[str]:
+    return [m.group(0).strip() + "\n" for m in _PEM_CERT_RE.finditer(text)]
+
+
+def _parse_pem_certs(text: str, source: str) -> list[tuple[str, bytes]]:
+    if "PRIVATE KEY" in text:
+        _fail(f"{source}: найден приватный ключ вместо сертификата")
+    blocks = _extract_cert_blocks(text)
+    if not blocks:
+        _fail(f"{source}: не найдено ни одного PEM-сертификата")
+    parsed: list[tuple[str, bytes]] = []
+    for block in blocks:
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block)
+        except Exception as exc:  # noqa: BLE001 - stdlib ssl raises ValueError/SSLError
+            _fail(f"{source}: некорректный сертификат PEM ({exc})")
+        parsed.append((block, der))
+    return parsed
+
+
+def _is_valid_domain(domain: str) -> bool:
+    if not domain or len(domain) > 253 or "." not in domain or ".." in domain:
+        return False
+    try:
+        ipaddress.IPv4Address(domain)
+        return False
+    except ValueError:
+        pass
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    return all(_LABEL_RE.match(label) is not None for label in labels)
+
+
+def _strip_comment(line: str) -> str:
+    for marker in ("#", ";"):
+        idx = line.find(marker)
+        if idx >= 0:
+            line = line[:idx]
+    return line.strip()
+
+
+def _is_non_public(net: ipaddress._BaseNetwork) -> bool:
+    if isinstance(net, ipaddress.IPv4Network):
+        return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V4)
+    return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V6)
+
+
+def cmd_validate_url(args: argparse.Namespace) -> None:
+    url = args.url
+    if not url or url.startswith("-"):
+        _fail(f"некорректный URL фида: {url!r}")
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        _fail(f"URL фида содержит пробелы или управляющие символы: {url!r}")
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        _fail(f"URL фида должен использовать https:// ({url})")
+    if parts.username is not None or parts.password is not None:
+        _fail(f"встроенные учётные данные в URL фида запрещены ({parts.hostname or url})")
+    if not parts.hostname:
+        _fail(f"в URL фида не указан хост ({url})")
+
+
+def cmd_write_curl_auth(args: argparse.Namespace) -> None:
+    token_path = args.token_file
+    if os.path.islink(token_path):
+        _fail(f"файл токена не должен быть символьной ссылкой: {token_path}")
+    try:
+        st = os.lstat(token_path)
+    except OSError as exc:
+        _fail(f"не удалось открыть файл токена {token_path}: {exc}")
+    if not stat.S_ISREG(st.st_mode):
+        _fail(f"файл токена не является обычным файлом: {token_path}")
+    if os.name == "posix" and (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+        _fail(f"файл токена {token_path} должен иметь права только для владельца (0600 или 0400)")
+
+    try:
+        raw = Path(token_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _fail(f"не удалось прочитать файл токена {token_path}: {exc}")
+
+    token = raw.rstrip("\r\n")
+    if not token or token != token.strip():
+        _fail(f"файл токена {token_path} пуст или содержит лишние пробелы/переносы строк")
+    if any(ch.isspace() or ord(ch) < 32 for ch in token):
+        _fail(f"файл токена {token_path} содержит пробелы или управляющие символы")
+    if token.lower().startswith("bearer "):
+        _fail(f"в файле токена {token_path} нужен только сам токен без префикса 'Bearer '")
+
+    escaped = token.replace("\\", "\\\\").replace('"', '\\"')
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, f'header = "Authorization: Bearer {escaped}"\n'.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def cmd_build_ca_bundle(args: argparse.Namespace) -> None:
+    chunks: list[str] = []
+
+    system_candidates = []
+    if args.system_ca:
+        system_candidates.append(args.system_ca)
+    else:
+        system_candidates.append("/etc/ssl/certs/ca-certificates.crt")
+        default_ca = ssl.get_default_verify_paths().cafile
+        if default_ca:
+            system_candidates.append(default_ca)
+
+    for candidate in system_candidates:
+        if candidate and os.path.isfile(candidate):
+            try:
+                content = Path(candidate).read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if content:
+                chunks.append(content + "\n")
+                break
+
+    if args.trust_inco == "yes" and args.inco_ca:
+        if os.path.islink(args.inco_ca) or not os.path.isfile(args.inco_ca):
+            _warn(f"файл INCO Enterprise Root не найден: {args.inco_ca}; используются только системные корни")
+        else:
+            inco_text = Path(args.inco_ca).read_text(encoding="utf-8")
+            parsed = _parse_pem_certs(inco_text, args.inco_ca)
+            if len(parsed) != 1:
+                _warn(f"{args.inco_ca}: ожидался ровно 1 сертификат; корень INCO не подключён")
+            else:
+                pem_block, der = parsed[0]
+                fp = hashlib.sha256(der).hexdigest()
+                if fp != INCO_ENTERPRISE_CA_SHA256:
+                    _warn(
+                        "отпечаток SHA-256 INCO Enterprise Root не совпал с закреплённым — "
+                        "сертификат не добавлен; используются только системные корни"
+                    )
+                else:
+                    chunks.append(pem_block)
+
+    if args.extra_ca:
+        if os.path.islink(args.extra_ca) or not os.path.isfile(args.extra_ca):
+            _fail(f"THREAT_CA_FILE не найден или не является обычным файлом: {args.extra_ca}")
+        extra_text = Path(args.extra_ca).read_text(encoding="utf-8")
+        for pem_block, _ in _parse_pem_certs(extra_text, args.extra_ca):
+            chunks.append(pem_block)
+
+    if not chunks:
+        _fail("не удалось собрать ни одного корневого сертификата для TI-фидов")
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("".join(chunks), encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(out_path, 0o644)
+
+
+def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
+    total = 0
+    contents: list[tuple[str, str]] = []
+    for path in paths:
+        data = Path(path).read_bytes()
+        total += len(data)
+        if total > max_bytes:
+            _fail(f"размер загруженных TI-фидов превысил лимит {max_bytes} байт")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _fail(f"файл TI-фида {path} не является корректным UTF-8 текстом")
+        contents.append((path, text))
+    return contents
+
+
+def _check_not_html(path: str, text: str) -> None:
+    checked = 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip().lower()
+        if not line:
+            continue
+        if line.startswith(("<!doctype", "<html", "<head", "<body")):
+            _fail(f"вместо списка из {path} получена HTML-страница")
+        checked += 1
+        if checked >= 5:
+            break
+
+
+def cmd_normalize_domains(args: argparse.Namespace) -> None:
+    files = _read_limited(args.inputs, args.max_bytes)
+    domains: set[str] = set()
+
+    for path, text in files:
+        _check_not_html(path, text)
+        data_lines = 0
+        valid_lines = 0
+        for raw_line in text.splitlines():
+            line = raw_line.rstrip("\r\n").strip()
+            if not line or line.startswith(("#", "!", ";", "@@")):
+                continue
+            cleaned = _strip_comment(line)
+            if not cleaned:
+                continue
+            data_lines += 1
+
+            domain = ""
+            m_ag = _ADGUARD_RULE_RE.match(cleaned)
+            if m_ag:
+                domain = m_ag.group(1).strip(".").lower()
+            else:
+                m_hosts = _HOSTS_LINE_RE.match(cleaned)
+                if m_hosts:
+                    candidate = m_hosts.group(1).strip(".").lower()
+                    if candidate in _HOSTS_SKIP:
+                        continue
+                    domain = candidate
+                else:
+                    m_plain = _PLAIN_DOMAIN_RE.match(cleaned)
+                    if m_plain:
+                        domain = m_plain.group(1).lower()
+
+            if domain and _is_valid_domain(domain):
+                domains.add(domain)
+                valid_lines += 1
+
+        if data_lines > 0 and valid_lines == 0:
+            _fail(f"TI-фид доменов {path} не содержит ни одного валидного домена")
+
+    if len(domains) > args.max_entries:
+        _fail(f"TI-фид доменов содержит {len(domains)} записей > лимита {args.max_entries}")
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if domains:
+        body = "".join(f"domain:{d}\n" for d in sorted(domains))
+    else:
+        body = "# Пустой TI-фид доменов.\n"
+    out_path.write_text(body, encoding="utf-8")
+
+
+def cmd_normalize_ips(args: argparse.Namespace) -> None:
+    files = _read_limited(args.inputs, args.max_bytes)
+    drop_private = args.drop_private == "yes"
+    v4_nets: list[ipaddress.IPv4Network] = []
+    v6_nets: list[ipaddress.IPv6Network] = []
+
+    for path, text in files:
+        _check_not_html(path, text)
+        for lineno, raw_line in enumerate(text.splitlines(), start=1):
+            cleaned = _strip_comment(raw_line.rstrip("\r\n"))
+            if not cleaned:
+                continue
+
+            parsed_nets: list[ipaddress._BaseNetwork] = []
+            if "-" in cleaned and "/" not in cleaned:
+                left, _, right = cleaned.partition("-")
+                try:
+                    start_ip = ipaddress.ip_address(left.strip())
+                    end_ip = ipaddress.ip_address(right.strip())
+                    if start_ip.version != end_ip.version or int(start_ip) > int(end_ip):
+                        raise ValueError("invalid range")
+                    parsed_nets.extend(ipaddress.summarize_address_range(start_ip, end_ip))
+                except ValueError:
+                    _fail(f"TI IP-фид {path}:{lineno}: некорректный диапазон {cleaned!r}")
+            elif "/" in cleaned:
+                try:
+                    parsed_nets.append(ipaddress.ip_network(cleaned, strict=False))
+                except ValueError:
+                    _fail(f"TI IP-фид {path}:{lineno}: некорректный CIDR {cleaned!r}")
+            else:
+                try:
+                    addr = ipaddress.ip_address(cleaned)
+                    parsed_nets.append(ipaddress.ip_network(addr))
+                except ValueError:
+                    _fail(f"TI IP-фид {path}:{lineno}: некорректный адрес {cleaned!r}")
+
+            for net in parsed_nets:
+                if drop_private and _is_non_public(net):
+                    continue
+                if isinstance(net, ipaddress.IPv4Network):
+                    v4_nets.append(net)
+                else:
+                    v6_nets.append(net)
+
+    collapsed_v4 = list(ipaddress.collapse_addresses(v4_nets))
+    collapsed_v6 = list(ipaddress.collapse_addresses(v6_nets))
+    total = len(collapsed_v4) + len(collapsed_v6)
+    if total > args.max_entries:
+        _fail(f"TI IP-фид содержит {total} диапазонов > лимита {args.max_entries}")
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if total > 0:
+        lines = [f"{net}\n" for net in collapsed_v4] + [f"{net}\n" for net in collapsed_v6]
+        body = "".join(lines)
+    else:
+        body = "# Пусто после фильтрации частных диапазонов.\n"
+    out_path.write_text(body, encoding="utf-8")
+
+
+def cmd_check_stale(args: argparse.Namespace) -> None:
+    if args.max_days <= 0:
+        raise SystemExit(1)
+    try:
+        st = os.stat(args.file)
+    except OSError:
+        raise SystemExit(1)
+    age = int(max(0, time.time() - st.st_mtime))
+    if age > args.max_days * 86400:
+        raise SystemExit(1)
+    print(age)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Threat intelligence feed helper")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_url = sub.add_parser("validate-url")
+    p_url.add_argument("url")
+
+    p_auth = sub.add_parser("write-curl-auth")
+    p_auth.add_argument("--token-file", required=True)
+    p_auth.add_argument("--out", required=True)
+
+    p_ca = sub.add_parser("build-ca-bundle")
+    p_ca.add_argument("--out", required=True)
+    p_ca.add_argument("--system-ca", default="")
+    p_ca.add_argument("--inco-ca", default="")
+    p_ca.add_argument("--trust-inco", choices=("yes", "no"), default="yes")
+    p_ca.add_argument("--extra-ca", default="")
+
+    p_dom = sub.add_parser("normalize-domains")
+    p_dom.add_argument("--out", required=True)
+    p_dom.add_argument("--max-bytes", type=int, default=16 * 1024 * 1024)
+    p_dom.add_argument("--max-entries", type=int, default=250000)
+    p_dom.add_argument("inputs", nargs="+")
+
+    p_ip = sub.add_parser("normalize-ips")
+    p_ip.add_argument("--out", required=True)
+    p_ip.add_argument("--drop-private", choices=("yes", "no"), default="yes")
+    p_ip.add_argument("--max-bytes", type=int, default=16 * 1024 * 1024)
+    p_ip.add_argument("--max-entries", type=int, default=250000)
+    p_ip.add_argument("inputs", nargs="+")
+
+    p_stale = sub.add_parser("check-stale")
+    p_stale.add_argument("--file", required=True)
+    p_stale.add_argument("--max-days", type=int, default=7)
+
+    args = parser.parse_args()
+    handlers = {
+        "validate-url": cmd_validate_url,
+        "write-curl-auth": cmd_write_curl_auth,
+        "build-ca-bundle": cmd_build_ca_bundle,
+        "normalize-domains": cmd_normalize_domains,
+        "normalize-ips": cmd_normalize_ips,
+        "check-stale": cmd_check_stale,
+    }
+    handlers[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

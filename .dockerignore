@@ -17,8 +17,10 @@ params.env
 **/.env
 **/.env.*
 **/*.pem
+!vm/inco-enterprise-ca.pem
 **/*.key
 **/*.pub
+**/*.token
 **/__pycache__
 *.py[cod]
 *.local

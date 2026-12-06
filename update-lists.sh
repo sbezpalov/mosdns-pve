@@ -4,8 +4,10 @@
 # Скачивает и собирает:
 #   lists/ru-domains.txt   российские домены: v2fly/domain-list-community, категория category-ru
 #                          (текстовые исходники, include раскрываются локально)
-#   lists/ads-domains.txt  реклама/трекеры: category-ads-all (v2fly) + AdGuard DNS filter
-#   lists/geoip-ru.txt     IPv4/IPv6-диапазоны России (ipverse, запасной источник — ipdeny)
+#   lists/ads-domains.txt    реклама/трекеры: category-ads-all (v2fly) + AdGuard DNS filter
+#   lists/geoip-ru.txt       IPv4/IPv6-диапазоны России (ipverse, запасной источник — ipdeny)
+#   lists/threat-domains.txt (опционально) доменные фиды безопасности (THREAT_DOMAIN_URLS)
+#   lists/threat-ips.txt     (опционально) IP/CIDR фиды безопасности (THREAT_IP_URLS)
 # Затем: проверка размеров -> пробный запуск mosdns на копии конфигурации с новыми списками ->
 # атомарная подмена файлов (rename) -> перезапуск сервиса -> контрольный запрос.
 # При любой неудаче рабочие списки остаются прежними; после неудачной проверки
@@ -40,6 +42,19 @@ RU_ROOT=${RU_ROOT:-category-ru}        # корневая категория р�
 MIN_RU_DOMAINS=${MIN_RU_DOMAINS:-1000}
 MIN_ADS_DOMAINS=${MIN_ADS_DOMAINS:-3000}
 MIN_GEOIP_RANGES=${MIN_GEOIP_RANGES:-1000}
+THREAT_DOMAIN_URLS=${THREAT_DOMAIN_URLS:-}
+THREAT_IP_URLS=${THREAT_IP_URLS:-}
+THREAT_TOKEN_FILE=${THREAT_TOKEN_FILE:-}
+THREAT_TRUST_INCO_CA=${THREAT_TRUST_INCO_CA:-yes}
+THREAT_CA_FILE=${THREAT_CA_FILE:-}
+THREAT_IP_DROP_PRIVATE=${THREAT_IP_DROP_PRIVATE:-yes}
+THREAT_MAX_STALE_DAYS=${THREAT_MAX_STALE_DAYS:-7}
+THREAT_MAX_BYTES=${THREAT_MAX_BYTES:-16777216}
+THREAT_MAX_ENTRIES=${THREAT_MAX_ENTRIES:-250000}
+THREAT_HELPER=${THREAT_HELPER:-$(dirname "$MOSDNS_LIB")/threat-feeds.py}
+THREAT_INCO_CA=${THREAT_INCO_CA:-$(dirname "$MOSDNS_LIB")/inco-enterprise-ca.pem}
+THREAT_SYSTEM_CA=${THREAT_SYSTEM_CA:-}
+THREAT_CURL_OPTS=${THREAT_CURL_OPTS:-}
 CURL_OPTS=${CURL_OPTS:--fsSL --proto =https --proto-redir =https --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
@@ -70,7 +85,7 @@ mkdir -p "$LISTS_DIR"
 
 lock_maintenance "$LOCK_FILE"
 WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
-list_names='ru-domains ads-domains geoip-ru'
+list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
 publishing=0
 restart_attempted=0
 
@@ -193,6 +208,182 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
   return 1
 }
 
+write_threat_stub() { # write_threat_stub NAME OUT
+  case "$1" in
+    threat-domains)
+      printf '%s\n' '# Заполняется mosdns-update-lists при заданном THREAT_DOMAIN_URLS (фиды безопасности: домены).' > "$2" ;;
+    threat-ips)
+      printf '%s\n' '# Заполняется mosdns-update-lists при заданном THREAT_IP_URLS (фиды безопасности: IP/CIDR).' > "$2" ;;
+  esac
+}
+
+clear_threat_cache() { # clear_threat_cache NAME
+  rm -f -- "$LISTS_DIR/.threat-cache/$1.txt" "$LISTS_DIR/.threat-cache/$1.urls"
+}
+
+use_threat_stale_or_stub() { # use_threat_stale_or_stub NAME NORM_URLS OUT
+  cache_dir="$LISTS_DIR/.threat-cache"
+  cache_txt="$cache_dir/$1.txt"
+  cache_urls="$cache_dir/$1.urls"
+  if [ -r "$cache_txt" ] && [ -r "$cache_urls" ] && [ "$(cat "$cache_urls")" = "$2" ]; then
+    if age=$(python3 "$THREAT_HELPER" check-stale --file "$cache_txt" --max-days "$THREAT_MAX_STALE_DAYS" 2>/dev/null); then
+      cp -f "$cache_txt" "$3"
+      log "ПРЕДУПРЕЖДЕНИЕ: используется сохранённая копия $1 (возраст ${age} с, лимит ${THREAT_MAX_STALE_DAYS} сут.)"
+      return 0
+    fi
+    log "ПРЕДУПРЕЖДЕНИЕ: сохранённая копия $1 устарела (> ${THREAT_MAX_STALE_DAYS} сут.), список очищен"
+  fi
+  write_threat_stub "$1" "$3"
+}
+
+threat_ready=0
+threat_config_err=0
+prepare_threat_fetch() {
+  [ "$threat_ready" -eq 0 ] || return 0
+  [ -r "$THREAT_HELPER" ] || { log "ОШИБКА: не найден $THREAT_HELPER"; threat_config_err=1; return 1; }
+  case "$THREAT_TRUST_INCO_CA" in yes|no) ;; *) log "ОШИБКА: THREAT_TRUST_INCO_CA должен быть yes или no"; threat_config_err=1; return 1 ;; esac
+  case "$THREAT_IP_DROP_PRIVATE" in yes|no) ;; *) log "ОШИБКА: THREAT_IP_DROP_PRIVATE должен быть yes или no"; threat_config_err=1; return 1 ;; esac
+  case "$THREAT_MAX_STALE_DAYS" in ''|*[!0-9]*) log "ОШИБКА: THREAT_MAX_STALE_DAYS должен быть числом"; threat_config_err=1; return 1 ;; esac
+  case "$THREAT_MAX_BYTES" in ''|*[!0-9]*) log "ОШИБКА: THREAT_MAX_BYTES должен быть числом"; threat_config_err=1; return 1 ;; esac
+  case "$THREAT_MAX_ENTRIES" in ''|*[!0-9]*) log "ОШИБКА: THREAT_MAX_ENTRIES должен быть числом"; threat_config_err=1; return 1 ;; esac
+
+  if [ -n "$THREAT_TOKEN_FILE" ]; then
+    if ! python3 "$THREAT_HELPER" write-curl-auth --token-file "$THREAT_TOKEN_FILE" --out "$WORK/threat-curl.cfg"; then
+      threat_config_err=1
+      return 1
+    fi
+  fi
+  if ! python3 "$THREAT_HELPER" build-ca-bundle \
+      --out "$WORK/threat-ca.pem" \
+      --system-ca "$THREAT_SYSTEM_CA" \
+      --inco-ca "$THREAT_INCO_CA" \
+      --trust-inco "$THREAT_TRUST_INCO_CA" \
+      --extra-ca "$THREAT_CA_FILE"; then
+    threat_config_err=1
+    return 1
+  fi
+  threat_ready=1
+  return 0
+}
+
+fetch_threat_url() { # fetch_threat_url URL OUT
+  if [ -n "$THREAT_CURL_OPTS" ]; then
+    if [ -n "$THREAT_TOKEN_FILE" ]; then
+      # shellcheck disable=SC2086
+      curl $THREAT_CURL_OPTS --cacert "$WORK/threat-ca.pem" -K "$WORK/threat-curl.cfg" "$1" -o "$2"
+    else
+      # shellcheck disable=SC2086
+      curl $THREAT_CURL_OPTS --cacert "$WORK/threat-ca.pem" "$1" -o "$2"
+    fi
+    return $?
+  fi
+  if [ -n "$THREAT_TOKEN_FILE" ]; then
+    curl -fsS --max-redirs 0 --proto =https --proto-redir =https \
+      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+      --max-filesize "$THREAT_MAX_BYTES" \
+      --cacert "$WORK/threat-ca.pem" -K "$WORK/threat-curl.cfg" \
+      "$1" -o "$2"
+  else
+    curl -fsSL --max-redirs 5 --proto =https --proto-redir =https \
+      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+      --max-filesize "$THREAT_MAX_BYTES" \
+      --cacert "$WORK/threat-ca.pem" \
+      "$1" -o "$2"
+  fi
+}
+
+update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
+  name=$1
+  kind=$2
+  urls=$3
+  out=$4
+
+  norm_urls=
+  set -f
+  # shellcheck disable=SC2086
+  set -- $urls
+  set +f
+  for u in "$@"; do
+    norm_urls=${norm_urls:+$norm_urls }$u
+  done
+
+  if [ -z "$norm_urls" ]; then
+    clear_threat_cache "$name"
+    write_threat_stub "$name" "$out"
+    return 0
+  fi
+
+  if [ "$threat_config_err" -eq 1 ] || ! prepare_threat_fetch; then
+    clear_threat_cache "$name"
+    write_threat_stub "$name" "$out"
+    return 0
+  fi
+
+  for u in "$@"; do
+    if ! python3 "$THREAT_HELPER" validate-url "$u"; then
+      clear_threat_cache "$name"
+      write_threat_stub "$name" "$out"
+      return 0
+    fi
+  done
+
+  info "загрузка TI-фида $name"
+  dl_ok=1
+  idx=0
+  dl_args=
+  for u in "$@"; do
+    idx=$((idx + 1))
+    dl_file="$WORK/$name-dl-$idx.txt"
+    if ! fetch_threat_url "$u" "$dl_file"; then
+      log "ПРЕДУПРЕЖДЕНИЕ: не удалось скачать TI-фид $name ($u)"
+      dl_ok=0
+      break
+    fi
+    dl_args="$dl_args $dl_file"
+  done
+
+  if [ "$dl_ok" -eq 1 ]; then
+    if [ "$kind" = domains ]; then
+      # shellcheck disable=SC2086
+      if python3 "$THREAT_HELPER" normalize-domains \
+          --out "$WORK/$name-norm.txt" \
+          --max-bytes "$THREAT_MAX_BYTES" \
+          --max-entries "$THREAT_MAX_ENTRIES" \
+          $dl_args; then
+        mv -fT "$WORK/$name-norm.txt" "$out"
+        cache_dir="$LISTS_DIR/.threat-cache"
+        mkdir -p "$cache_dir"
+        cp -f "$out" "$cache_dir/$name.txt.tmp"
+        printf '%s\n' "$norm_urls" > "$cache_dir/$name.urls.tmp"
+        mv -fT "$cache_dir/$name.txt.tmp" "$cache_dir/$name.txt"
+        mv -fT "$cache_dir/$name.urls.tmp" "$cache_dir/$name.urls"
+        return 0
+      fi
+    else
+      # shellcheck disable=SC2086
+      if python3 "$THREAT_HELPER" normalize-ips \
+          --out "$WORK/$name-norm.txt" \
+          --drop-private "$THREAT_IP_DROP_PRIVATE" \
+          --max-bytes "$THREAT_MAX_BYTES" \
+          --max-entries "$THREAT_MAX_ENTRIES" \
+          $dl_args; then
+        mv -fT "$WORK/$name-norm.txt" "$out"
+        cache_dir="$LISTS_DIR/.threat-cache"
+        mkdir -p "$cache_dir"
+        cp -f "$out" "$cache_dir/$name.txt.tmp"
+        printf '%s\n' "$norm_urls" > "$cache_dir/$name.urls.tmp"
+        mv -fT "$cache_dir/$name.txt.tmp" "$cache_dir/$name.txt"
+        mv -fT "$cache_dir/$name.urls.tmp" "$cache_dir/$name.urls"
+        return 0
+      fi
+    fi
+    log "ПРЕДУПРЕЖДЕНИЕ: некорректное содержимое TI-фида $name"
+  fi
+
+  use_threat_stale_or_stub "$name" "$norm_urls" "$out"
+  return 0
+}
+
 # ---------------------------------------------------------------- загрузка
 info "загрузка domain-list-community"
 fetch "$DLC_URL" "$WORK/dlc.tgz" || die "не удалось скачать $DLC_URL"
@@ -219,12 +410,17 @@ fetch_geoip "$WORK/geoip4.txt" 4 $GEOIP_RU_V4_URLS || die "не удалось �
 fetch_geoip "$WORK/geoip6.txt" 6 $GEOIP_RU_V6_URLS || die "не удалось получить IPv6-диапазоны RU"
 sort -u "$WORK/geoip4.txt" "$WORK/geoip6.txt" > "$WORK/geoip-ru.txt"
 
+update_threat_layer threat-domains domains "$THREAT_DOMAIN_URLS" "$WORK/threat-domains.txt"
+update_threat_layer threat-ips ips "$THREAT_IP_URLS" "$WORK/threat-ips.txt"
+
 # ---------------------------------------------------------------- проверка размеров
-count() { wc -l < "$1" | tr -d ' '; }
+count() { awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$1"; }
 n_ru=$(count "$WORK/ru-domains.txt")
 n_ads=$(count "$WORK/ads-domains.txt")
 n_geo=$(count "$WORK/geoip-ru.txt")
-info "получено: ru-domains=$n_ru ads-domains=$n_ads geoip-ru=$n_geo"
+n_td=$(count "$WORK/threat-domains.txt")
+n_ti=$(count "$WORK/threat-ips.txt")
+info "получено: ru-domains=$n_ru ads-domains=$n_ads geoip-ru=$n_geo threat-domains=$n_td threat-ips=$n_ti"
 [ "$n_ru" -ge "$MIN_RU_DOMAINS" ] || die "ru-domains: $n_ru записей < $MIN_RU_DOMAINS, списки не заменены"
 [ "$n_ads" -ge "$MIN_ADS_DOMAINS" ] || die "ads-domains: $n_ads записей < $MIN_ADS_DOMAINS, списки не заменены"
 [ "$n_geo" -ge "$MIN_GEOIP_RANGES" ] || die "geoip-ru: $n_geo диапазонов < $MIN_GEOIP_RANGES, списки не заменены"

@@ -124,11 +124,13 @@ for f in allow-domains bogus-ips extra-block extra-ru force-block lan-clients pr
   add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
 done
 add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644
-for f in ru-domains ads-domains geoip-ru; do
+for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
   add_file "$ROOT/mosdns/lists/$f.txt" "/etc/mosdns/lists/$f.txt" 0644
 done
 add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
 add_file "$ROOT/vm/flatten-dlc.py" /usr/local/lib/mosdns/flatten-dlc.py 0644
+add_file "$ROOT/vm/threat-feeds.py" /usr/local/lib/mosdns/threat-feeds.py 0644
+add_file "$ROOT/vm/inco-enterprise-ca.pem" /usr/local/lib/mosdns/inco-enterprise-ca.pem 0644
 add_file "$ROOT/vm/install-mosdns.sh" /usr/local/sbin/mosdns-install 0755
 add_file "$ROOT/vm/mosdns-ctl.sh" /usr/local/sbin/mosdns-ctl 0755
 add_file "$ROOT/vm/firstboot.sh" /usr/local/sbin/mosdns-firstboot 0755

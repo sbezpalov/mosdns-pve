@@ -53,6 +53,8 @@ COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py
+COPY vm/threat-feeds.py /usr/local/lib/mosdns/threat-feeds.py
+COPY vm/inco-enterprise-ca.pem /usr/local/lib/mosdns/inco-enterprise-ca.pem
 COPY vm/mosdns-ctl.sh /usr/local/lib/mosdns/bin/mosdns-ctl
 COPY update-lists.sh /usr/local/lib/mosdns/bin/mosdns-update-lists
 COPY docker/apply-params.sh /usr/local/sbin/mosdns-apply-params

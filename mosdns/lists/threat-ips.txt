@@ -1,0 +1,1 @@
+# Заполняется mosdns-update-lists при заданном THREAT_IP_URLS (фиды безопасности: IP/CIDR).
