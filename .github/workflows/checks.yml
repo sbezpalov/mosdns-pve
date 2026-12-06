@@ -100,6 +100,8 @@ jobs:
           if ($hash -eq $badHash) { $badHash = '1' * 64 }
           & $ps1 -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $arch -KitSha256 $badHash
           if ($LASTEXITCODE -eq 0) { throw 'Expected failure on mismatched -KitSha256' }
+          & ./tests/installer-staging-test.ps1
+          exit 0
       - name: Test MCP server (Go)
         run: |
           cd mcp

@@ -133,6 +133,33 @@ if bash "$ROOT/installer/remote/prepare-kit.sh" "/root/mosdns-pve-install-202612
   fail "prepare-kit принял path traversal в upload"
 fi
 
+# Подставные команды имитируют занятый каталог назначения. Настоящий /root не меняется.
+(
+  upload=$(mktemp -d /tmp/mosdns-pve-upload.XXXXXXXXXX)
+  trap 'rm -rf -- "$upload"' EXIT
+  prepare_bin=$WORK/prepare-bin
+  mkdir -p "$prepare_bin"
+  export MKDIR_MARKER="$WORK/prepare-mkdir" RM_MARKER="$WORK/prepare-rm"
+  cat > "$prepare_bin/mkdir" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" > "$MKDIR_MARKER"
+exit 1
+SH
+  cat > "$prepare_bin/rm" <<'SH'
+#!/bin/sh
+: > "$RM_MARKER"
+exit 1
+SH
+  chmod +x "$prepare_bin/"*
+  for final in /root/mosdns-pve-install-20261205120000 /root/mosdns-pve-install-20261205120000-12345678123456781234567812345678; do
+    if PATH="$prepare_bin:$PATH" bash "$ROOT/installer/remote/prepare-kit.sh" "$final" "$upload" 2>/dev/null; then
+      fail "prepare-kit использовал уже занятый каталог"
+    fi
+    [ ! -e "$RM_MARKER" ] || fail "prepare-kit пытался удалить занятый каталог"
+    grep -Fq -- "$final" "$MKDIR_MARKER" || fail "prepare-kit не дошёл до создания каталога $final"
+  done
+)
+
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin
 mkdir -p "$pve_bin"

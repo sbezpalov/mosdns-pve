@@ -7,11 +7,12 @@ umask 077
 
 final=${1:?}
 upload=${2:?}
-if [[ ! $final =~ ^/root/mosdns-pve-install-[0-9]{14}$ ]]; then
+install_path='/root/mosdns-pve-install-[0-9]{14}(-[0-9a-f]{32})?'
+if [[ ! $final =~ ^${install_path}$ ]]; then
   printf 'ОШИБКА: неожиданный каталог назначения\n' >&2
   exit 2
 fi
-if [[ ! $upload =~ ^(/root/mosdns-pve-install-[0-9]{14}|/tmp/mosdns-pve-upload\.[A-Za-z0-9._-]+|/tmp/mosdns-pve-upload-[0-9]{14})$ ]]; then
+if [[ ! $upload =~ ^(${install_path}|/tmp/mosdns-pve-upload\.[A-Za-z0-9._-]+|/tmp/mosdns-pve-upload-[0-9]{14})$ ]]; then
   printf 'ОШИБКА: неожиданный каталог загрузки\n' >&2
   exit 2
 fi
@@ -19,8 +20,10 @@ fi
 [ -d "$upload" ] || { printf 'ОШИБКА: нет каталога %s\n' "$upload" >&2; exit 1; }
 
 if [ "$upload" != "$final" ]; then
-  rm -rf -- "$final"
-  mkdir -m 700 -- "$final"
+  if ! mkdir -m 700 -- "$final"; then
+    printf 'ОШИБКА: не удалось создать новый каталог комплекта %s\n' "$final" >&2
+    exit 1
+  fi
   cp -a -- "$upload"/. "$final"/
   rm -rf -- "$upload"
 fi

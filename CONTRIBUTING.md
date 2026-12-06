@@ -16,7 +16,7 @@
 - **Shell:** `shellcheck -x ...` и `sh -n` для POSIX-скриптов VM/LXC.
 - **YAML:** `yamllint -c .yamllint.yaml ...` и `pre-commit run --all-files`.
 - **Офлайн-тесты:** `bash tests/render-user-data-test.sh`, `python3 -B tests/test_flatten_dlc.py`, `python3 -B tests/test_threat_feeds.py`, `bash tests/update-lists-test.sh`, `bash tests/install-mosdns-test.sh`, `bash tests/mosdns-ctl-test.sh`, `bash tests/upgrade-kit-test.sh`, `bash tests/zabbix-metrics-test.sh`, `bash tests/zabbix-install-test.sh`, `python3 -B tests/zabbix-template-test.py`, `bash tests/installer-remote-test.sh`, `bash tests/gen-self-signed-cert-test.sh`, `MOSDNS_DOCKER_SMOKE=0 bash tests/docker-test.sh`.
-- **PowerShell:** проверка UTF-8 BOM (`EF BB BF`) на `installer/Install-MosdnsPve.ps1`, синтаксического дерева и `-DryRun`.
+- **PowerShell:** проверка UTF-8 BOM (`EF BB BF`) на `installer/Install-MosdnsPve.ps1`, синтаксического дерева и `-DryRun`. Команда `pwsh -File tests/installer-staging-test.ps1` проверяет изоляцию временных каталогов.
 - **Go (`mcp/`):** `gofmt -l .`, `go vet ./...`, `go test -race -count=1 ./...`.
 - **DNS:** `python3 -B tests/test_dns_offline.py /path/to/mosdns` (с бинарником `mosdns` v5.3.4).
 

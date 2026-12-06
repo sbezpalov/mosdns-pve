@@ -388,6 +388,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`, `probe-guest.sh`, `guest-upgrade.sh`, `guest-verify.sh`) |
+| `pwsh -File tests/installer-staging-test.ps1` | Изоляцию временных каталогов параллельных запусков установщика |
 | `bash tests/docker-test.sh` | Docker: shellcheck, hadolint, render из `params.env`, API на `127.0.0.1:9099`, `docker compose config`; при доступном демоне — сборка образа и smoke |
 | `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |

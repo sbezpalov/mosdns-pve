@@ -1078,7 +1078,9 @@ function Write-ParamsFile {
 
 function Initialize-StageDirectory {
   $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
-  $script:RemoteFinal = "/root/mosdns-pve-install-$stamp"
+  $runId = [guid]::NewGuid().ToString('N')
+  $leaf = "mosdns-pve-install-$stamp-$runId"
+  $script:RemoteFinal = "/root/$leaf"
   $script:RemotePromoted = $false
   if ($script:UseSudo) {
     $created = (Invoke-NodeCommand -Body 'mktemp -d /tmp/mosdns-pve-upload.XXXXXXXXXX' -TimeoutSec 30 -AsUser).Stdout.Trim()
@@ -1086,16 +1088,12 @@ function Initialize-StageDirectory {
       throw "Не удалось создать временный каталог на узле: $created"
     }
     $script:UploadPath = $created
-    $leaf = [System.IO.Path]::GetFileName($created)
   }
   else {
-    $leaf = "mosdns-pve-install-$stamp"
-    $script:UploadPath = "/root/$leaf"
+    $script:UploadPath = $script:RemoteFinal
   }
   $local = Join-Path ([System.IO.Path]::GetTempPath()) $leaf
-  if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Recurse -Force }
-  New-Item -ItemType Directory -Path $local | Out-Null
-  $script:Stage = $local
+  $script:Stage = (New-Item -ItemType Directory -Path $local).FullName
 }
 
 function Copy-KitToStage {
@@ -1118,7 +1116,10 @@ function Copy-KitToStage {
 function Send-StageToNode {
   $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote') |
     ForEach-Object { "'$($script:UploadPath)/$_'" }
-  Invoke-NodeCommand -Body "mkdir -p -- '$($script:UploadPath)' $($subDirs -join ' ') && chmod 700 -- '$($script:UploadPath)'" -TimeoutSec 30 -AsUser | Out-Null
+  $reserve = ''
+  if (-not $script:UseSudo) { $reserve = "mkdir -m 700 -- '$($script:UploadPath)' && " }
+  $prepareDirs = $reserve + "mkdir -p -- '$($script:UploadPath)' $($subDirs -join ' ') && chmod 700 -- '$($script:UploadPath)'"
+  Invoke-NodeCommand -Body $prepareDirs -TimeoutSec 30 -AsUser | Out-Null
   if ($script:Transport -eq 'posh') {
     $common = Get-PoshBound
     $common['OperationTimeout'] = 600
@@ -1511,11 +1512,9 @@ function Get-UpgradeKitRelativePath {
 }
 
 function New-UpgradeKitArchive {
-  $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
-  $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) "mosdns-pve-upgrade-$stamp"
-  if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
-  New-Item -ItemType Directory -Path $stageDir | Out-Null
-  $script:Stage = $stageDir
+  $runId = [guid]::NewGuid().ToString('N')
+  $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) "mosdns-pve-upgrade-$runId"
+  $script:Stage = (New-Item -ItemType Directory -Path $stageDir).FullName
 
   $archiveDest = Join-Path $stageDir 'mosdns-pve-kit.tar.gz'
   if (-not [string]::IsNullOrWhiteSpace($script:Cfg['KitArchive'])) {
