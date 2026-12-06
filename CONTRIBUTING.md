@@ -23,6 +23,18 @@
 Скрипты, затрагивающие хост Proxmox VE (`build-template.sh`, `deploy-clone.sh`), в PR проверяйте через `--dry-run` и подставные тесты.
 Офлайн-тест сборки шаблона требует Perl с модулем `JSON::PP`. Проверить модуль можно командой `perl -MJSON::PP -e 1`.
 
+### Windows и macOS
+
+- **Windows.** Shell-тесты запускайте из Git Bash. Из PowerShell для прямого запуска Python-тестов используйте `py -3 -B`, например `py -3 -B tests/test_threat_feeds.py`. Для проверки настоящей `flock` можно запустить shell-набор в Linux под WSL. Установщик проверяется через `powershell.exe -NoProfile -File` или `pwsh -NoProfile -File` с `-DryRun`.
+- **macOS.** Python-тесты запускайте как `python3 -B tests/test_threat_feeds.py`, Go-тесты из `mcp/` как `go test -count=1 ./...`. Для shell-тестов, которые вызывают `stat -c`, `mv -fT` и `sed -i`, нужны GNU-утилиты. Если они установлены через Homebrew, добавьте их в `PATH` текущего сеанса. [coreutils](https://formulae.brew.sh/formula/coreutils), [gnu-sed](https://formulae.brew.sh/formula/gnu-sed), [gnu-tar](https://formulae.brew.sh/formula/gnu-tar).
+
+  ```sh
+  export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix gnu-sed)/libexec/gnubin:$(brew --prefix gnu-tar)/libexec/gnubin:$PATH"
+  bash tests/render-user-data-test.sh
+  ```
+
+Полный Linux-прогон из `checks.yml` служит контрольным для обеих систем. Тест `tests/update-lists-test.sh` проверяет захват блокировки по файловому дескриптору и отказ при занятой `flock` в Linux. Для `go test -race` нужен C-компилятор и включённый cgo на поддерживаемой платформе.
+
 ## Инварианты проекта
 
 - **Безопасность API и сети:** `api.http` в `config.yaml` обязан оставаться на `127.0.0.1:9099` (без публикации наружу); порт `53` отвечает только сетям из `mosdns/lan-clients.txt`.
