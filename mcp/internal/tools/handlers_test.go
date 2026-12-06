@@ -558,3 +558,78 @@ func TestForwardZonesWithoutADFiles(t *testing.T) {
 		t.Fatalf("routes без upstream ad: %+v", routes.Upstreams)
 	}
 }
+
+func TestThreatFeedSummariesReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.yaml", configFixture)
+	write("hosts-home.txt", "dns.home.arpa 10.10.10.53\n")
+	write("local-zones.txt", "home.arpa\n")
+	write("ptr-nets.txt", "10.10.10.0/24\n")
+	write("allow-domains.txt", "# allow\n")
+	write("force-block.txt", "# block\n")
+	write("extra-block.txt", "# extra\n")
+	write("extra-ru.txt", "# ru\n")
+	write("conf.d/forward-local.yaml", localFixture)
+	write("conf.d/forward-foreign.yaml", `plugins:
+  - tag: forward_doh
+    type: forward
+    args:
+      upstreams:
+        - tag: cloudflare_doh
+          addr: https://cloudflare-dns.com/dns-query
+`)
+	service := &Service{Dir: dir}
+
+	routes, err := service.ShowRoutes(context.Background())
+	if err != nil {
+		t.Fatalf("show_routes без TI-файлов: %v", err)
+	}
+	for _, r := range routes.Rules {
+		if r.List == "threat_domains" || r.List == "threat_ips" {
+			t.Fatalf("не должно быть TI-файлов при их отсутствии: %+v", r)
+		}
+	}
+
+	write("lists/threat-domains.txt", "# stub\ndomain:malware.test\ndomain:phish.test\n")
+	write("lists/threat-ips.txt", "198.51.100.77/32\n")
+
+	routes, err = service.ShowRoutes(context.Background())
+	if err != nil {
+		t.Fatalf("show_routes с TI-файлами: %v", err)
+	}
+	seen := map[string]RuleSummary{}
+	for _, r := range routes.Rules {
+		seen[r.List] = r
+	}
+	if td, ok := seen["threat_domains"]; !ok || td.Editable || td.Count != 2 {
+		t.Fatalf("ожидались read-only threat_domains с 2 записями: %+v", td)
+	}
+	if ti, ok := seen["threat_ips"]; !ok || ti.Editable || ti.Count != 1 {
+		t.Fatalf("ожидались read-only threat_ips с 1 записью: %+v", ti)
+	}
+
+	status, err := service.Status(context.Background())
+	if err != nil {
+		t.Fatalf("status с TI-файлами: %v", err)
+	}
+	statusFiles := map[string]FileInfo{}
+	for _, f := range status.Files {
+		statusFiles[f.Name] = f
+	}
+	if statusFiles["lists/threat-domains.txt"].Lines != 3 {
+		t.Fatalf("status threat-domains: %+v", statusFiles["lists/threat-domains.txt"])
+	}
+	if statusFiles["lists/threat-ips.txt"].Lines != 1 {
+		t.Fatalf("status threat-ips: %+v", statusFiles["lists/threat-ips.txt"])
+	}
+}

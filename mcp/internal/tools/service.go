@@ -260,6 +260,8 @@ func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
 	for _, item := range []RuleSummary{
 		{List: "ads", File: "lists/ads-domains.txt", Editable: false},
 		{List: "ru", File: "lists/ru-domains.txt", Editable: false},
+		{List: "threat_domains", File: "lists/threat-domains.txt", Editable: false},
+		{List: "threat_ips", File: "lists/threat-ips.txt", Editable: false},
 	} {
 		count, err := store.CountRulesFile(filepath.Join(s.Dir, item.File))
 		if err != nil {
@@ -429,7 +431,14 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 	if listen, err := s.ShowListen(ctx); err == nil {
 		view.Listen = &listen
 	}
-	for _, rel := range append(runtime.Editable(), "lists/ads-domains.txt", "lists/ru-domains.txt", "lists/geoip-ru.txt") {
+	for _, rel := range append(
+		runtime.Editable(),
+		"lists/ads-domains.txt",
+		"lists/ru-domains.txt",
+		"lists/geoip-ru.txt",
+		"lists/threat-domains.txt",
+		"lists/threat-ips.txt",
+	) {
 		full := filepath.Join(s.Dir, rel)
 		info, err := os.Stat(full)
 		if err != nil {
