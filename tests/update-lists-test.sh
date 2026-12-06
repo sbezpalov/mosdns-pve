@@ -101,7 +101,7 @@ export PATH="$WORK/bin:$PATH" RESTART_CMD=restart-test CHECK_PORT=15553
 export DLC_URL="$WORK/dlc.tgz" ADGUARD_URL="$WORK/adguard" EXTRA_ADS_URLS="$WORK/extra-ads" GEOIP_RU_V4_URLS="$WORK/geo4"
 export GEOIP_RU_V6_URLS="$WORK/geo6-wrong-family $WORK/geo6"
 export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=--
-export MOSDNS_DIR="$WORK/config" MOSDNS_UPDATE_CONF=/dev/null MOSDNS_LIB="$ROOT/vm/common.sh"
+export MOSDNS_DIR="$WORK/config with spaces" MOSDNS_UPDATE_CONF=/dev/null MOSDNS_LIB="$ROOT/vm/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" LOCK_FILE="$WORK/update.lock"
 
 prepare() {
@@ -180,13 +180,15 @@ updater --force
 
 # --- Фиды безопасности (Threat Intelligence): доменный и IP-слои ----------------
 printf 'malware.example\n||phish.example^\n0.0.0.0 badhost.example\n' > "$WORK/ti-domains.txt"
+printf 'other.example\n' > "$WORK/ti-extra-domains.txt"
 printf '10.10.10.50\n192.0.2.99\n93.184.216.34\n' > "$WORK/ti-ips.txt"
 printf 'secret-feed-token\n' > "$WORK/ti.token"
 chmod 0600 "$WORK/ti.token"
 cp "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/sys-ca.pem"
 : > "$TI_CURL_LOG"
 
-THREAT_DOMAIN_URLS="https://fixture/ti-domains.txt" \
+domain_urls='https://fixture/ti-domains.txt https://fixture/ti-extra-domains.txt'
+THREAT_DOMAIN_URLS="$domain_urls" \
 THREAT_IP_URLS="https://fixture/ti-ips.txt" \
 THREAT_TOKEN_FILE="$WORK/ti.token" \
 THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
@@ -197,6 +199,7 @@ THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 grep -Fxq 'domain:phish.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 grep -Fxq 'domain:badhost.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq 'domain:other.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
 if grep -Eq '^(10\.10\.10\.50|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
   exit 1
@@ -206,7 +209,7 @@ grep -Fq 'cacert=1 auth=1 redirs=0' "$TI_CURL_LOG"
 
 # Сбой TI-источника не ломает базовые списки и использует сохранённую копию
 TI_CURL_FAIL=1 \
-THREAT_DOMAIN_URLS="https://fixture/ti-domains.txt" \
+THREAT_DOMAIN_URLS="$domain_urls" \
 THREAT_IP_URLS="https://fixture/ti-ips.txt" \
 THREAT_TOKEN_FILE="$WORK/ti.token" \
 THREAT_HELPER="$ROOT/vm/threat-feeds.py" \

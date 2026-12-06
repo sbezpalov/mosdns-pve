@@ -329,7 +329,6 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   info "загрузка TI-фида $name"
   dl_ok=1
   idx=0
-  dl_args=
   for u in "$@"; do
     idx=$((idx + 1))
     dl_file="$WORK/$name-dl-$idx.txt"
@@ -338,17 +337,16 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
       dl_ok=0
       break
     fi
-    dl_args="$dl_args $dl_file"
   done
 
   if [ "$dl_ok" -eq 1 ]; then
+    set -- "$WORK/$name-dl-"*.txt
     if [ "$kind" = domains ]; then
-      # shellcheck disable=SC2086
       if python3 "$THREAT_HELPER" normalize-domains \
           --out "$WORK/$name-norm.txt" \
           --max-bytes "$THREAT_MAX_BYTES" \
           --max-entries "$THREAT_MAX_ENTRIES" \
-          $dl_args; then
+          -- "$@"; then
         mv -fT "$WORK/$name-norm.txt" "$out"
         cache_dir="$LISTS_DIR/.threat-cache"
         mkdir -p "$cache_dir"
@@ -359,13 +357,12 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
         return 0
       fi
     else
-      # shellcheck disable=SC2086
       if python3 "$THREAT_HELPER" normalize-ips \
           --out "$WORK/$name-norm.txt" \
           --drop-private "$THREAT_IP_DROP_PRIVATE" \
           --max-bytes "$THREAT_MAX_BYTES" \
           --max-entries "$THREAT_MAX_ENTRIES" \
-          $dl_args; then
+          -- "$@"; then
         mv -fT "$WORK/$name-norm.txt" "$out"
         cache_dir="$LISTS_DIR/.threat-cache"
         mkdir -p "$cache_dir"
