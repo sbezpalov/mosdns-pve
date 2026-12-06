@@ -12,12 +12,18 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 # Ограниченный PATH с базовыми POSIX-утилитами (без системного dig/nslookup).
 base_bin=$WORK/base-bin
 mkdir -p "$base_bin"
-for cmd in awk cat grep sed head tr sh; do
+for cmd in awk cat grep sed head; do
   if p=$(type -P "$cmd" 2>/dev/null) && [ -n "$p" ]; then
     printf '#!/bin/sh\nexec "%s" "$@"\n' "$p" > "$base_bin/$cmd"
     chmod +x "$base_bin/$cmd"
   fi
 done
+
+# BusyBox ash может выбирать встроенный nslookup даже при наличии подстановки в PATH.
+# Для проверки текстовых форматов запускаем скрипт через уже доступный Bash в режиме POSIX.
+fixture_dns() {
+  PATH="$1:$base_bin" "$BASH" --posix "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa
+}
 
 bb_bin=$WORK/bb-bin
 mkdir -p "$bb_bin"
@@ -33,7 +39,7 @@ OUT
 SH
 chmod +x "$bb_bin/nslookup"
 
-out=$(PATH="$bb_bin:$base_bin" sh "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa)
+out=$(fixture_dns "$bb_bin")
 printf '%s\n' "$out" | grep -Fxq 'tool=nslookup' || fail "BusyBox nslookup: нет tool=nslookup"
 printf '%s\n' "$out" | grep -Fxq 'status=NOERROR' || fail "BusyBox nslookup: нет status=NOERROR"
 printf '%s\n' "$out" | grep -Fxq 'answer=10.10.10.2' || fail "BusyBox nslookup: потерян первый A-ответ"
@@ -53,7 +59,7 @@ OUT
 SH
 chmod +x "$bind_bin/nslookup"
 
-out=$(PATH="$bind_bin:$base_bin" sh "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa)
+out=$(fixture_dns "$bind_bin")
 printf '%s\n' "$out" | grep -Fxq 'status=NOERROR' || fail "BIND nslookup: нет status=NOERROR"
 printf '%s\n' "$out" | grep -Fxq 'answer=10.10.10.2' || fail "BIND nslookup: нет answer"
 
@@ -65,7 +71,7 @@ printf '** server can'\''t find wb.home.arpa: REFUSED\n'
 SH
 chmod +x "$refused_bin/nslookup"
 
-out=$(PATH="$refused_bin:$base_bin" sh "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa)
+out=$(fixture_dns "$refused_bin")
 printf '%s\n' "$out" | grep -Fxq 'status=REFUSED' || fail "nslookup REFUSED не распознан"
 
 dig_bin=$WORK/dig-bin
@@ -81,7 +87,7 @@ OUT
 SH
 chmod +x "$dig_bin/dig"
 
-out=$(PATH="$dig_bin:$base_bin" sh "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa)
+out=$(fixture_dns "$dig_bin")
 printf '%s\n' "$out" | grep -Fxq 'tool=dig' || fail "dig: нет tool=dig"
 printf '%s\n' "$out" | grep -Fxq 'answer=10.10.10.2' || fail "dig: нет answer"
 
