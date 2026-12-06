@@ -360,3 +360,13 @@ cip=$("${DOCKER[@]}" inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}
   fi
 ' peer "$cip"
 ok "smoke: DNS по UDP/TCP из соседнего контейнера и API только на loopback"
+
+tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/1/status)
+[ "$tini_uid" = 10053 ] || fail "tini запущен от uid $tini_uid, ожидался 10053"
+"${DOCKER[@]}" stop --time 10 "$name" >/dev/null
+exit_code=$("${DOCKER[@]}" inspect -f '{{.State.ExitCode}}' "$name")
+if [ "$exit_code" != 0 ]; then
+  "${DOCKER[@]}" logs --tail 25 "$name" >&2 || true
+  fail "контейнер завершился с кодом $exit_code после docker stop"
+fi
+ok "штатная остановка контейнера"

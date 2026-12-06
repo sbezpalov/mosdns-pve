@@ -94,9 +94,9 @@ EXPOSE 53/udp 53/tcp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["/usr/local/sbin/mosdns-healthcheck"]
 
-# tini — PID 1. entrypoint от root только выставляет владельца томов и через su-exec
-# продолжает работу уже как mosdns. Последний USER остаётся root: иначе нельзя chown.
+# Entrypoint готовит тома и запускает tini как PID 1 после перехода на пользователя mosdns.
+# Последний USER остаётся root для подготовки владельцев томов.
 # hadolint ignore=DL3002
 USER root
 
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/sbin/docker-entrypoint.sh"]
+ENTRYPOINT ["/usr/local/sbin/docker-entrypoint.sh"]

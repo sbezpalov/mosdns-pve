@@ -12,7 +12,7 @@
 |---|---|
 | База | `alpine:3.25.0` с закреплённым дайджестом в `Dockerfile` |
 | mosdns | v5.3.4, архив GitHub, SHA-256 в `docker/mosdns-v5.3.4.sha256` (amd64 и arm64) |
-| Пользователь | `mosdns`, uid/gid `10053`. Процесс DNS работает от него |
+| Пользователь | `mosdns`, uid/gid `10053`. `tini` и процесс DNS работают от него |
 | Capability | У процесса mosdns только `NET_BIND_SERVICE` (file capability на бинарнике, порт 53). Контейнеру дополнительно нужны `SETUID`, `SETGID` и `CHOWN`: entrypoint один раз выставляет владельца томов и переходит в `mosdns` |
 | API | `127.0.0.1:9099` внутри контейнера. Порт не объявлен в `EXPOSE` и не публикуется |
 | Скрипты | `mosdns-ctl`, `mosdns-update-lists`, `vm/common.sh`, `vm/flatten-dlc.py` |

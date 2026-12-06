@@ -1,5 +1,5 @@
 #!/bin/sh
-# PID 1 после tini. Первый проход — root: владельцы томов. Дальше процесс mosdns.
+# Первый проход готовит тома. Tini и mosdns работают с одним UID после подготовки.
 set -eu
 
 die() { printf 'ОШИБКА: %s\n' "$*" >&2; exit 1; }
@@ -7,7 +7,11 @@ die() { printf 'ОШИБКА: %s\n' "$*" >&2; exit 1; }
 if [ "$(id -u)" -eq 0 ]; then
   mkdir -p /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns
   chown -R mosdns:mosdns /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns
-  exec su-exec mosdns:mosdns "$0" "$@"
+  exec su-exec mosdns:mosdns /sbin/tini -- "$0" "$@"
+fi
+
+if [ "$$" -eq 1 ]; then
+  exec /sbin/tini -- "$0" "$@"
 fi
 
 interval=${UPDATE_LISTS_INTERVAL:-86400}
