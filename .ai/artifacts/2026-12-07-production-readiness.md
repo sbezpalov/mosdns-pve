@@ -24,12 +24,14 @@ MCP и shell-скрипты на Linux используют общую `MAINTENA
 
 - Debian 13 в WSL2, Bash 5.2.37, Python 3.13.5, ShellCheck 0.11.0, yamllint 1.37.1. Прошли проверки синтаксиса, офлайн-набор из `checks.yml`, сборка шаблона с подставными командами PVE, откаты и тесты с настоящей Linux `flock`.
 - DNS-тест прошёл на mosdns v5.3.4 после проверки SHA-256 Linux-архива. Релизный комплект собран локально, отработал `mosdns-upgrade --dry-run` из релизного workflow.
+- В Debian BusyBox 1.37.0 прошли `ash -n` для обоих скриптов обновления и `tests/upgrade-kit-test.sh` с BusyBox в роли `sh`. Дополнительный прогон `tests/installer-remote-test.sh` с этой подстановкой остановился на сценарии `nslookup`. Штатный прогон того же теста прошёл в Debian и Windows Git Bash.
 - Windows, Git Bash 5.3.15 и Python 3.14.10. Прошли сценарии обновления и отката, диагностики гостя, рендеринга и TI-фидов с пробелами в пути.
 - Windows PowerShell 5.1 и PowerShell 7.6.9. Прошли проверка BOM, синтаксический разбор, сценарии `-DryRun` и проверка изоляции временных каталогов. Автоматическая упаковка архива и проверка его суммы выполнены в PowerShell 7.6.9.
 - Go 1.27.4 на Windows. Прошли `gofmt`, `go vet` и `go test -count=1 ./...`. Пакеты `internal/config`, `internal/runtime` и `internal/tools` также проверены в WSL после кросс-компиляции Linux-тестов. Собраны релизные бинарники MCP для `linux/amd64` и `linux/arm64`, архитектуры проверены по заголовку ELF.
+- Go 1.27.4 для `linux/amd64` и GCC 14.2.0 в Debian 13 под WSL2. Команда `go test -race -count=1 ./...` прошла для всех девяти тестовых пакетов MCP при `CGO_ENABLED=1`. Go собран из исходников установленной Windows-версии, GCC распакован во временный каталог.
 - В workflow добавлены нативные задания Windows и macOS. Изменения прошли actionlint и yamllint. Общий тест установщика прошёл локально в Windows PowerShell 5.1 и PowerShell 7.6.9. Для `darwin/arm64` скомпилированы тесты Go.
 
 ## Открытые риски
 
 1. **Проверка путей развёртывания.** Для проверки текущего дерева на настоящих PVE, Alpine/OpenRC и Docker/macvlan нужны соответствующие стенды. Локально выполнены `--dry-run`, подставные и DNS-тесты. Docker smoke требует работающего Linux Docker Engine.
-2. **Матрица разработки.** Нужны нативный прогон на macOS и `go test -race` в среде с C-компилятором. На проверенном Windows-хосте `CGO_ENABLED=0`.
+2. **Матрица разработки.** Нужен нативный прогон на macOS. На проверенном Windows-хосте `CGO_ENABLED=0`, проверка с детектором гонок выполнена в Debian под WSL2.
