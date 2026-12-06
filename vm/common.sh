@@ -51,34 +51,53 @@ render_listener_config() {
          -e "s|(http:[[:space:]]*)[\"']?[^\"'#[:space:]]+[\"']?|\\1\"127.0.0.1:$3\"|g" "$1"
 }
 
-# dns_probe_target — адрес локального прослушивания DNS из config.yaml (127.0.0.1 для wildcard).
-dns_probe_target() {
+# dns_probe_endpoint — адрес и порт для UDP-пробы, разделённые пробелом.
+dns_probe_endpoint() (
   cfg=${MOSDNS_DIR:-/etc/mosdns}/config.yaml
-  [ -r "$cfg" ] || { printf '%s\n' 127.0.0.1; return 0; }
-  listen=$(awk '/^[[:space:]]*listen:[[:space:]]*/ {
-    sub(/^[[:space:]]*listen:[[:space:]]*/, "");
-    sub(/[[:space:]]*(#.*)?$/, "");
-    gsub(/["\047]/, "");
-    print;
-    exit
-  }' "$cfg")
+  listen=
+  if [ -r "$cfg" ]; then
+    listen=$(awk '
+      /^[[:space:]]*-[[:space:]]*tag:/ {
+        udp = ($0 ~ /tag:[[:space:]]*["\047]?udp_server["\047]?([[:space:]#]|$)/)
+      }
+      /^[[:space:]]*listen:[[:space:]]*/ {
+        sub(/^[[:space:]]*listen:[[:space:]]*/, "")
+        sub(/[[:space:]]*(#.*)?$/, "")
+        gsub(/["\047]/, "")
+        if (first == "") first = $0
+        if (udp) { print; found = 1; exit }
+      }
+      END { if (!found) print first }
+    ' "$cfg") || exit 1
+  fi
+  port=53
   case "$listen" in
-    '') printf '%s\n' 127.0.0.1; return 0 ;;
     \[*\]:*)
       host=${listen#\[}
       host=${host%%\]:*}
+      port=${listen##*:}
       ;;
     *:*)
       host=${listen%:*}
+      port=${listen##*:}
       ;;
     *)
       host=$listen
       ;;
   esac
   case "$host" in
-    ''|0.0.0.0|::|\[::\]) printf '%s\n' 127.0.0.1 ;;
-    *) printf '%s\n' "$host" ;;
+    ''|0.0.0.0) host=127.0.0.1 ;;
+    ::|\[::\]) host=::1 ;;
   esac
+  case "$port" in
+    ''|*[!0-9]*) port=53 ;;
+  esac
+  printf '%s %s\n' "$host" "$port"
+)
+
+dns_probe_target() {
+  endpoint=$(dns_probe_endpoint) || return 1
+  printf '%s\n' "${endpoint% *}"
 }
 
 # Успешный DNS-ответ в локальной зоне, включая отсутствие имени.
@@ -98,6 +117,12 @@ wait_for_dns() {
     [ "$attempts" -eq 0 ] || sleep 1
   done
   return 1
+}
+
+# wait_for_config_dns ATTEMPTS — проверяет действующий адрес и порт, с переопределением CHECK_PORT.
+wait_for_config_dns() {
+  endpoint=$(dns_probe_endpoint) || return 1
+  wait_for_dns "${CHECK_PORT:-${endpoint##* }}" "$1" "${endpoint% *}"
 }
 
 # trial_start DIR — запускает mosdns на 127.0.0.1:$TRIAL_PORT с копией конфигурации

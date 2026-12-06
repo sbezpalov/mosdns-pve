@@ -18,7 +18,6 @@ REPO=${MOSDNS_REPO:-IrineSistiana/mosdns}
 API=${GITHUB_API:-https://api.github.com}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
-CHECK_PORT=${CHECK_PORT:-53}
 version=${MOSDNS_VERSION:-latest}
 restart=1
 version_arg=0
@@ -86,8 +85,7 @@ cleanup() {
       die "не удалось восстановить бинарник; его копия находится в $stage/previous"
     fi
     if [ "$restart_attempted" -eq 1 ]; then
-      probe_host=$(dns_probe_target)
-      if ! restart_service || ! wait_for_dns "$CHECK_PORT" 10 "$probe_host"; then
+      if ! restart_service || ! wait_for_config_dns 10; then
         log "ОШИБКА: бинарник восстановлен, но сервис не подтвердил готовность"
       fi
     fi
@@ -191,10 +189,9 @@ fi
 mv -fT "$stage/candidate" "$MOSDNS_BIN"
 
 if [ "$restart_running" -eq 1 ]; then
-  probe_host=$(dns_probe_target)
   restart_attempted=1
   restart_service || die "перезапуск службы с $tag завершился ошибкой"
-  wait_for_dns "$CHECK_PORT" 10 "$probe_host" || die "служба не подтвердила готовность после обновления до $tag"
+  wait_for_config_dns 10 || die "служба не подтвердила готовность после обновления до $tag"
   log "сервис перезапущен и отвечает"
 fi
 published=0

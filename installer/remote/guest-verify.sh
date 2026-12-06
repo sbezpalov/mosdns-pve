@@ -9,7 +9,6 @@ MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
 MOSDNS_LIB=${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}
 MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
 API_URL=${API_URL:-http://127.0.0.1:9099/metrics}
-CHECK_PORT=${CHECK_PORT:-53}
 LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
 EXTERNAL_PROBE=${EXTERNAL_PROBE:-example.com}
 
@@ -18,6 +17,7 @@ sanitize_val() {
 }
 
 probe_host=127.0.0.1
+probe_port=53
 if [ -r "$MOSDNS_LIB" ]; then
   detected=$(
     # shellcheck disable=SC2269  # повторное присвоение нужно, чтобы экспортировать переменную для sourced common.sh
@@ -25,14 +25,20 @@ if [ -r "$MOSDNS_LIB" ]; then
     export MOSDNS_DIR
     # shellcheck disable=SC1090
     . "$MOSDNS_LIB" >/dev/null 2>&1 || exit 0
-    dns_probe_target 2>/dev/null || true
+    if command -v dns_probe_endpoint >/dev/null 2>&1; then
+      dns_probe_endpoint 2>/dev/null || true
+    else
+      old_host=$(dns_probe_target 2>/dev/null || true)
+      [ -z "$old_host" ] || printf '%s 53\n' "$old_host"
+    fi
   )
   detected=$(sanitize_val "$detected")
-  detected=${detected%% *}
   if [ -n "$detected" ]; then
-    probe_host=$detected
+    probe_host=${detected%% *}
+    probe_port=${detected##* }
   fi
 fi
+CHECK_PORT=${CHECK_PORT:-$probe_port}
 
 if [ -x "$MOSDNS_SBIN_DIR/mosdns-upgrade" ]; then
   printf 'mosdns_upgrade=yes\n'

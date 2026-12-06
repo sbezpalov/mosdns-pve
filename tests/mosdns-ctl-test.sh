@@ -21,6 +21,9 @@ SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
 [ "$6" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$6" != "${TRIAL_PORT:-15353}" ]; then
+  [ "$6" = "$EXPECTED_LIVE_PORT" ] && [ "$7" = "@10.10.10.53" ] || exit 1
+fi
 printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
 SH
 cat > "$WORK/bin/restart-test" <<'SH'
@@ -90,6 +93,12 @@ grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
 
 # render_listener_config для нестандартного listen (например 10.10.10.53:53)
 sed 's/0\.0\.0\.0:53/10.10.10.53:53/g' "$ROOT/config.yaml" > "$WORK/custom-listen.yaml"
+
+# Без ручного CHECK_PORT перезапуск проверяет порт из действующей конфигурации.
+sed 's/10\.10\.10\.53:53/10.10.10.53:15453/g' "$WORK/custom-listen.yaml" > "$MOSDNS_DIR/config.yaml"
+CHECK_PORT='' EXPECTED_LIVE_PORT=15453 ctl reload
+CHECK_PORT=15553 EXPECTED_LIVE_PORT=15553 ctl reload
+
 (
   # shellcheck source=vm/common.sh
   . "$MOSDNS_LIB"
@@ -99,5 +108,16 @@ sed 's/0\.0\.0\.0:53/10.10.10.53:53/g' "$ROOT/config.yaml" > "$WORK/custom-liste
   MOSDNS_DIR=$WORK
   cp "$WORK/custom-listen.yaml" "$WORK/config.yaml"
   [ "$(dns_probe_target)" = "10.10.10.53" ]
+  cat > "$WORK/config.yaml" <<'YAML'
+plugins:
+  - tag: tcp_server
+    args:
+      listen: "0.0.0.0:53"
+  - tag: 'udp_server'
+    args:
+      listen: "[::]:15453" # IPv6 wildcard
+YAML
+  [ "$(dns_probe_endpoint)" = "::1 15453" ]
 )
+
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

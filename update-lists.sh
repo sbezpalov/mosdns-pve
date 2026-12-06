@@ -58,7 +58,6 @@ THREAT_CURL_OPTS=${THREAT_CURL_OPTS:-}
 CURL_OPTS=${CURL_OPTS:--fsSL --proto =https --proto-redir =https --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
-CHECK_PORT=${CHECK_PORT:-53}
 LOCK_FILE=${LOCK_FILE:-${LOCK_DIR:+$LOCK_DIR.file}}
 LOCK_FILE=${LOCK_FILE:-$MAINTENANCE_LOCK}
 
@@ -115,7 +114,7 @@ cleanup() {
       die "не все списки восстановлены; резервные файлы в $WORK/previous"
     fi
     if [ "$restart_attempted" -eq 1 ]; then
-      if ! restart_service || ! wait_for_dns "$CHECK_PORT" 10 "$probe_host"; then
+      if ! restart_service || ! wait_for_config_dns 10; then
         log "ОШИБКА: списки восстановлены, но сервис не подтвердил готовность"
       else
         log "откат списков завершён"
@@ -456,7 +455,6 @@ for f in $list_names; do
   chmod 0644 "$WORK/$f.txt"
 done
 
-probe_host=$(dns_probe_target)
 publishing=1
 for f in $list_names; do
   mv -fT "$WORK/$f.txt" "$LISTS_DIR/$f.txt"
@@ -466,7 +464,7 @@ info "списки заменены"
 if [ "$restart" -eq 1 ]; then
   restart_attempted=1
   restart_service || die "команда перезапуска вернула ошибку"
-  wait_for_dns "$CHECK_PORT" 10 "$probe_host" || die "сервис не подтвердил готовность после обновления"
+  wait_for_config_dns 10 || die "сервис не подтвердил готовность после обновления"
   info "сервис отвечает"
 fi
 publishing=0

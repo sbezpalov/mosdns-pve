@@ -8,7 +8,6 @@ set -eu
 
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
-CHECK_PORT=${CHECK_PORT:-53}
 
 usage() {
   cat >&2 <<USAGE
@@ -127,10 +126,9 @@ restart_service() {
 restart_checked() {
   check_conf || die "конфигурация не прошла проверку, сервис не перезапущен"
   gen_ptr
-  probe_host=$(dns_probe_target)
   restart_attempted=1
   restart_service || die "ошибка перезапуска"
-  wait_for_dns "$CHECK_PORT" 10 "$probe_host" || die "служба не подтвердила готовность после перезапуска"
+  wait_for_config_dns 10 || die "служба не подтвердила готовность после перезапуска"
 }
 
 # Снимок файлов, которые меняет переключатель (и производного PTR).
@@ -142,7 +140,6 @@ apply_switch() (
   backup=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-ctl.XXXXXX")
   modified=0
   restart_attempted=0
-  probe_host=$(dns_probe_target)
   # shellcheck disable=SC2329  # Вызывается обработчиком EXIT.
   cleanup() {
     result=$?
@@ -173,7 +170,7 @@ apply_switch() (
         log "ОШИБКА: не все файлы восстановлены; снимок в $backup"
       fi
       if [ "$restart_attempted" -eq 1 ]; then
-        if ! restart_service || ! wait_for_dns "$CHECK_PORT" 10 "$probe_host"; then
+        if ! restart_service || ! wait_for_config_dns 10; then
           log "ОШИБКА: конфигурация восстановлена, но сервис не подтвердил готовность"
         fi
       fi
@@ -233,9 +230,12 @@ case "$cmd" in
     ;;
   test)
     need_cmd dig
+    endpoint=$(dns_probe_endpoint) || die "не удалось определить адрес DNS для проверки"
+    host=${endpoint% *}
+    port=${CHECK_PORT:-${endpoint##* }}
     for q in "dns.home.arpa A" "wb.home.arpa A" "ya.ru A" "example.com A" "doubleclick.net A"; do
       # shellcheck disable=SC2086
-      printf '%-24s -> %s\n' "$q" "$(dig +time=3 +tries=1 +short @127.0.0.1 $q | tr '\n' ' ')"
+      printf '%-24s -> %s\n' "$q" "$(dig +time=3 +tries=1 +short -p "$port" "@$host" $q | tr '\n' ' ')"
     done
     ;;
   *) usage ;;

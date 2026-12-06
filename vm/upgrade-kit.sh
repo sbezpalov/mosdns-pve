@@ -70,7 +70,6 @@ PERIODIC_DIR=${PERIODIC_DIR:-/etc/periodic/daily}
 ZABBIX_LIBEXEC_DIR=${ZABBIX_LIBEXEC_DIR:-/usr/local/libexec}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
-CHECK_PORT=${CHECK_PORT:-53}
 
 need_cmd awk cmp mktemp
 
@@ -81,7 +80,6 @@ mkdir -p "$BACKUP" "$PLAN_DIR"
 
 publishing=0
 restart_attempted=0
-probe_host=127.0.0.1
 
 restart_service() {
   # shellcheck disable=SC2086
@@ -115,7 +113,7 @@ restore_backups() {
     return 1
   fi
   if [ "$restart_attempted" -eq 1 ]; then
-    if ! restart_service || ! wait_for_dns "$CHECK_PORT" 10 "$probe_host"; then
+    if ! restart_service || ! wait_for_config_dns 10; then
       log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
       return 1
     fi
@@ -428,7 +426,6 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; t
   fi
 fi
 
-probe_host=$(dns_probe_target)
 publishing=1
 
 idx=1
@@ -450,9 +447,6 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ]; then
     sh "$MOSDNS_SBIN_DIR/mosdns-ctl" gen-ptr || die "ошибка пересборки PTR после обновления"
 fi
 
-# Перезагружаем probe_host из возможно обновлённого config.yaml
-probe_host=$(dns_probe_target)
-
 should_restart=0
 if [ "$restart" -eq 1 ] && [ "$mosdns_etc_changed" -eq 1 ]; then
   if [ "$RESTART_CMD" != "rc-service $SERVICE restart" ]; then
@@ -466,7 +460,7 @@ if [ "$should_restart" -eq 1 ]; then
   need_cmd dig
   restart_attempted=1
   restart_service || die "перезапуск службы завершился ошибкой"
-  wait_for_dns "$CHECK_PORT" 10 "$probe_host" || die "служба не подтвердила готовность после обновления"
+  wait_for_config_dns 10 || die "служба не подтвердила готовность после обновления"
   log "сервис перезапущен и отвечает"
 fi
 

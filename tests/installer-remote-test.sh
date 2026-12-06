@@ -334,6 +334,7 @@ printf '# HELP mosdns_up up\nmosdns_up 1\n'
 SH
 cat > "$verify_bin/dig" <<'SH'
 #!/bin/sh
+[ "$4" = 15453 ] && [ "$5" = '@10.10.10.53' ] || exit 1
 case "$*" in
   *probe.home.arpa*)
     cat <<'OUT'
@@ -352,6 +353,7 @@ SH
 chmod +x "$verify_bin/"*
 printf '#!/bin/sh\necho up\n' > "$MOSDNS_SBIN_DIR/mosdns-upgrade"
 chmod +x "$MOSDNS_SBIN_DIR/mosdns-upgrade"
+sed 's/0\.0\.0\.0:53/10.10.10.53:15453/g' "$ROOT/config.yaml" > "$MOSDNS_DIR/config.yaml"
 
 # shellcheck disable=SC2329  # Подстановки вызываются из дочернего Bash.
 verify_guest() (
