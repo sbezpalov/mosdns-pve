@@ -188,6 +188,11 @@ offline=$(PATH="$compose_bin:$PATH" DOCKER_CALLS="$WORK/docker-calls" \
   || fail "compose config требует доступного демона"
 [ "$offline" = offline-compose ] && [ ! -e "$WORK/docker-calls" ] \
   || fail "compose config обратился к демону"
+if PATH="$compose_bin:$PATH" DOCKER_CALLS="$WORK/docker-calls" \
+  MOSDNS_DOCKER_DATA="$WORK/"$'line\nbreak' \
+  "$ROOT/docker/mosdns-docker.sh" config --params "$WORK/params.env" >/dev/null 2>&1; then
+  fail "compose config принял перевод строки в пути к томам"
+fi
 ok "compose config без демона"
 
 if ! docker compose version >/dev/null 2>&1 && ! sudo docker compose version >/dev/null 2>&1; then
@@ -222,9 +227,12 @@ assert env["VM_IP"] == "10.1.2.53"
 PY
 ok "compose config macvlan"
 
-"$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env" > "$WORK/bridge.yml"
-python3 - "$WORK/bridge.yml" <<'PY'
+literal_data="$WORK/space's \${MOSDNS_TEST_COMPONENT}"
+MOSDNS_DOCKER_DATA="$literal_data" MOSDNS_TEST_COMPONENT=unexpected \
+  "$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env" > "$WORK/bridge.yml"
+python3 - "$WORK/bridge.yml" "$literal_data" <<'PY'
 import sys
+from pathlib import Path
 import yaml
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 if "9099" in str(doc):
@@ -241,6 +249,14 @@ for item in ports:
         seen.add((int(item["target"]), item["protocol"]))
 assert seen == {(53, "udp"), (53, "tcp")}, seen
 assert "lan" not in (doc.get("networks") or {})
+# Compose escapes literal dollar signs in its serialized YAML.
+volumes = {item["target"]: Path(item["source"].replace("$$", "$")) for item in svc["volumes"]}
+root = Path(sys.argv[2]).resolve()
+assert volumes == {
+    "/etc/mosdns": root / "config",
+    "/etc/mosdns/lists": root / "lists",
+    "/var/lib/mosdns": root / "cache",
+}, volumes
 PY
 ok "compose config bridge"
 

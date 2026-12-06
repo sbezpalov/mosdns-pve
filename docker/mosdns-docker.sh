@@ -82,43 +82,23 @@ compose_file() {
   fi
 }
 
-# Кавычки в значениях ломают env-файл Compose. Параметры DNS их не содержат.
-quote_env() {
-  case "$1" in
-    *\"*) fail "значение параметра содержит кавычку: $1" ;;
-    *\\*) fail "значение параметра содержит обратную косую черту: $1" ;;
-    *$'\n'*|*$'\r'*) fail "значение параметра содержит перевод строки: $1" ;;
-  esac
-  printf '"%s"' "$1"
-}
-
 write_env() {
-  local dest=$1 data
+  local dest=$1 data key value
   data=$(data_root)
-  MOSDNS_CONFIG_DIR=$data/config
-  MOSDNS_LISTS_DIR=$data/lists
-  MOSDNS_CACHE_DIR=$data/cache
+  # shellcheck disable=SC2034  # Значения читаются по имени ключа в цикле ниже.
+  MOSDNS_CONFIG_DIR=$data/config MOSDNS_LISTS_DIR=$data/lists MOSDNS_CACHE_DIR=$data/cache
   umask 077
-  {
-    printf 'VM_IP=%s\n' "$(quote_env "$VM_IP")"
-    printf 'VM_CIDR=%s\n' "$(quote_env "$VM_CIDR")"
-    printf 'GATEWAY=%s\n' "$(quote_env "$GATEWAY")"
-    printf 'VM_NAMESERVER=%s\n' "$(quote_env "$VM_NAMESERVER")"
-    printf 'LOCAL_DNS=%s\n' "$(quote_env "$LOCAL_DNS")"
-    printf 'PTR_NETS=%s\n' "$(quote_env "$PTR_NETS")"
-    printf 'BLOCK_AAAA=%s\n' "$(quote_env "$BLOCK_AAAA")"
-    printf 'ENABLE_LAN_ZONE=%s\n' "$(quote_env "$ENABLE_LAN_ZONE")"
-    printf 'MOSDNS_APPLY_PARAMS=%s\n' "$(quote_env "$MOSDNS_APPLY_PARAMS")"
-    printf 'UPDATE_LISTS_INTERVAL=%s\n' "$(quote_env "$UPDATE_LISTS_INTERVAL")"
-    printf 'DOCKER_PARENT=%s\n' "$(quote_env "$DOCKER_PARENT")"
-    printf 'DOCKER_SUBNET=%s\n' "$(quote_env "$DOCKER_SUBNET")"
-    printf 'DOCKER_IP_RANGE=%s\n' "$(quote_env "$DOCKER_IP_RANGE")"
-    printf 'DOCKER_PUBLISH_IP=%s\n' "$(quote_env "$DOCKER_PUBLISH_IP")"
-    printf 'DOCKER_NETWORK=%s\n' "$(quote_env "$DOCKER_NETWORK")"
-    printf 'MOSDNS_CONFIG_DIR=%s\n' "$(quote_env "$MOSDNS_CONFIG_DIR")"
-    printf 'MOSDNS_LISTS_DIR=%s\n' "$(quote_env "$MOSDNS_LISTS_DIR")"
-    printf 'MOSDNS_CACHE_DIR=%s\n' "$(quote_env "$MOSDNS_CACHE_DIR")"
-  } > "$dest"
+  for key in VM_IP VM_CIDR GATEWAY VM_NAMESERVER LOCAL_DNS PTR_NETS BLOCK_AAAA ENABLE_LAN_ZONE \
+    MOSDNS_APPLY_PARAMS UPDATE_LISTS_INTERVAL DOCKER_PARENT DOCKER_SUBNET DOCKER_IP_RANGE \
+    DOCKER_PUBLISH_IP DOCKER_NETWORK MOSDNS_CONFIG_DIR MOSDNS_LISTS_DIR MOSDNS_CACHE_DIR; do
+    value=${!key}
+    case "$value" in
+      *\\*) fail "параметр $key содержит обратную косую черту" ;;
+      *$'\n'*|*$'\r'*) fail "параметр $key содержит перевод строки" ;;
+    esac
+    # Compose интерполирует значения в двойных кавычках, одинарные сохраняют знак доллара.
+    printf "%s='%s'\n" "$key" "${value//\'/\\\'}"
+  done > "$dest"
 }
 
 prepare_docker() {
