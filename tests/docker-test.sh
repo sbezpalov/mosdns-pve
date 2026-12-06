@@ -171,8 +171,27 @@ fi
 ok "отказ при API не на loopback"
 
 # --- docker compose config ----------------------------------------------------
-if ! docker info >/dev/null 2>&1 && ! sudo docker info >/dev/null 2>&1; then
-  printf 'пропуск: docker недоступен, compose config и smoke не запускались\n'
+compose_bin=$WORK/compose-bin
+mkdir -p "$compose_bin"
+cat > "$compose_bin/docker" <<'SH'
+#!/bin/sh
+case "$*" in
+  'compose version') exit 0 ;;
+  'compose '*\ config) printf 'offline-compose\n' ;;
+  *) printf '%s\n' "$*" >> "$DOCKER_CALLS"; exit 1 ;;
+esac
+SH
+printf '#!/bin/sh\nexit 1\n' > "$compose_bin/sudo"
+chmod +x "$compose_bin/docker" "$compose_bin/sudo"
+offline=$(PATH="$compose_bin:$PATH" DOCKER_CALLS="$WORK/docker-calls" \
+  "$ROOT/docker/mosdns-docker.sh" config --params "$WORK/params.env") \
+  || fail "compose config требует доступного демона"
+[ "$offline" = offline-compose ] && [ ! -e "$WORK/docker-calls" ] \
+  || fail "compose config обратился к демону"
+ok "compose config без демона"
+
+if ! docker compose version >/dev/null 2>&1 && ! sudo docker compose version >/dev/null 2>&1; then
+  printf 'пропуск: Docker Compose недоступен, проверка compose-файлов и smoke не запускались\n'
   exit 0
 fi
 
@@ -233,8 +252,11 @@ fi
 # --- сборка и smoke -----------------------------------------------------------
 if docker info >/dev/null 2>&1; then
   DOCKER=(docker)
-else
+elif sudo docker info >/dev/null 2>&1; then
   DOCKER=(sudo docker)
+else
+  printf 'пропуск: демон Docker недоступен, сборка образа и smoke не запускались\n'
+  exit 0
 fi
 name=mosdns-pve-smoke-$$
 net=mosdns-pve-smoke-net-$$

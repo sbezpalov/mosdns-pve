@@ -61,7 +61,7 @@ cp params.env.example params.env
 ./docker/mosdns-docker.sh up        # собрать образ и запустить
 ```
 
-Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск. `--params FILE` задаёт файл параметров.
+Для `config` достаточно клиента Docker с плагином Compose. Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск. `--params FILE` задаёт файл параметров.
 
 ### bridge
 

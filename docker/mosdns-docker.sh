@@ -122,23 +122,25 @@ write_env() {
 }
 
 prepare_docker() {
-  if [ -n "${DOCKER_CMD_READY:-}" ]; then
-    return 0
+  local -a probe=(info)
+  local unavailable='docker недоступен'
+  if [ "$1" = config ]; then
+    probe=(compose version)
+    unavailable='плагин Docker Compose недоступен'
   fi
-  if docker info >/dev/null 2>&1; then
+  if docker "${probe[@]}" >/dev/null 2>&1; then
     DOCKER_BIN=(docker)
-  elif sudo docker info >/dev/null 2>&1; then
+  elif sudo docker "${probe[@]}" >/dev/null 2>&1; then
     DOCKER_BIN=(sudo docker)
   else
-    fail "docker недоступен"
+    fail "$unavailable"
   fi
-  DOCKER_CMD_READY=1
 }
 
 run_compose() {
   local env=$1
   shift
-  prepare_docker
+  prepare_docker "$1"
   "${DOCKER_BIN[@]}" compose \
     --project-directory "$ROOT/docker" \
     --env-file "$env" \
