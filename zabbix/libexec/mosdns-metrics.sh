@@ -1,6 +1,6 @@
 #!/bin/sh
-# Чтение Prometheus-метрик mosdns v5.3.4 только с loopback.
-# Команды: up | metrics | lld
+# Чтение Prometheus-метрик mosdns v5.3.4 только с loopback и состояния списков.
+# Команды: up | metrics | lld | lists
 # URL по умолчанию: http://127.0.0.1:9099/metrics
 # MOSDNS_METRICS_URL допускается лишь для http://127.0.0.1 или http://[::1]
 # и только с путём /metrics (для проверки на другом порту loopback).
@@ -10,6 +10,8 @@ set -eu
 DEFAULT_URL=http://127.0.0.1:9099/metrics
 TIMEOUT=5
 URL=${MOSDNS_METRICS_URL:-$DEFAULT_URL}
+MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
+MOSDNS_NOW=${MOSDNS_NOW:-}
 BODY=
 PAIRS=
 
@@ -27,7 +29,7 @@ trap cleanup EXIT
 trap on_signal INT TERM
 
 usage() {
-  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld' >&2
+  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld|lists' >&2
   exit 2
 }
 
@@ -164,10 +166,102 @@ cmd_lld() {
   printf '%s\n' ']}'
 }
 
+conf_url_enabled() {
+  key=$1
+  conf="$MOSDNS_DIR/update-lists.conf"
+  if [ ! -r "$conf" ]; then
+    printf '%s\n' 0
+    return 0
+  fi
+  awk -v k="$key" '
+    BEGIN { found = 0 }
+    {
+      sub(/\r$/, "")
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      if (line == "" || line ~ /^#/) next
+      sub(/^export[ \t]+/, "", line)
+      eq = index(line, "=")
+      if (eq < 2) next
+      name = substr(line, 1, eq - 1)
+      sub(/[ \t]+$/, "", name)
+      if (name != k) next
+      val = substr(line, eq + 1)
+      sub(/^[ \t]+/, "", val)
+      if (val ~ /^"/) {
+        sub(/^"/, "", val)
+        q = index(val, "\"")
+        if (q > 0) val = substr(val, 1, q - 1)
+      } else if (val ~ /^\047/) {
+        sub(/^\047/, "", val)
+        q = index(val, "\047")
+        if (q > 0) val = substr(val, 1, q - 1)
+      } else {
+        sub(/[ \t]*#.*$/, "", val)
+      }
+      gsub(/^[ \t]+|[ \t]+$/, "", val)
+      found = (val != "" ? 1 : 0)
+    }
+    END { printf "%d\n", found }
+  ' "$conf"
+}
+
+emit_list_json() {
+  json_key=$1
+  file_base=$2
+  enabled=$3
+  use_threat_cache=$4
+  now=$5
+
+  path="$MOSDNS_DIR/lists/$file_base.txt"
+  age_path=$path
+  if [ "$use_threat_cache" -eq 1 ] && [ -f "$MOSDNS_DIR/lists/.threat-cache/$file_base.txt" ] && [ -r "$MOSDNS_DIR/lists/.threat-cache/$file_base.txt" ]; then
+    age_path="$MOSDNS_DIR/lists/.threat-cache/$file_base.txt"
+  fi
+
+  present=0
+  rules=0
+  age=0
+  if [ -f "$path" ] && [ -r "$path" ]; then
+    present=1
+    rules=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$path")
+    mtime=$(stat -c %Y "$age_path" 2>/dev/null || printf '%s' "$now")
+    case $mtime in
+      ''|*[!0-9]*) mtime=$now ;;
+    esac
+    age=$((now - mtime))
+    [ "$age" -ge 0 ] || age=0
+  fi
+
+  printf '"%s":{"present":%s,"enabled":%s,"rules":%s,"age_sec":%s}' \
+    "$json_key" "$present" "$enabled" "$rules" "$age"
+}
+
+cmd_lists() {
+  now=$MOSDNS_NOW
+  case $now in
+    ''|*[!0-9]*) now=$(date +%s) ;;
+  esac
+  td_enabled=$(conf_url_enabled THREAT_DOMAIN_URLS)
+  ti_enabled=$(conf_url_enabled THREAT_IP_URLS)
+  printf '{"lists":{'
+  emit_list_json ru_domains ru-domains 1 0 "$now"
+  printf ','
+  emit_list_json ads_domains ads-domains 1 0 "$now"
+  printf ','
+  emit_list_json geoip_ru geoip-ru 1 0 "$now"
+  printf ','
+  emit_list_json threat_domains threat-domains "$td_enabled" 1 "$now"
+  printf ','
+  emit_list_json threat_ips threat-ips "$ti_enabled" 1 "$now"
+  printf '}}\n'
+}
+
 [ "$#" -eq 1 ] || usage
 case $1 in
   up|health) cmd_up ;;
   metrics) cmd_metrics ;;
   lld) cmd_lld ;;
+  lists) cmd_lists ;;
   *) usage ;;
 esac

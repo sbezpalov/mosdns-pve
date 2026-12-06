@@ -8,14 +8,15 @@ zabbix_export:
       template: 'Mosdns PVE by Zabbix agent 2'
       name: 'Mosdns PVE by Zabbix agent 2'
       description: |
-        Мониторинг mosdns v5.3.4 и гостя Alpine агентом Zabbix 2.
+        Мониторинг mosdns v5.3.4, списков маршрутизации/TI-фидов и гостя Alpine агентом Zabbix 2.
         Мастер-элемент mosdns.metrics забирает текст Prometheus с
         http://127.0.0.1:9099/metrics на самом хосте. Сервер Zabbix к порту 9099 не ходит.
+        Мастер-элемент mosdns.lists собирает размеры и возраст списков в /etc/mosdns/lists/.
         Имена рядов сверены с исходниками mosdns тега v5.3.4.
         Элементы Docker выключены: их включают на варианте compose вместе с макросом {$MOSDNS.DOCKER.MONITOR}.
       vendor:
         name: mosdns-pve
-        version: 7.0-1
+        version: 7.0-2
       groups:
         - name: Templates/Applications
       tags:
@@ -567,6 +568,258 @@ zabbix_export:
               description: 'Макрос {$MOSDNS.DOCKER.MONITOR} равен 1, а docker.ping вернул 0. Нужны сокет unix:///var/run/docker.sock и группа docker у пользователя zabbix.'
               manual_close: 'YES'
 
+        - uuid: 7b4c9e10a2f34d81b560c0de00000001
+          name: 'mosdns: состояние списков (JSON)'
+          key: 'mosdns.lists'
+          delay: '{$MOSDNS.LISTS.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'UserParameter mosdns.lists. JSON с числом правил, признаком включения и возрастом списков /etc/mosdns/lists/*.txt (для TI-фидов возраст берётся по .threat-cache).'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000002
+          name: 'mosdns: число правил ru-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.ru_domains.rules'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число активных записей в /etc/mosdns/lists/ru-domains.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.ru_domains.rules
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000011
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ru_domains.rules)=0'
+              name: 'mosdns: список ru-domains пуст или отсутствует'
+              priority: WARNING
+              description: 'Файл /etc/mosdns/lists/ru-domains.txt пуст или отсутствует.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000003
+          name: 'mosdns: возраст ru-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.ru_domains.age'
+          delay: '0'
+          value_type: UNSIGNED
+          units: 's'
+          description: 'Время с последнего обновления /etc/mosdns/lists/ru-domains.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.ru_domains.age_sec
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000012
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ru_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
+              name: 'mosdns: список ru-domains устарел'
+              priority: WARNING
+              description: 'Список ru-domains.txt не обновлялся дольше {$MOSDNS.LISTS.STALE.SEC} с.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000004
+          name: 'mosdns: число правил ads-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.ads_domains.rules'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число активных записей в /etc/mosdns/lists/ads-domains.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.ads_domains.rules
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000013
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.rules)=0'
+              name: 'mosdns: список ads-domains пуст или отсутствует'
+              priority: WARNING
+              description: 'Файл /etc/mosdns/lists/ads-domains.txt пуст или отсутствует.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000005
+          name: 'mosdns: возраст ads-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.ads_domains.age'
+          delay: '0'
+          value_type: UNSIGNED
+          units: 's'
+          description: 'Время с последнего обновления /etc/mosdns/lists/ads-domains.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.ads_domains.age_sec
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000014
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
+              name: 'mosdns: список ads-domains устарел'
+              priority: WARNING
+              description: 'Список ads-domains.txt не обновлялся дольше {$MOSDNS.LISTS.STALE.SEC} с.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000006
+          name: 'mosdns: число правил geoip-ru'
+          type: DEPENDENT
+          key: 'mosdns.lists.geoip_ru.rules'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число активных записей в /etc/mosdns/lists/geoip-ru.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.geoip_ru.rules
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000015
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.geoip_ru.rules)=0'
+              name: 'mosdns: список geoip-ru пуст или отсутствует'
+              priority: WARNING
+              description: 'Файл /etc/mosdns/lists/geoip-ru.txt пуст или отсутствует.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000007
+          name: 'mosdns: возраст geoip-ru'
+          type: DEPENDENT
+          key: 'mosdns.lists.geoip_ru.age'
+          delay: '0'
+          value_type: UNSIGNED
+          units: 's'
+          description: 'Время с последнего обновления /etc/mosdns/lists/geoip-ru.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.geoip_ru.age_sec
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000016
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.geoip_ru.age)>{$MOSDNS.LISTS.STALE.SEC}'
+              name: 'mosdns: список geoip-ru устарел'
+              priority: WARNING
+              description: 'Список geoip-ru.txt не обновлялся дольше {$MOSDNS.LISTS.STALE.SEC} с.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000008
+          name: 'mosdns: TI-фид threat-domains включён'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_domains.enabled'
+          delay: '0'
+          value_type: UNSIGNED
+          description: '1, если в /etc/mosdns/update-lists.conf задан THREAT_DOMAIN_URLS.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_domains.enabled
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000009
+          name: 'mosdns: число правил threat-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_domains.rules'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число активных записей в /etc/mosdns/lists/threat-domains.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_domains.rules
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000017
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.rules)=0'
+              name: 'mosdns: TI-фид threat-domains включён, но пуст'
+              priority: WARNING
+              description: 'THREAT_DOMAIN_URLS задан, но в threat-domains.txt нет правил.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de0000000a
+          name: 'mosdns: возраст threat-domains'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_domains.age'
+          delay: '0'
+          value_type: UNSIGNED
+          units: 's'
+          description: 'Возраст доменного TI-фида (по .threat-cache/threat-domains.txt или lists/threat-domains.txt).'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_domains.age_sec
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000018
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.age)>{$MOSDNS.THREAT.STALE.SEC}'
+              name: 'mosdns: TI-фид threat-domains устарел'
+              priority: WARNING
+              description: 'Доменный TI-фид не обновлялся успешно дольше {$MOSDNS.THREAT.STALE.SEC} с.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de0000000b
+          name: 'mosdns: TI-фид threat-ips включён'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_ips.enabled'
+          delay: '0'
+          value_type: UNSIGNED
+          description: '1, если в /etc/mosdns/update-lists.conf задан THREAT_IP_URLS.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_ips.enabled
+
+        - uuid: 7b4c9e10a2f34d81b560c0de0000000c
+          name: 'mosdns: число правил threat-ips'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_ips.rules'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число активных записей в /etc/mosdns/lists/threat-ips.txt.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_ips.rules
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000019
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.rules)=0'
+              name: 'mosdns: TI-фид threat-ips включён, но пуст'
+              priority: WARNING
+              description: 'THREAT_IP_URLS задан, но в threat-ips.txt нет правил.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de0000000d
+          name: 'mosdns: возраст threat-ips'
+          type: DEPENDENT
+          key: 'mosdns.lists.threat_ips.age'
+          delay: '0'
+          value_type: UNSIGNED
+          units: 's'
+          description: 'Возраст IP TI-фида (по .threat-cache/threat-ips.txt или lists/threat-ips.txt).'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.threat_ips.age_sec
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de0000001a
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.age)>{$MOSDNS.THREAT.STALE.SEC}'
+              name: 'mosdns: TI-фид threat-ips устарел'
+              priority: WARNING
+              description: 'IP TI-фид не обновлялся успешно дольше {$MOSDNS.THREAT.STALE.SEC} с.'
+              manual_close: 'YES'
+
       discovery_rules:
         - uuid: 54a2e27c37994445aedd327df91ec4a8
           name: 'mosdns: upstream discovery'
@@ -753,6 +1006,15 @@ zabbix_export:
         - macro: '{$MOSDNS.DOCKER.NAME.MATCHES}'
           value: '^/?mosdns(-pve)?$'
           description: 'Регулярное выражение LLD для имени контейнера.'
+        - macro: '{$MOSDNS.LISTS.INTERVAL}'
+          value: '15m'
+          description: 'Интервал опроса состояния списков и TI-фидов (mosdns.lists).'
+        - macro: '{$MOSDNS.LISTS.STALE.SEC}'
+          value: '259200'
+          description: 'Порог устаревания базовых списков (ru-domains, ads-domains, geoip-ru), секунды.'
+        - macro: '{$MOSDNS.THREAT.STALE.SEC}'
+          value: '172800'
+          description: 'Порог устаревания включённых TI-фидов (threat-domains, threat-ips), секунды.'
       valuemaps:
         - uuid: 9442e3095efc4ece963da9ce9fa8c6a8
           name: 'Mosdns service state'
