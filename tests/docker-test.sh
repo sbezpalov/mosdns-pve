@@ -227,10 +227,13 @@ assert env["VM_IP"] == "10.1.2.53"
 PY
 ok "compose config macvlan"
 
-literal_data="$WORK/space's \${MOSDNS_TEST_COMPONENT}"
-MOSDNS_DOCKER_DATA="$literal_data" MOSDNS_TEST_COMPONENT=unexpected \
-  "$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env" > "$WORK/bridge.yml"
-python3 - "$WORK/bridge.yml" "$literal_data" <<'PY'
+relative_data="./space's \${MOSDNS_TEST_COMPONENT}"
+(
+  cd "$WORK"
+  MOSDNS_DOCKER_DATA="$relative_data" MOSDNS_TEST_COMPONENT=unexpected \
+    "$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env"
+) > "$WORK/bridge.yml"
+python3 - "$WORK/bridge.yml" "$WORK/$relative_data" <<'PY'
 import sys
 from pathlib import Path
 import yaml

@@ -80,6 +80,7 @@ docker compose --project-directory docker -f docker/docker-compose.bridge.yml up
 ## Тома
 
 Каталоги создаёт `mosdns-docker.sh` рядом с compose-файлом. В git они не входят.
+Переменная `MOSDNS_DOCKER_DATA` переопределяет этот каталог. Относительный путь отсчитывается от рабочего каталога команды.
 
 | Каталог | В контейнере | Что хранит |
 |---|---|---|

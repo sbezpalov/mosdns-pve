@@ -71,7 +71,19 @@ derive_docker_network() {
 }
 
 data_root() {
-  printf '%s\n' "${MOSDNS_DOCKER_DATA:-$ROOT/docker/data}"
+  local data=${MOSDNS_DOCKER_DATA:-$ROOT/docker/data}
+  case "$data" in
+    *$'\n'*|*$'\r'*) fail "путь MOSDNS_DOCKER_DATA содержит перевод строки" ;;
+  esac
+  case "$OSTYPE" in
+    msys*|cygwin*) cygpath -am -- "$data" ;;
+    *)
+      case "$data" in
+        /*) printf '%s\n' "$data" ;;
+        *) printf '%s/%s\n' "$PWD" "$data" ;;
+      esac
+      ;;
+  esac
 }
 
 compose_file() {
