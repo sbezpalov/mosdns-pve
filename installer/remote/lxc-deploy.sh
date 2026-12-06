@@ -57,8 +57,8 @@ if pct status "$CTID" >/dev/null 2>&1 || qm status "$CTID" >/dev/null 2>&1; then
   fail "идентификатор $CTID уже занят (контейнером или VM). Удаление автоматически не выполняется."
 fi
 
-pvesm status --content images 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$STORAGE" \
-  || fail "активное хранилище '$STORAGE' не найдено (pvesm status)"
+pvesm status --content rootdir 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$STORAGE" \
+  || fail "в активном хранилище '$STORAGE' нет типа rootdir для корневого тома LXC"
 pvesm status --content vztmpl 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$VZTMPL_STORAGE" \
   || fail "в активном хранилище '$VZTMPL_STORAGE' нет типа vztmpl (туда pveam кладёт шаблон Alpine)"
 
