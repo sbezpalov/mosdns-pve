@@ -11,7 +11,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,8 +65,10 @@ jobs:
           python3 -B tests/zabbix-template-test.py
           bash tests/installer-remote-test.sh
           bash tests/gen-self-signed-cert-test.sh
-          # Сборка образа — локально (tests/docker-test.sh без этой переменной).
-          MOSDNS_DOCKER_SMOKE=0 bash tests/docker-test.sh
+      - name: Test Docker image
+        env:
+          MOSDNS_DOCKER_SMOKE: '1'
+        run: bash tests/docker-test.sh
       - name: Check PowerShell installer
         shell: pwsh
         run: ./tests/installer-powershell-test.ps1

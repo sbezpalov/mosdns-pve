@@ -379,6 +379,7 @@ VM с 512 МБ памяти работает с запасом; диск 2 ГБ 
 ## Проверки при разработке
 
 GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerShell-установщик, Go-модуль `mcp/`, запускает офлайн-тесты и прогоняет DNS на mosdns v5.3.4 с закреплённой SHA-256.
+Задание Linux также собирает Docker-образ и проверяет DNS, изоляцию API, остановку и повторный запуск контейнера.
 На Windows и macOS CI проверяет переносимые Python-тесты и MCP. На Windows CI дополнительно запускает установщик в Windows PowerShell 5.1 и PowerShell 7, на macOS включает детектор гонок Go.
 Те же проверки можно запускать локально.
 
@@ -401,6 +402,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 
 Для офлайн-проверок под Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, а для `mcp/` — Go 1.25. На Windows DNS-тест можно
 запускать напрямую с `mosdns.exe`, а shell-тесты запускать через Git Bash с `python3` и `jq` в PATH.
+`MOSDNS_DOCKER_SMOKE=0` оставляет только проверки конфигурации. В CI `MOSDNS_DOCKER_SMOKE=1` требует доступные Docker Engine и Compose.
 В Git Bash без `flock` тесты замен и отката используют подставную блокировку. Реальная блокировка проверяется под Linux.
 Для `build-template.sh` на PVE и его офлайн-теста нужен Perl с модулем `JSON::PP`. Команда `perl -MJSON::PP -e 1` проверяет доступность модуля.
 

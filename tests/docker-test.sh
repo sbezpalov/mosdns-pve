@@ -1,10 +1,11 @@
 #!/bin/bash
 # Офлайн-проверки варианта Docker и, если демон доступен, сборка образа и smoke.
-# MOSDNS_DOCKER_SMOKE=0 пропускает сборку даже при работающем docker.
+# MOSDNS_DOCKER_SMOKE=0 пропускает сборку, 1 требует рабочий Docker и Compose.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
+smoke=${MOSDNS_DOCKER_SMOKE:-auto}
 trap 'rm -rf -- "$WORK"' EXIT
 
 # shellcheck source=tests/lib-python.sh
@@ -196,6 +197,7 @@ fi
 ok "compose config без демона"
 
 if ! docker compose version >/dev/null 2>&1 && ! sudo docker compose version >/dev/null 2>&1; then
+  [ "$smoke" != 1 ] || fail "для проверки образа требуется Docker Compose"
   printf 'пропуск: Docker Compose недоступен, проверка compose-файлов и smoke не запускались\n'
   exit 0
 fi
@@ -263,7 +265,7 @@ assert volumes == {
 PY
 ok "compose config bridge"
 
-if [ "${MOSDNS_DOCKER_SMOKE:-1}" = 0 ]; then
+if [ "$smoke" = 0 ]; then
   printf 'пропуск: MOSDNS_DOCKER_SMOKE=0\n'
   exit 0
 fi
@@ -274,6 +276,7 @@ if docker info >/dev/null 2>&1; then
 elif sudo docker info >/dev/null 2>&1; then
   DOCKER=(sudo docker)
 else
+  [ "$smoke" != 1 ] || fail "для проверки образа требуется работающий Docker Engine"
   printf 'пропуск: демон Docker недоступен, сборка образа и smoke не запускались\n'
   exit 0
 fi
