@@ -323,7 +323,24 @@ setup_fake_guest() {
 }
 
 setup_fake_guest
-dry_guest=$(PATH="$guest_bin:$PATH" sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$kit_sha" --dry-run)
+# Только наблюдаем пути, с которыми работают команды, используя обычный архив комплекта.
+# shellcheck disable=SC2329  # Подстановки вызываются из дочернего Bash.
+archive_plan() (
+  export HASH_PATH="$WORK/archive-hashed" TAR_PATHS="$WORK/archive-reads"
+  : > "$TAR_PATHS"
+  sha256sum() { printf '%s\n' "$1" > "$HASH_PATH"; command sha256sum "$@"; }
+  tar() { printf '%s\n' "$2" >> "$TAR_PATHS"; command tar "$@"; }
+  export -f sha256sum tar
+  plan=$(PATH="$guest_bin:$PATH" bash "$1" "$2" "$kit_tgz" --sha256 "$kit_sha" --dry-run) || fail "не удалось построить план для $1"
+  snapshot=$(cat "$HASH_PATH")
+  [ -n "$snapshot" ] && [ "$snapshot" != "$kit_tgz" ] || fail "SHA-256 должен проверять приватную копию архива"
+  printf '%s\n' "$snapshot" "$snapshot" | cmp -s - "$TAR_PATHS" || fail "список и распаковка должны читать проверенную копию архива"
+  printf '%s\n' "$plan"
+)
+
+dry_local=$(archive_plan "$ROOT/vm/upgrade-kit.sh" --from)
+printf '%s\n' "$dry_local" | grep -Fq 'Итого [dry-run]:' || fail "mosdns-upgrade --dry-run не напечатал итог"
+dry_guest=$(archive_plan "$ROOT/installer/remote/guest-upgrade.sh" --archive)
 printf '%s\n' "$dry_guest" | grep -Fq 'Итого [dry-run]:' || fail "guest-upgrade --dry-run не напечатал итог"
 grep -Fxq '# old ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "guest-upgrade --dry-run изменил mosdns-ctl"
 [ ! -e "$MOSDNS_SBIN_DIR/mosdns-upgrade" ] || fail "guest-upgrade --dry-run установил mosdns-upgrade"

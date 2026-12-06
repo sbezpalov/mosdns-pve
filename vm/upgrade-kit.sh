@@ -145,14 +145,16 @@ if [ -d "$from" ]; then
   [ -z "$sha256_want" ] || die "--sha256 применим только к архиву, не к каталогу"
   SRC=$(cd -- "$from" && pwd)
 elif [ -f "$from" ]; then
-  need_cmd tar sha256sum
+  need_cmd tar sha256sum cp
+  snapshot=$WORK/kit.tar.gz
+  cp -- "$from" "$snapshot" || die "не удалось скопировать архив: $from"
   if [ -n "$sha256_want" ]; then
-    have=$(sha256sum "$from")
+    have=$(sha256sum "$snapshot")
     have=${have%% *}
     [ "$have" = "$sha256_want" ] || die "SHA-256 архива не совпадает: ожидалось $sha256_want, получено $have"
     log "SHA-256 архива совпадает ($have)"
   fi
-  if ! tar -tzf "$from" > "$WORK/tar.list"; then
+  if ! tar -tzf "$snapshot" > "$WORK/tar.list"; then
     die "не удалось прочитать архив: $from"
   fi
   if awk '
@@ -165,7 +167,7 @@ elif [ -f "$from" ]; then
     die "архив содержит небезопасные пути (/ или ..): $from"
   fi
   mkdir -p "$WORK/extract"
-  tar -xzf "$from" -C "$WORK/extract" || die "ошибка распаковки архива $from"
+  tar -xzf "$snapshot" -C "$WORK/extract" || die "ошибка распаковки архива $from"
   if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/update-lists.sh" ]; then
     SRC=$WORK/extract
   else

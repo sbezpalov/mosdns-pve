@@ -1,6 +1,6 @@
 #!/bin/sh
 # Запускается внутри VM/LXC для безопасного обновления комплекта через vm/upgrade-kit.sh из архива.
-# Проверяет SHA-256 и пути архива до распаковки, затем вызывает vm/upgrade-kit.sh с --from и --sha256.
+# Проверяет приватную копию архива, затем передаёт распакованный комплект в vm/upgrade-kit.sh.
 set -eu
 umask 077
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
@@ -59,12 +59,7 @@ printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' \
   || die "SHA-256 должен содержать 64 шестнадцатеричных символа"
 sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
 
-need_cmd sha256sum tar awk mktemp
-
-have=$(sha256sum "$archive")
-have=${have%% *}
-have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
-[ "$have" = "$sha256_want" ] || die "SHA-256 архива не совпадает: ожидалось $sha256_want, получено $have"
+need_cmd sha256sum tar awk mktemp cp
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-guest-upgrade.XXXXXX")
 cleanup() {
@@ -74,7 +69,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if ! tar -tzf "$archive" > "$WORK/tar.list"; then
+snapshot=$WORK/kit.tar.gz
+cp -- "$archive" "$snapshot" || die "не удалось скопировать архив: $archive"
+have=$(sha256sum "$snapshot")
+have=${have%% *}
+have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
+[ "$have" = "$sha256_want" ] || die "SHA-256 архива не совпадает: ожидалось $sha256_want, получено $have"
+printf 'SHA-256 архива совпадает (%s)\n' "$have" >&2
+
+if ! tar -tzf "$snapshot" > "$WORK/tar.list"; then
   die "не удалось прочитать список файлов архива: $archive"
 fi
 
@@ -89,7 +92,7 @@ else
 fi
 
 mkdir -p "$WORK/extract"
-tar -xzf "$archive" -C "$WORK/extract" || die "ошибка распаковки архива: $archive"
+tar -xzf "$snapshot" -C "$WORK/extract" || die "ошибка распаковки архива: $archive"
 
 KIT=
 if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/vm/upgrade-kit.sh" ]; then
@@ -113,7 +116,7 @@ fi
 [ -f "$KIT/vm/common.sh" ] && [ ! -L "$KIT/vm/common.sh" ] \
   || die "в архиве некорректный файл vm/common.sh"
 
-set -- --from "$archive" --sha256 "$sha256_want"
+set -- --from "$KIT"
 [ "$dry_run" = "1" ] && set -- "$@" --dry-run
 [ "$keep_config" = "1" ] && set -- "$@" --keep-config
 [ "$with_zabbix" = "1" ] && set -- "$@" --with-zabbix
