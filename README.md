@@ -393,7 +393,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика (`dns-check.sh`, `decode-user-data.sh`, `prepare-kit.sh`, `qm-query.sh`, `lxc-query.sh`, `probe-guest.sh`, `guest-upgrade.sh`, `guest-verify.sh`) |
 | `pwsh -NoProfile -File tests/installer-powershell-test.ps1` | Синтаксис, кодировку, `-DryRun`, SHA-256 и изоляцию временных каталогов установщика |
-| `bash tests/docker-test.sh` | Docker: shellcheck, hadolint, render из `params.env`, API на `127.0.0.1:9099`, `docker compose config`; при доступном демоне — сборка образа и smoke |
+| `bash tests/docker-test.sh` | Рендеринг и итоговая конфигурация Compose. При доступном демоне тест собирает образ с отдельным тегом, проверяет DNS из соседнего контейнера и доступность API только на loopback |
 | `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |
 

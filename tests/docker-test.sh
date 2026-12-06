@@ -277,22 +277,20 @@ else
   printf 'пропуск: демон Docker недоступен, сборка образа и smoke не запускались\n'
   exit 0
 fi
-name=mosdns-pve-smoke-$$
-net=mosdns-pve-smoke-net-$$
+run_id=${WORK##*.}
+name=mosdns-pve-smoke-$run_id
+net=$name-net
+image=mosdns-pve-smoke:$run_id
 cleanup_smoke() {
-  "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" rm -fv "$name" >/dev/null 2>&1 || true
   "${DOCKER[@]}" network rm "$net" >/dev/null 2>&1 || true
-  # Файлы тома принадлежат uid 10053, обычный rm их не удалит.
-  if [ -d "${WORK:-}/smoke" ]; then
-    rm -rf "$WORK/smoke" 2>/dev/null || sudo rm -rf "$WORK/smoke" || true
-  fi
+  "${DOCKER[@]}" image rm "$image" >/dev/null 2>&1 || true
 }
 trap 'cleanup_smoke; rm -rf -- "$WORK"' EXIT
 
-"${DOCKER[@]}" build -f "$ROOT/docker/Dockerfile" -t mosdns-pve:5.3.4 "$ROOT"
-"${DOCKER[@]}" network create "$net" >/dev/null
-mkdir -p "$WORK/smoke/config" "$WORK/smoke/lists" "$WORK/smoke/cache"
-"${DOCKER[@]}" run -d --name "$name" \
+"${DOCKER[@]}" build -f "$ROOT/docker/Dockerfile" -t "$image" "$ROOT"
+"${DOCKER[@]}" network create --internal "$net" >/dev/null
+"${DOCKER[@]}" run -d --pull never --name "$name" \
   --network "$net" \
   --cap-drop ALL \
   --cap-add NET_BIND_SERVICE \
@@ -307,10 +305,10 @@ mkdir -p "$WORK/smoke/config" "$WORK/smoke/lists" "$WORK/smoke/cache"
   -e ENABLE_LAN_ZONE=no \
   -e MOSDNS_APPLY_PARAMS=always \
   -e UPDATE_LISTS_INTERVAL=0 \
-  -v "$WORK/smoke/config:/etc/mosdns" \
-  -v "$WORK/smoke/lists:/etc/mosdns/lists" \
-  -v "$WORK/smoke/cache:/var/lib/mosdns" \
-  mosdns-pve:5.3.4 >/dev/null
+  --mount type=volume,dst=/etc/mosdns \
+  --mount type=volume,dst=/etc/mosdns/lists \
+  --mount type=volume,dst=/var/lib/mosdns \
+  "$image" >/dev/null
 
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -347,11 +345,18 @@ fi
 
 cip=$("${DOCKER[@]}" inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
 [ -n "$cip" ] || fail "у контейнера нет IPv4-адреса"
-command -v dig >/dev/null 2>&1 || fail "для smoke нужен dig на хосте"
-host_dns=$(dig +time=2 +tries=1 +short "@${cip}" dns.home.arpa A) || fail "dig с хоста на $cip не выполнился"
-[ "$host_dns" = 192.0.2.53 ] || fail "dns.home.arpa с хоста на адрес контейнера: '$host_dns'"
-# API на адресе контейнера не слушает: соединение отклоняется, а не отдаёт метрики.
-if curl -4 -fsS --max-time 2 "http://${cip}:9099/metrics" >/dev/null 2>&1; then
-  fail "API открыт на адресе контейнера $cip, а не только на loopback"
-fi
-ok "smoke: запрос и /metrics изнутри, DNS на адресе контейнера, API только на loopback"
+# shellcheck disable=SC2016  # Переменные раскрывает shell соседнего контейнера.
+"${DOCKER[@]}" run --rm --pull never --network "$net" --cap-drop ALL --entrypoint /bin/sh "$image" -ec '
+  for transport in +notcp +tcp; do
+    answer=$(dig "$transport" +time=2 +tries=1 +short "@$1" dns.home.arpa A)
+    if [ "$answer" != 192.0.2.53 ]; then
+      printf "DNS из соседнего контейнера (%s): %s\n" "$transport" "$answer" >&2
+      exit 1
+    fi
+  done
+  if curl --noproxy "*" --proto "=http" -sS --max-time 2 "http://$1:9099/metrics" >/dev/null 2>&1; then
+    printf "API доступен из соседнего контейнера\n" >&2
+    exit 1
+  fi
+' peer "$cip"
+ok "smoke: DNS по UDP/TCP из соседнего контейнера и API только на loopback"
