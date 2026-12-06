@@ -184,4 +184,21 @@ grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "о�
 [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат при SERVFAIL не удалил ad-zones.txt"
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате после SERVFAIL"
 
+# 7. Другой процесс успел обновить файлы перед получением блокировки.
+setup_vm
+mkdir -p "$WORK/lock-bin"
+cat > "$WORK/lock-bin/flock" <<'SH'
+#!/bin/sh
+set -eu
+sed 's/10\.10\.10\.53:53/10.10.10.54:53/g' "$MOSDNS_DIR/config.yaml" > "$MOSDNS_DIR/config.new"
+mv "$MOSDNS_DIR/config.new" "$MOSDNS_DIR/config.yaml"
+printf 'domain:fresh.example\n' > "$MOSDNS_DIR/lists/threat-domains.txt"
+SH
+chmod +x "$WORK/lock-bin/flock"
+PATH="$WORK/lock-bin:$PATH" upgrade --from "$ROOT"
+grep -Fxq 'domain:fresh.example' "$MOSDNS_DIR/lists/threat-domains.txt" \
+  || fail "план обновления затёр список, созданный до получения блокировки"
+[ "$(grep -c 'listen: "10.10.10.54:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] \
+  || fail "план обновления вернул прежний listen после получения блокировки"
+
 printf 'Проверка безопасного обновления комплекта пройдена.\n'
