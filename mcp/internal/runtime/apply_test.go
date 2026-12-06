@@ -122,3 +122,55 @@ func TestLastGoodAndPruneBackups(t *testing.T) {
 		t.Fatalf("ожидалось 2 копии после PruneBackups, получено %d", kept)
 	}
 }
+
+func TestLastGoodSurvivesInterruptedRotation(t *testing.T) {
+	dir := t.TempDir()
+	hosts := filepath.Join(dir, "hosts-home.txt")
+	writeHosts := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(hosts, []byte(value), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreHosts := func(want string) {
+		t.Helper()
+		ok, err := RestoreLastGood(dir)
+		if err != nil || !ok {
+			t.Fatalf("RestoreLastGood: %v %v", ok, err)
+		}
+		body, err := os.ReadFile(hosts)
+		if err != nil || string(body) != want {
+			t.Fatalf("восстановлены %q, ожидалось %q: %v", body, want, err)
+		}
+	}
+	const old = "dns.home.arpa 10.10.10.53\n"
+	const updated = "dns.home.arpa 10.10.10.54\n"
+	writeHosts(old)
+	if err := SaveLastGood(dir); err != nil {
+		t.Fatal(err)
+	}
+	// Эмулируем прерывание между двумя переименованиями каталога снимка.
+	active := filepath.Join(dir, ".mcp-backup", "last-good")
+	if err := os.Rename(active, active+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(active+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHosts(updated)
+	restoreHosts(old)
+
+	writeHosts(updated)
+	if err := SaveLastGood(dir); err != nil {
+		t.Fatal(err)
+	}
+	writeHosts(old)
+	restoreHosts(updated)
+	if err := SaveLastGood(dir); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := os.ReadFile(filepath.Join(active+".previous", "hosts-home.txt"))
+	if err != nil || string(previous) != updated {
+		t.Fatalf("предыдущий снимок %q, ожидалось %q: %v", previous, updated, err)
+	}
+}

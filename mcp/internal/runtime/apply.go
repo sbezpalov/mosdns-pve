@@ -128,6 +128,7 @@ func Rollback(dir string, backups map[string]string) error {
 }
 
 // SaveLastGood сохраняет снимок подтверждённой рабочей конфигурации в .mcp-backup/last-good.
+// Вызывающий удерживает Lock(dir) до завершения ротации снимков.
 func SaveLastGood(dir string) error {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
 	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
@@ -135,14 +136,17 @@ func SaveLastGood(dir string) error {
 	}
 	staging := filepath.Join(backupRoot, "last-good.tmp")
 	final := filepath.Join(backupRoot, "last-good")
-	_ = os.RemoveAll(staging)
-	if err := os.MkdirAll(staging, 0o700); err != nil {
+	previous := final + ".previous"
+	if err := os.RemoveAll(staging); err != nil {
 		return err
 	}
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
 	for _, rel := range Editable() {
 		src, err := safePath(dir, rel)
 		if err != nil {
-			_ = os.RemoveAll(staging)
 			return err
 		}
 		data, err := os.ReadFile(src)
@@ -150,32 +154,42 @@ func SaveLastGood(dir string) error {
 			if os.IsNotExist(err) {
 				continue
 			}
-			_ = os.RemoveAll(staging)
 			return err
 		}
 		dst := filepath.Join(staging, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			_ = os.RemoveAll(staging)
 			return err
 		}
 		if err := store.WriteAtomic(dst, data, store.FileMode(src)); err != nil {
-			_ = os.RemoveAll(staging)
 			return err
 		}
 	}
-	_ = os.RemoveAll(final)
-	if err := os.Rename(staging, final); err != nil {
-		_ = os.RemoveAll(staging)
+	if info, err := os.Lstat(final); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("снимок %s должен быть каталогом", final)
+		}
+		if err := os.RemoveAll(previous); err != nil {
+			return err
+		}
+		if err := os.Rename(final, previous); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return nil
+	return os.Rename(staging, final)
 }
 
 // RestoreLastGood восстанавливает последнюю подтверждённую конфигурацию из .mcp-backup/last-good.
+// Если ротация прервалась, снимок сохраняется в .mcp-backup/last-good.previous.
 // Возвращает false, если подтверждённого снимка ещё нет.
 func RestoreLastGood(dir string) (bool, error) {
 	final := filepath.Join(dir, ".mcp-backup", "last-good")
-	info, err := os.Stat(final)
+	info, err := os.Lstat(final)
+	if os.IsNotExist(err) {
+		final += ".previous"
+		info, err = os.Lstat(final)
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
