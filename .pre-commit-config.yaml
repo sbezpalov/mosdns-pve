@@ -14,7 +14,7 @@ repos:
     hooks:
       - id: yamllint
         args: [-c, .yamllint.yaml]
-        files: ^(config\.yaml|mosdns/conf\.d/.*\.yaml|tests/.*\.yaml|zabbix/templates/.*\.yaml|docker/docker-compose.*\.yml|\.github/workflows/.*\.yml|\.pre-commit-config\.yaml|\.yamllint\.yaml)$
+        files: ^(config\.yaml|mosdns/conf\.d/.*\.yaml|tests/.*\.yaml|zabbix/templates/.*\.yaml|docker/docker-compose.*\.yml|\.github/workflows/.*\.yml|\.github/dependabot\.yml|\.github/ISSUE_TEMPLATE/.*\.yml|\.pre-commit-config\.yaml|\.yamllint\.yaml)$
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1

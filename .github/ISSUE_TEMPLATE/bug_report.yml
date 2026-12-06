@@ -1,0 +1,46 @@
+name: Сообщить об ошибке
+description: Описать проблему в работе mosdns-pve, установщика, MCP или Zabbix
+title: '[bug]: '
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Перед отправкой убедитесь, что вы удалили из логов и конфигов **секреты**: `params.env`,
+        приватные SSH-ключи, Bearer-токены (`threat-feed.token`, `MOSDNS_MCP_TOKEN`), PSK Zabbix
+        и персональные домены из querylog.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Компонент
+      options:
+        - VM / PVE скрипты (build-template.sh, deploy-clone.sh)
+        - Скрипты VM (update-lists.sh, mosdns-ctl, mosdns-upgrade, TI-фиды)
+        - Установщик Windows / LXC (Install-MosdnsPve.ps1)
+        - MCP-сервер (mcp/)
+        - Мониторинг Zabbix (zabbix/)
+        - Docker (docker/)
+        - Документация
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Окружение и версии
+      description: Версия mosdns-pve (тег или коммит), Proxmox VE, Alpine, Windows PowerShell
+      placeholder: 'например: main, PVE 9.2.32, Alpine 3.25.0, mosdns v5.3.4'
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Что произошло и как воспроизвести
+      description: Шаги воспроизведения, ожидаемое и фактическое поведение
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Обезличенный вывод / логи (без секретов)
+      render: shell

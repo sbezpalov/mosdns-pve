@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
+
+      - name: Build mosdns-pve kit archive
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME}
+          if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+            echo "Тег $tag не соответствует SemVer (vX.Y.Z)" >&2
+            exit 1
+          fi
+          ver=${tag#v}
+          mkdir -p dist
+          stage=$(mktemp -d)
+          smoke=$(mktemp -d)
+          trap 'rm -rf -- "$stage" "$smoke"' EXIT
+
+          pkg="$stage/mosdns-pve-$ver"
+          mkdir -p "$pkg"
+          cp -a LICENSE README.md SECURITY.md CHANGELOG.md \
+            build-template.sh deploy-clone.sh update-lists.sh \
+            config.yaml params.env.example \
+            lib cloud-init mosdns vm installer zabbix docker "$pkg/"
+          find "$pkg" -depth \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name 'params.env' -o -name '*.token' \) -exec rm -rf -- {} +
+
+          kit_tgz="dist/mosdns-pve_${ver}.tar.gz"
+          tar --format=ustar -czf "$kit_tgz" -C "$stage" "mosdns-pve-$ver"
+          kit_sha=$(sha256sum "$kit_tgz" | awk '{print $1}')
+
+          mkdir -p "$smoke/etc/mosdns/conf.d" "$smoke/etc/mosdns/lists" "$smoke/lib" "$smoke/sbin" \
+            "$smoke/init" "$smoke/confd" "$smoke/sysctl" "$smoke/logrotate" "$smoke/periodic" "$smoke/libexec"
+          cp config.yaml "$smoke/etc/mosdns/config.yaml"
+          MOSDNS_LIB="$PWD/vm/common.sh" \
+            MOSDNS_DIR="$smoke/etc/mosdns" \
+            MOSDNS_LIB_DIR="$smoke/lib" \
+            MOSDNS_SBIN_DIR="$smoke/sbin" \
+            INIT_DIR="$smoke/init" \
+            CONFD_DIR="$smoke/confd" \
+            SYSCTL_DIR="$smoke/sysctl" \
+            LOGROTATE_DIR="$smoke/logrotate" \
+            PERIODIC_DIR="$smoke/periodic" \
+            ZABBIX_LIBEXEC_DIR="$smoke/libexec" \
+            sh vm/upgrade-kit.sh --from "$kit_tgz" --sha256 "$kit_sha" --dry-run
+
+      - name: Build mosdns-mcp binaries (amd64, arm64)
+        run: |
+          set -euo pipefail
+          ver=${GITHUB_REF_NAME#v}
+          root=$PWD
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            stage=$(mktemp -d)
+            pkg="$stage/mosdns-mcp_${ver}_linux_${arch}"
+            mkdir -p "$pkg/openrc" "$pkg/scripts"
+            (
+              cd "$root/mcp"
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' \
+                -o "$pkg/mosdns-mcp" ./cmd/mosdns-mcp
+            )
+            cp LICENSE mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"
+            cp mcp/openrc/mosdns-mcp "$pkg/openrc/mosdns-mcp"
+            cp mcp/scripts/gen-self-signed-cert.sh "$pkg/scripts/gen-self-signed-cert.sh"
+            chmod 0755 "$pkg/mosdns-mcp" "$pkg/openrc/mosdns-mcp" "$pkg/scripts/gen-self-signed-cert.sh"
+            tar --format=ustar -czf "dist/mosdns-mcp_${ver}_linux_${arch}.tar.gz" \
+              -C "$stage" "mosdns-mcp_${ver}_linux_${arch}"
+            rm -rf -- "$stage"
+          done
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            LC_ALL=C sha256sum ./*.tar.gz | sed 's|\./||' | sort -k2 > SHA256SUMS
+            sha256sum --check --strict SHA256SUMS
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Релиз $GITHUB_REF_NAME уже существует" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            dist/*.tar.gz dist/SHA256SUMS \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

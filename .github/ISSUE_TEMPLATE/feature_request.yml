@@ -1,0 +1,33 @@
+name: Предложить улучшение
+description: Предложение по новой функции, маршрутизации или документации
+title: '[feat]: '
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Компонент
+      options:
+        - VM / PVE / LXC развёртывание и обновление
+        - Маршрутизация DNS и списки (config.yaml, update-lists.sh, TI-фиды)
+        - Установщик Windows (Install-MosdnsPve.ps1)
+        - MCP-сервер (mcp/)
+        - Мониторинг Zabbix (zabbix/)
+        - Docker (docker/)
+        - Документация / CI
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу решает
+      description: Опишите сценарий использования или проблему
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+    validations:
+      required: true
