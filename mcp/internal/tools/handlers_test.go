@@ -390,6 +390,78 @@ func TestReloadRestoresFiles(t *testing.T) {
 	}
 }
 
+func TestFailedReloadRestoresDerivedPTR(t *testing.T) {
+	const originalPTR = "53.10.10.10.in-addr.arpa. 300 IN PTR dns.home.arpa.\n"
+	const originalRules = "# baseline\n"
+	for _, tc := range []struct {
+		name      string
+		mutation  bool
+		beforePTR string
+	}{
+		{name: "reload without PTR"},
+		{name: "reload with PTR", beforePTR: originalPTR},
+		{name: "rule change without PTR", mutation: true},
+		{name: "rule change with PTR", mutation: true, beforePTR: originalPTR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ptr := filepath.Join(dir, "generated", "ptr-home.txt")
+			if err := os.Mkdir(filepath.Dir(ptr), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.beforePTR != "" {
+				if err := os.WriteFile(ptr, []byte(tc.beforePTR), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "extra-block.txt"), []byte(originalRules), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = ioWrite(w, "mosdns_cache_hit_total{tag=\"cache_main\"} 0\n")
+			}))
+			t.Cleanup(api.Close)
+			restartError := errors.New("первый перезапуск не удался")
+			calls := 0
+			service := &Service{
+				Dir:   dir,
+				API:   &mosdnsapi.Client{BaseURL: api.URL, HTTP: api.Client()},
+				Check: checkFunc(func(context.Context, string) error { return nil }),
+				Reloader: reloadFunc(func(context.Context) error {
+					calls++
+					if calls == 1 {
+						if err := os.WriteFile(ptr, []byte("PTR from first reload\n"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						return restartError
+					}
+					body, err := os.ReadFile(ptr)
+					if tc.beforePTR == "" {
+						if !os.IsNotExist(err) {
+							t.Errorf("созданный PTR остался перед повторным reload: %q, %v", body, err)
+						}
+					} else if err != nil || string(body) != tc.beforePTR {
+						t.Errorf("PTR перед повторным reload: %q, %v", body, err)
+					}
+					return nil
+				}),
+			}
+			var err error
+			if tc.mutation {
+				_, err = service.SetRule(context.Background(), "extra_block", "add", "fixture.example", false, true, true)
+			} else {
+				_, err = service.Reload(context.Background(), false, true)
+			}
+			if calls != 2 || !errors.Is(err, restartError) {
+				t.Fatalf("сбой и повторный reload: attempts=%d err=%v", calls, err)
+			}
+			if rules := readFile(t, dir, "extra-block.txt"); rules != originalRules {
+				t.Fatalf("правила после отката: %q", rules)
+			}
+		})
+	}
+}
+
 func TestReloadRestoresLastGoodAndConcurrentSetRule(t *testing.T) {
 	dir := t.TempDir()
 	for rel, content := range map[string]string{

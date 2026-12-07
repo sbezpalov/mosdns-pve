@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +21,10 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/validate"
 )
 
-const maxBackupVersionsPerFile = 20
+const (
+	maxBackupVersionsPerFile = 20
+	generatedPTR             = "generated/ptr-home.txt"
+)
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
 type Service struct {
@@ -162,7 +167,7 @@ func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, 
 		}
 		return []runtime.Change{
 			{Rel: "hosts-home.txt", Data: []byte(next)},
-			{Rel: "generated/ptr-home.txt", Data: []byte(store.GeneratePTR(next))},
+			{Rel: generatedPTR, Data: []byte(store.GeneratePTR(next))},
 		}, nil
 	})
 }
@@ -393,11 +398,7 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 		return ChangeResult{}, err
 	}
 	defer unlock()
-	present, err := runtime.Present(s.Dir)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	backups, err := runtime.BackupFiles(s.Dir, present)
+	backups, err := runtime.BackupFiles(s.Dir, runtime.Editable())
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -535,10 +536,20 @@ func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool,
 
 func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runtime.Change) (ChangeResult, error) {
 	result := ChangeResult{Files: relsOf(changes), Preview: previewOf(changes)}
+	var reloadBackups map[string]string
+	if reload && !slices.Contains(result.Files, generatedPTR) {
+		// mosdns-ctl reload пересоздаёт PTR даже при правке другого файла.
+		var err error
+		reloadBackups, err = runtime.BackupFiles(s.Dir, []string{generatedPTR})
+		if err != nil {
+			return ChangeResult{}, err
+		}
+	}
 	backups, err := runtime.ApplyLocked(ctx, s.Dir, s.Check, changes)
 	if err != nil {
 		return ChangeResult{}, err
 	}
+	maps.Copy(backups, reloadBackups)
 	result.Applied = true
 	result.Backups = backups
 	if !reload {

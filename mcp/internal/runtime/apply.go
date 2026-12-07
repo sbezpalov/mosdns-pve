@@ -322,18 +322,6 @@ func Editable() []string {
 	}
 }
 
-func Present(dir string) ([]string, error) {
-	var out []string
-	for _, rel := range Editable() {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
-			out = append(out, rel)
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
 func safePath(dir, rel string) (string, error) {
 	if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") {
 		return "", fmt.Errorf("недопустимый путь %q", rel)
