@@ -775,54 +775,64 @@ function Invoke-OpenSshProcess {
   if ($psi.RedirectStandardError) { $psi.StandardErrorEncoding = $utf8 }
   $proc = New-Object System.Diagnostics.Process
   $proc.StartInfo = $psi
-  [void]$proc.Start()
-  $errTask = $null
-  if ($psi.RedirectStandardError) { $errTask = $proc.StandardError.ReadToEndAsync() }
-  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
-  if ($Live) {
-    $outLines = New-Object System.Collections.Generic.List[string]
-    $lineTask = $proc.StandardOutput.ReadLineAsync()
-    while ($true) {
-      if ($lineTask.Wait(250)) {
+  $started = $false
+  $timeoutMs = $TimeoutSec * 1000
+  $timeoutMessage = "Превышено время ожидания команды на узле ($TimeoutSec с)."
+  $timer = [System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    [void]$proc.Start()
+    $started = $true
+    $errTask = $null
+    if ($psi.RedirectStandardError) { $errTask = $proc.StandardError.ReadToEndAsync() }
+    $outTask = $null
+    $stdout = ''
+    if ($Live) {
+      $outLines = New-Object System.Collections.Generic.List[string]
+      while ($true) {
+        $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+        if ($remaining -le 0) { throw [TimeoutException]::new($timeoutMessage) }
+        $lineTask = $proc.StandardOutput.ReadLineAsync()
+        if (-not $lineTask.Wait([int]$remaining)) { throw [TimeoutException]::new($timeoutMessage) }
         $line = $lineTask.Result
         if ($null -eq $line) { break }
         [void]$outLines.Add($line)
         Write-InstallerLine $line
-        $lineTask = $proc.StandardOutput.ReadLineAsync()
       }
-      elseif ([DateTime]::UtcNow -ge $deadline) {
-        try { $proc.Kill() } catch { Write-Verbose 'Процесс уже завершился.' }
-        [void]$proc.WaitForExit()
-        throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
+      $stdout = ($outLines -join "`n")
+    }
+    else {
+      $outTask = $proc.StandardOutput.ReadToEndAsync()
+    }
+
+    $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+    if ($remaining -le 0 -or -not $proc.WaitForExit([int]$remaining)) {
+      throw [TimeoutException]::new($timeoutMessage)
+    }
+    $readTasks = @($outTask, $errTask).Where({ $null -ne $_ })
+    $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+    if ($remaining -le 0 -or ($readTasks.Count -gt 0 -and
+        -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$readTasks, [int]$remaining))) {
+      throw [TimeoutException]::new($timeoutMessage)
+    }
+    if ($null -ne $outTask) { $stdout = $outTask.Result }
+    $stderr = ''
+    if ($null -ne $errTask) { $stderr = $errTask.Result }
+    $text = $stdout
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+      if ([string]::IsNullOrWhiteSpace($text)) { $text = $stderr } else { $text = $text + "`n" + $stderr }
+    }
+    return [pscustomobject]@{ ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; Text = $text }
+  }
+  finally {
+    if ($started -and -not $proc.HasExited) {
+      try {
+        $proc.Kill()
+        [void]$proc.WaitForExit(1000)
       }
+      catch { Write-Verbose 'Не удалось остановить локальный процесс SSH.' }
     }
-    $remMs = [Math]::Max(1000, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds)
-    if (-not $proc.WaitForExit($remMs)) {
-      try { $proc.Kill() } catch { Write-Verbose 'Процесс уже завершился.' }
-      [void]$proc.WaitForExit()
-      throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
-    }
-    $stdout = ($outLines -join "`n")
+    $proc.Dispose()
   }
-  else {
-    $outTask = $proc.StandardOutput.ReadToEndAsync()
-    $finished = $proc.WaitForExit($TimeoutSec * 1000)
-    if (-not $finished) {
-      try { $proc.Kill() }
-      catch { Write-Verbose 'Процесс уже завершился.' }
-      [void]$proc.WaitForExit()
-      throw "Превышено время ожидания команды на узле ($TimeoutSec с)."
-    }
-    [void]$proc.WaitForExit()
-    $stdout = $outTask.Result
-  }
-  $stderr = ''
-  if ($null -ne $errTask) { $stderr = $errTask.Result }
-  $text = $stdout
-  if (-not [string]::IsNullOrWhiteSpace($stderr)) {
-    if ([string]::IsNullOrWhiteSpace($text)) { $text = $stderr } else { $text = $text + "`n" + $stderr }
-  }
-  return [pscustomobject]@{ ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; Text = $text }
 }
 
 function Get-PoshBound {
