@@ -83,6 +83,57 @@ flock -w 5 /etc/mosdns/.startup.flock true
 cp "$config" /run/mosdns/config.yaml
 pid_before=$pid
 
+# DNS и API уже доступны, а последний плагин ещё читает файл.
+mkfifo -m 0644 /tmp/openrc-late.fifo
+cat >> /run/mosdns/config.yaml <<'YAML'
+  - type: ip_set
+    args:
+      files: ["/tmp/openrc-late.fifo"]
+YAML
+kill -TERM "$pid_before"
+python3 -B - <<'PY'
+import errno
+import os
+import subprocess
+import time
+
+for attempt in range(100):
+    try:
+        writer = os.open("/tmp/openrc-late.fifo", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
+        time.sleep(0.1)
+    else:
+        break
+else:
+    raise SystemExit("mosdns не дошёл до чтения последнего плагина")
+
+with os.fdopen(writer, "wb") as stream:
+    for transport in ("+notcp", "+tcp"):
+        answer = subprocess.check_output(
+            ["dig", "-r", "+short", "+time=1", "+tries=1", transport, "@127.0.0.1", "wb.home.arpa", "A"],
+            text=True,
+        ).strip()
+        if answer != "10.10.10.2":
+            raise SystemExit("контроль DNS не установил исходное состояние")
+    subprocess.run(
+        ["curl", "--noproxy", "*", "-fsS", "--max-time", "2", "http://127.0.0.1:9099/metrics"],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    probe = subprocess.run(
+        ["sh", "-ec", '. "$1"; wait_for_config_dns 1', "probe", "/usr/local/lib/mosdns/common.sh"],
+        text=True, capture_output=True,
+    )
+    if probe.returncode == 0 or "ещё загружает конфигурацию" not in probe.stderr:
+        raise SystemExit(f"службу ошибочно признали готовой: {probe}")
+    stream.write(b"127.0.0.1/32\n")
+PY
+wait_for_service "$pid_before"
+sh -ec '. "$1"; wait_for_config_dns 5' probe /usr/local/lib/mosdns/common.sh
+cp "$config" /run/mosdns/config.yaml
+pid_before=$pid
+
 # Проверяем отказ на другом loopback-порту, не открывая API в сеть.
 sed -i -e '/^api:$/c api: {http: "127.0.0.1:9199"}' -e '/^  http:/d' "$config"
 if rc-service -D mosdns restart > /tmp/openrc-preflight.log 2>&1; then

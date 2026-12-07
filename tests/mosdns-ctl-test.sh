@@ -25,7 +25,8 @@ tests_ensure_python3 "$WORK/bin"
 cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
-export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$ROOT/vm/common.sh"
+cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED
 export MOSDNS_SBIN_DIR="$WORK/sbin"
@@ -139,6 +140,13 @@ grep -Fxq 'accepted.home.arpa 10.10.10.99' "$MOSDNS_DIR/hosts-home.txt"
 [ "$(cat "$RESTART_COUNT")" = 0 ]
 cp "$ROOT/mosdns/hosts-home.txt" "$MOSDNS_DIR/hosts-home.txt"
 cp "$WORK/expected-ptr" "$ptr"
+
+if [ "$(uname -s)" = Linux ]; then
+  if TRIAL_SCENARIO=loading ctl check >"$WORK/trial-loading.log" 2>&1; then
+    fail "ответ DNS преждевременно подтвердил пробный запуск"
+  fi
+  grep -Fq 'пробный запуск не удался' "$WORK/trial-loading.log"
+fi
 
 # Подтверждённая запись без перезапуска также сохраняется при восстановлении.
 mkdir "$pending"

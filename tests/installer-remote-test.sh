@@ -485,6 +485,7 @@ kit_stage=$WORK/kit-src
 mkdir -p "$kit_stage/zabbix/libexec"
 cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
 cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
+cat "$ROOT/tests/fixtures/mock-trial-mosdns.sh" >> "$kit_stage/vm/common.sh"
 cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
 cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
 

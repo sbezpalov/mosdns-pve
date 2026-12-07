@@ -46,11 +46,19 @@ try_lock_kit_publication() {
 
 # Блокировка чтения конфигурации остаётся у стартующего mosdns до загрузки входных файлов.
 lock_startup() {
-  mkdir -p -- "$MOSDNS_DIR" || return 1
-  if [ ! "$MOSDNS_DIR/.startup.flock" -ef /proc/self/fd/5 ]; then
-    exec 5>>"$MOSDNS_DIR/.startup.flock" || return 1
+  startup_dir=${1:-$MOSDNS_DIR}
+  mkdir -p -- "$startup_dir" || return 1
+  if [ ! "$startup_dir/.startup.flock" -ef /proc/self/fd/5 ]; then
+    exec 5>>"$startup_dir/.startup.flock" || return 1
   fi
-  flock -w 35 5 || die "mosdns ещё загружает конфигурацию ($MOSDNS_DIR/.startup.flock)"
+  flock -w 35 5 || die "mosdns ещё загружает конфигурацию ($startup_dir/.startup.flock)"
+}
+
+# Удерживаем разделяемую блокировку во время проверки готовности.
+startup_read_lock() {
+  [ -f "$1/.startup.flock" ] || return 1
+  exec 5<"$1/.startup.flock" || return 1
+  flock -s -n 5
 }
 
 unlock_startup() {
@@ -448,21 +456,26 @@ wait_for_config_dns() (
     exit 1
   }
   while [ "$attempts" -gt 0 ]; do
-    failed=
-    while IFS=' ' read -r protocol host port; do
-      if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
-      if ! dns_healthy "$port" "$host" "$protocol"; then
-        failed="$protocol $host порт $port"
-        break
-      fi
-    done <<EOF
+    if startup_read_lock "$MOSDNS_DIR"; then
+      failed=
+      while IFS=' ' read -r protocol host port; do
+        if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
+        if ! dns_healthy "$port" "$host" "$protocol"; then
+          failed="DNS не отвечает по $protocol на $host, порт $port"
+          break
+        fi
+      done <<EOF
 $endpoints
 EOF
+    else
+      failed="mosdns ещё загружает конфигурацию"
+    fi
+    unlock_startup
     [ -n "$failed" ] || exit 0
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done
-  log "DNS не отвечает: $failed"
+  log "$failed"
   exit 1
 )
 
@@ -493,10 +506,15 @@ for port, protocol, kind in (
 PY
 }
 
-# trial_start DIR — запускает mosdns на 127.0.0.1:$TRIAL_PORT с копией конфигурации
+exec_trial_mosdns() {
+  exec python3 -B "$4" "$MOSDNS_BIN" "$1" "$2" "$3"
+}
+
+# trial_start DIR [HELPER] — запускает mosdns на 127.0.0.1:$TRIAL_PORT с копией конфигурации
 # из DIR и проверяет, что сервер поднялся и отвечает. Возврат 0 — всё в порядке.
 trial_start() (
   dir=$1
+  starter=${2:-$(dirname -- "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}")/start-mosdns.py}
   port=$TRIAL_PORT
   case "$port" in
     ''|0*|*[!0-9]*) die "TRIAL_PORT должен быть целым числом от 1 до 65534" ;;
@@ -514,8 +532,10 @@ trial_start() (
   }
   need_cmd python3
   trial_ports_free "$port" "$api" || exit 1
-  "$MOSDNS_BIN" start -c "$dir/config.trial.yaml" -d "$dir" > "$dir/trial.log" 2>&1 &
+  lock_startup "$dir" || exit 1
+  (exec_trial_mosdns "$dir" "$dir/config.trial.yaml" "$api" "$starter") > "$dir/trial.log" 2>&1 &
   pid=$!
+  unlock_startup
   stop_trial() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -529,7 +549,8 @@ trial_start() (
     if ! kill -0 "$pid" 2>/dev/null; then
       break
     fi
-    if dns_healthy "$port" 127.0.0.1 udp && dns_healthy "$port" 127.0.0.1 tcp && kill -0 "$pid" 2>/dev/null; then
+    if (startup_read_lock "$dir" && dns_healthy "$port" 127.0.0.1 udp &&
+      dns_healthy "$port" 127.0.0.1 tcp && kill -0 "$pid" 2>/dev/null); then
       ok=1
       break
     fi

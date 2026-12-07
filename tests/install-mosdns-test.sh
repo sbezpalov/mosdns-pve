@@ -15,7 +15,8 @@ unset MOSDNS_VERSION MOSDNS_SHA256 REQUIRE_SHA256 MOSDNS_REPO GITHUB_API SERVICE
 mkdir -p "$WORK/bin" "$WORK/target"
 export TEST_RELEASE="$WORK/release.json" TEST_ARCHIVE="$WORK/mosdns.zip"
 export RESTART_STATE="$WORK/restart-count" DOWNLOAD_STATE="$WORK/downloaded"
-export MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_BIN="$WORK/target/mosdns" MOSDNS_DIR="$WORK/etc"
+cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+export MOSDNS_LIB="$WORK/common.sh" MOSDNS_BIN="$WORK/target/mosdns" MOSDNS_DIR="$WORK/etc"
 export MOSDNS_STATE_DIR="$WORK/state" MOSDNS_LOG_DIR="$WORK/log" MAINTENANCE_LOCK="$WORK/lock"
 export CHECK_PORT=15553 REAL_SLEEP
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"

@@ -434,7 +434,7 @@ if [ -x "$MOSDNS_BIN" ]; then
     MOSDNS_DIR="$WORK/trial-tree" MOSDNS_LIB="$SRC/vm/common.sh" \
       sh "$SRC/vm/mosdns-ctl.sh" gen-ptr || die "не удалось собрать PTR для пробного запуска"
   fi
-  trial_start "$WORK/trial-tree" 9>&- \
+  trial_start "$WORK/trial-tree" "$(dirname -- "$_common_lib")/start-mosdns.py" 9>&- \
     || die "пробный запуск с обновлённой конфигурацией не удался; система не изменена"
 fi
 

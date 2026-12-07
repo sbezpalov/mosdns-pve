@@ -14,6 +14,8 @@ tests_ensure_python3 "$WORK/bin"
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
+cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+export MOSDNS_LIB="$WORK/common.sh"
 export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" PROBE_LOG="$WORK/probe-log"
 printf '0\n' > "$RESTART_COUNT"

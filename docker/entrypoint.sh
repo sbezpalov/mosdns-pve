@@ -103,7 +103,8 @@ if [ "$interval" -gt 0 ]; then
     if [ ! -f /var/lib/mosdns/.lists-initialized ]; then
       i=0
       while [ "$i" -lt 15 ]; do
-        if dns_healthy 53 127.0.0.1 udp && dns_healthy 53 127.0.0.1 tcp; then
+        if (startup_read_lock "$MOSDNS_DIR" && dns_healthy 53 127.0.0.1 udp &&
+            dns_healthy 53 127.0.0.1 tcp); then
           run_update
           break
         fi

@@ -60,21 +60,27 @@ def hold_lock(pidfd, fifo, stage):
         os._exit(0)
 
 
-def start(binary, directory, config):
+def start(binary, directory, config, trial_port=None):
     os.fstat(STARTUP_FD)
     config = config.absolute()
-    account = pwd.getpwnam("mosdns") if os.geteuid() == 0 else None
+    expected_api = "127.0.0.1:9099"
+    if trial_port is not None:
+        port = int(trial_port)
+        if not 1 <= port <= 65535:
+            raise ValueError("некорректный порт API пробного запуска")
+        expected_api = f"127.0.0.1:{port}"
+    account = pwd.getpwnam("mosdns") if trial_port is None and os.geteuid() == 0 else None
     stage = Path(tempfile.mkdtemp(prefix=".startup.", dir=config.parent))
     try:
         runtime_config = stage / "config.json"
         subprocess.run(
             [binary, "config", "conv", "-i", config, "-o", runtime_config],
-            check=True, stdout=subprocess.DEVNULL,
+            check=True, stdout=subprocess.DEVNULL, timeout=STARTUP_TIMEOUT,
         )
         data = json.loads(runtime_config.read_text(encoding="utf-8"))
         api = data.get("api")
-        if not isinstance(api, dict) or api.get("http") != "127.0.0.1:9099":
-            raise ValueError("API mosdns должен слушать только 127.0.0.1:9099")
+        if not isinstance(api, dict) or api.get("http") != expected_api:
+            raise ValueError(f"API mosdns должен слушать только {expected_api}")
         fifo = stage / "loaded"
         os.mkfifo(fifo, 0o640)
         # mosdns читает include до корневого списка plugins и загружает plugins по порядку.
@@ -116,9 +122,9 @@ def start(binary, directory, config):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit(f"Использование: {sys.argv[0]} БИНАРНИК КАТАЛОГ CONFIG_YAML")
+    if len(sys.argv) not in (4, 5):
+        raise SystemExit(f"Использование: {sys.argv[0]} БИНАРНИК КАТАЛОГ CONFIG_YAML [ПРОБНЫЙ_API_PORT]")
     try:
-        start(sys.argv[1], sys.argv[2], Path(sys.argv[3]))
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        start(sys.argv[1], sys.argv[2], Path(sys.argv[3]), *sys.argv[4:])
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise SystemExit(f"ОШИБКА: не удалось запустить mosdns: {error}") from None
