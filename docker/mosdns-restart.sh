@@ -3,6 +3,12 @@
 # Вызывается из mosdns-ctl и mosdns-update-lists (RESTART_CMD).
 set -eu
 
+MOSDNS_BIN=/usr/local/bin/mosdns
+# shellcheck source=vm/common.sh
+. "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
+
+mosdns_api_loopback "$MOSDNS_DIR/config.yaml" || die 'API mosdns должен слушать только 127.0.0.1:9099'
+
 pidfile=${MOSDNS_PIDFILE:-/run/mosdns/mosdns.pid}
 [ -r "$pidfile" ] || {
   printf 'ОШИБКА: нет pid-файла %s\n' "$pidfile" >&2

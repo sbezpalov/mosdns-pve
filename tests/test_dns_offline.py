@@ -352,6 +352,31 @@ class RoutingTest(unittest.TestCase):
                     self.assertEqual(query(port, name), (0, [new_answer]))
                     self.assertEqual(self.cache_hits(api), 1)
 
+    def test_cache_uses_checked_config_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "state"
+            state.mkdir()
+            config = root / "config.yaml"
+            config.write_text("# original config\n", encoding="utf-8")
+            command = [sys.executable, "-B", ROOT / "vm/prepare-cache.py", root]
+            subprocess.run(command, check=True)
+            stamp = state / "cache-routes.sha256"
+            original_stamp = stamp.read_bytes()
+            cache = root / CACHE_DUMP
+            cache.write_bytes(b"fixture cache")
+
+            snapshot = root / "checked-config.yaml"
+            shutil.copyfile(config, snapshot)
+            config.write_text("# later edit\n", encoding="utf-8")
+            subprocess.run([*command, snapshot], check=True)
+            self.assertEqual(stamp.read_bytes(), original_stamp)
+            self.assertEqual(cache.read_bytes(), b"fixture cache")
+
+            subprocess.run(command, check=True)
+            self.assertNotEqual(stamp.read_bytes(), original_stamp)
+            self.assertFalse(cache.exists())
+
     def test_foreign_fallback(self):
         for name, expected in {
             "primary-servfail.test": (0, ["192.0.2.91"]),

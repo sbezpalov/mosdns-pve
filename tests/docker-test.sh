@@ -171,6 +171,12 @@ if MOSDNS_REPO=$ROOT MOSDNS_DEST=$bad/config MOSDNS_LISTS_DIR=$bad/lists \
 fi
 ok "отказ при API не на loopback"
 
+# Кавычки YAML в секции api не меняют легитимную привязку к loopback.
+sed "s/http: \"127\.0\.0\.1:9099\"/http: '127.0.0.1:9099'/" "$ROOT/config.yaml" > "$bad/config/config.yaml"
+MOSDNS_REPO=$ROOT MOSDNS_DEST=$bad/config MOSDNS_LISTS_DIR=$bad/lists \
+  MOSDNS_STATE_DIR=$bad/cache MOSDNS_APPLY_PARAMS=never \
+  "$ROOT/docker/apply-params.sh" || fail "отклонён корректный loopback API в одинарных кавычках"
+
 # --- docker compose config ----------------------------------------------------
 compose_bin=$WORK/compose-bin
 mkdir -p "$compose_bin"
@@ -370,6 +376,7 @@ tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\
 [ "$tini_uid" = 10053 ] || fail "tini запущен от uid $tini_uid, ожидался 10053"
 cache_routes=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns/cache-routes.sha256)
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  sed -i -e "/^api:$/c api: {http: \"127.0.0.1:9099\"}" -e "/^  http:/d" /etc/mosdns/config.yaml
   mkdir -m 0700 /etc/mosdns/lists/.update.fixture
   printf "pending\n" > /etc/mosdns/lists/.update.fixture/pending
   mkdir -m 0700 /etc/mosdns/lists/.pending
@@ -392,6 +399,7 @@ ok "штатная остановка контейнера"
 "${DOCKER[@]}" start "$name" >/dev/null
 wait_smoke
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  grep -Fxq "api: {http: \"127.0.0.1:9099\"}" /etc/mosdns/config.yaml
   grep -Fxq pending /etc/mosdns/lists/.update.fixture/pending
   grep -Fxq operator /etc/mosdns/ownership/file
   test ! -e /etc/mosdns/lists/.pending
@@ -402,6 +410,35 @@ cache_after=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns
 restart_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
 grep -Fq 'Сброшен сохранённый DNS-кэш' <<< "$restart_logs" || fail "контейнер загрузил кеш прежних маршрутов"
 ok "повторный запуск с восстановлением списков и сбросом кеша прежних маршрутов"
+
+"${DOCKER[@]}" exec --user 10053:10053 "$name" mosdns-restart
+wait_smoke
+ok "штатный перезапуск с проверенной привязкой API"
+
+# Другой loopback-порт проверяет отказ без каких-либо внешних слушателей.
+# shellcheck disable=SC2016  # PID и пути раскрывает оболочка тестового контейнера.
+"${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  pid=$(cat /run/mosdns/mosdns.pid)
+  sed -i "s/127\.0\.0\.1:9099/127.0.0.1:9100/" /etc/mosdns/config.yaml
+  if mosdns-restart > /tmp/restart-refused.log 2>&1; then
+    printf "Не отклонён перезапуск с изменённым портом API\n" >&2
+    exit 1
+  fi
+  grep -Fq "API mosdns должен слушать только 127.0.0.1:9099" /tmp/restart-refused.log
+  test "$(cat /run/mosdns/mosdns.pid)" = "$pid"
+  kill -0 "$pid"
+  /usr/local/sbin/mosdns-healthcheck
+  kill -TERM "$pid"
+'
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name")" = true ] || break
+  sleep 1
+done
+[ "$("${DOCKER[@]}" inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$name")" = 'false 1' ] \
+  || fail "контейнер продолжил работу после остановки процесса с неверной настройкой API"
+api_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
+grep -Fq 'API mosdns должен слушать только 127.0.0.1:9099' <<< "$api_logs" || fail "нет диагностики проверки API при повторном запуске"
+ok "отказ от перезапуска и автоматического запуска при изменившемся порте API"
 
 # Штатная остановка должна прерывать уже выполняющуюся загрузку списка.
 slow_curl=$(cat <<'SH'

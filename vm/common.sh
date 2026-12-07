@@ -217,6 +217,45 @@ render_listener_config() {
          -e "s|(http:[[:space:]]*)[\"']?[^\"'#[:space:]]+[\"']?|\\1\"127.0.0.1:$3\"|g" "$1"
 }
 
+mosdns_config_json() {
+  "$MOSDNS_BIN" config conv -i "$1" -o "$2" >/dev/null 2>&1
+}
+
+mosdns_api_loopback() (
+  parsed=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$parsed"' EXIT
+  mosdns_config_json "$1" "$parsed/config.json" || exit 1
+  python3 -B - "$parsed/config.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    api = json.load(stream).get("api")
+sys.exit(0 if isinstance(api, dict) and api.get("http") == "127.0.0.1:9099" else 1)
+PY
+)
+
+# Проверка штатной блочной секции для сборки конфигурации без бинарника mosdns.
+mosdns_api_loopback_block() {
+  awk '
+    /^[^[:space:]#]/ {
+      api = ($0 ~ /^(api|"api"|\047api\047):[[:space:]]*(#.*)?$/)
+      if (api) sections++
+      else if ($0 ~ /^(api|"api"|\047api\047)[[:space:]]*:/) bad = 1
+      next
+    }
+    api && !/^[[:space:]]*(#.*)?$/ {
+      value = $0
+      if (!sub(/^[[:blank:]]+(http|"http"|\047http\047):[[:space:]]+/, "", value)) { bad = 1; next }
+      sub(/[[:space:]]+#.*$/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      if (value == "127.0.0.1:9099" || value == "\"127.0.0.1:9099\"" || value == "\047127.0.0.1:9099\047") listeners++
+      else bad = 1
+    }
+    END { exit !(sections == 1 && listeners == 1 && !bad) }
+  ' "$1"
+}
+
 # dns_probe_endpoint [LISTEN] — адрес и порт для UDP-пробы, разделённые пробелом.
 dns_probe_endpoint() (
   cfg=${MOSDNS_DIR:-/etc/mosdns}/config.yaml

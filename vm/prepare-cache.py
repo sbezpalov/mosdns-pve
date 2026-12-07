@@ -19,12 +19,13 @@ ROUTING_FILES = (
 )
 
 
-def route_digest(config_dir):
+def route_digest(config_dir, config_file=None):
     digest = hashlib.sha256()
     for relative in ROUTING_FILES:
         digest.update(relative.encode("ascii") + b"\0")
+        path = config_file if relative == "config.yaml" and config_file is not None else config_dir / relative
         try:
-            contents = (config_dir / relative).read_bytes()
+            contents = path.read_bytes()
         except FileNotFoundError:
             digest.update(b"\0")
         else:
@@ -42,13 +43,13 @@ def write_digest(stamp, digest):
         Path(temporary).unlink(missing_ok=True)
 
 
-def prepare_cache(config_dir):
+def prepare_cache(config_dir, config_file=None):
     state = config_dir / "state"
     if not state.is_dir():
         return
 
     stamp = state / "cache-routes.sha256"
-    current = route_digest(config_dir)
+    current = route_digest(config_dir, config_file)
     if stamp.is_file() and not stamp.is_symlink():
         try:
             with stamp.open("rb") as stream:
@@ -70,9 +71,9 @@ def prepare_cache(config_dir):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit(f"Использование: {sys.argv[0]} КАТАЛОГ_КОНФИГУРАЦИИ")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit(f"Использование: {sys.argv[0]} КАТАЛОГ_КОНФИГУРАЦИИ [ФАЙЛ_CONFIG_YAML]")
     try:
-        prepare_cache(Path(sys.argv[1]))
+        prepare_cache(*(Path(arg) for arg in sys.argv[1:]))
     except OSError as error:
         raise SystemExit(f"Не удалось подготовить сохранённый DNS-кэш: {error}") from None

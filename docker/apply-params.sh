@@ -41,18 +41,6 @@ is_cidr() {
   [ "$prefix" -le 32 ]
 }
 
-assert_api() {
-  [ -f "$DEST/config.yaml" ] || die "нет $DEST/config.yaml"
-  awk '
-    $1 == "http:" {
-      gsub(/"/, "", $2)
-      if ($2 == "127.0.0.1:9099") found = 1
-      else bad = 1
-    }
-    END { exit !(found && !bad) }
-  ' "$DEST/config.yaml" || die "API mosdns должен слушать только 127.0.0.1:9099 ($DEST/config.yaml)"
-}
-
 copy_if_missing() { # SRC DEST
   [ -f "$1" ] || die "нет файла комплекта: $1"
   if [ ! -f "$2" ]; then
@@ -62,9 +50,15 @@ copy_if_missing() { # SRC DEST
 }
 
 if [ -n "${MOSDNS_REPO:-}" ]; then
+  # shellcheck source=vm/common.sh
+  . "$MOSDNS_REPO/vm/common.sh"
+  validate_api=mosdns_api_loopback_block
   cfg_src=$MOSDNS_REPO/config.yaml
   tree=$MOSDNS_REPO/mosdns
 elif [ -n "${MOSDNS_SEED:-}" ]; then
+  # shellcheck source=vm/common.sh
+  . "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
+  validate_api=mosdns_api_loopback
   cfg_src=$MOSDNS_SEED/config.yaml
   tree=$MOSDNS_SEED
 else
@@ -73,6 +67,7 @@ fi
 
 mkdir -p "$DEST/conf.d" "$DEST/generated" "$LISTS" "$STATE"
 copy_if_missing "$cfg_src" "$DEST/config.yaml"
+"$validate_api" "$DEST/config.yaml" || die "API mosdns должен слушать только 127.0.0.1:9099 ($DEST/config.yaml)"
 for src in "$tree"/conf.d/*.yaml "$tree"/*.txt "$tree"/update-lists.conf; do
   [ -f "$src" ] || continue
   base=$(basename "$src")
@@ -85,8 +80,6 @@ for src in "$tree"/lists/*.txt; do
   [ -f "$src" ] || continue
   copy_if_missing "$src" "$LISTS/$(basename "$src")"
 done
-
-assert_api
 
 case "$MODE" in
   never) exit 0 ;;
@@ -188,5 +181,3 @@ chmod 0644 "$DEST/ptr-nets.txt" "$DEST/conf.d/forward-local.yaml" "$DEST/conf.d/
   printf '%s\n' "BLOCK_AAAA=$BLOCK_AAAA"
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"
 } > "$STATE/.params-applied"
-
-assert_api

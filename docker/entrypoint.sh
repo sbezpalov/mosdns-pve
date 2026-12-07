@@ -22,6 +22,8 @@ if [ "$$" -eq 1 ]; then
   exec /sbin/tini -- "$0" "$@"
 fi
 
+# Проверяем конфигурацию тем же бинарником, которым запускаем службу.
+export MOSDNS_BIN=/usr/local/bin/mosdns
 # shellcheck source=vm/common.sh
 . "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
 
@@ -39,27 +41,27 @@ ln -sfn /var/lib/mosdns /etc/mosdns/state
 /usr/local/sbin/mosdns-ctl gen-ptr
 
 pidfile=${MOSDNS_PIDFILE:-/run/mosdns/mosdns.pid}
+runtime_config_dir=$(mktemp -d "$(dirname -- "$pidfile")/.mosdns-config.XXXXXX")
+runtime_config=$runtime_config_dir/config.yaml
 rm -f -- "$pidfile" "$pidfile.tmp"
-stop=0
 updater_pid=
+child=
 
-shutdown() {
-  stop=1
+cleanup() {
+  trap '' TERM INT
   if [ -n "$updater_pid" ]; then
     kill -TERM "$updater_pid" 2>/dev/null || true
     wait "$updater_pid" 2>/dev/null || true
   fi
-  if [ -f "$pidfile" ]; then
-    child_pid=$(cat "$pidfile" 2>/dev/null || true)
-    if [ -n "$child_pid" ]; then
-      kill -TERM "$child_pid" 2>/dev/null || true
-      wait "$child_pid" 2>/dev/null || true
-    fi
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
   fi
   rm -f -- "$pidfile" "$pidfile.tmp"
-  exit 0
+  rm -rf -- "$runtime_config_dir"
 }
-trap shutdown TERM INT
+trap cleanup EXIT
+trap 'exit 0' TERM INT
 
 if [ "$interval" -gt 0 ]; then
   (
@@ -116,14 +118,17 @@ fi
 
 printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 
-while [ "$stop" -eq 0 ]; do
+while :; do
   recover_lists_before_start
-  python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR"
-  /usr/local/bin/mosdns start -c /etc/mosdns/config.yaml -d /etc/mosdns &
+  cp "$MOSDNS_DIR/config.yaml" "$runtime_config"
+  mosdns_api_loopback "$runtime_config" || die 'API mosdns должен слушать только 127.0.0.1:9099'
+  python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR" "$runtime_config"
+  "$MOSDNS_BIN" start -c "$runtime_config" -d "$MOSDNS_DIR" &
   child=$!
   printf '%s\n' "$child" > "$pidfile.tmp"
   mv -f "$pidfile.tmp" "$pidfile"
   wait "$child" || true
-  [ "$stop" -eq 0 ] || exit 0
+  child=
+  rm -f -- "$pidfile"
   sleep 1
 done

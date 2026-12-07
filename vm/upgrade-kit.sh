@@ -217,7 +217,7 @@ fi
 # ---------------------------------------------------------------- подготовка config.yaml
 read_listeners() {
   rm -f -- "$WORK/listeners.json" || return 1
-  "$MOSDNS_BIN" config conv -i "$1" -o "$WORK/listeners.json" >/dev/null 2>&1 || return 1
+  mosdns_config_json "$1" "$WORK/listeners.json" || return 1
   python3 -B -X utf8 - "$WORK/listeners.json" "$2" <<'PY'
 import json
 import re
@@ -305,19 +305,7 @@ stage_config() {
       die "без mosdns нельзя проверить привязки действующего config.yaml; используйте --keep-config"
     fi
   fi
-  awk '
-    /^[^[:space:]#]/ {
-      api = ($0 ~ /^api:[[:space:]]*(#.*)?$/)
-      if (api) sections++
-      else if ($0 ~ /^(api|"api"|\047api\047)[[:space:]]*:/) bad = 1
-      next
-    }
-    api && !/^[[:space:]]*(#.*)?$/ {
-      if ($0 ~ /^  http:[[:space:]]+"127\.0\.0\.1:9099"[[:space:]]*(#.*)?$/) listeners++
-      else bad = 1
-    }
-    END { exit !(sections == 1 && listeners == 1 && !bad) }
-  ' "$out_cfg" || die "config.yaml обязан оставлять api.http на 127.0.0.1:9099"
+  mosdns_api_loopback_block "$out_cfg" || die "config.yaml обязан оставлять api.http на 127.0.0.1:9099"
 }
 
 STAGED_CONFIG=$WORK/config.yaml
