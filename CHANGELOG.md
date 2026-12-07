@@ -6,6 +6,12 @@
 
 ### Исправлено
 
+- В шаблоне Zabbix (`zabbix/templates/mosdns-pve.yaml`, `7.0-3`) на целочисленных метриках Prometheus (`UNSIGNED`) добавлен шаг `MULTIPLIER: 1` после `PROMETHEUS_PATTERN` для корректного разбора научной записи (`1e+06`), а элементам и правилу LLD UserParameter выставлен `timeout: 10s` (выше `Timeout=8` агента и `TIMEOUT=5` скрипта).
+
+- `zabbix/libexec/mosdns-metrics.sh` поддерживает fallback на BSD `stat -f %m` и при недоступности mtime возвращает `"age_sec":null` вместо ложного `0` без записи в stderr.
+
+- `mosdns-upgrade --with-zabbix` (`vm/upgrade-kit.sh`) и упаковщик архива обновления (`installer/Install-MosdnsPve.ps1`) включают drop-in `zabbix/zabbix_agent2.d/mosdns.conf` и устанавливают его, только если файл ещё отсутствует.
+
 - Остановка Docker-контейнера (`docker stop`) больше не упирается в deadlock с `mosdns-update-lists` и `mosdns-restart`: перед ожиданием загрузчика `entrypoint.sh` выставляет маркер остановки, по которому `mosdns-restart` завершается сразу без ожидания нового PID.
 
 - Подготовка томов в `docker/entrypoint.sh` переносит владение каталогами `0700` посторонних UID хоста без `CAP_DAC_READ_SEARCH`, не падая в `find` с `EACCES`.

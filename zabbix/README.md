@@ -143,6 +143,10 @@ doas rc-service zabbix-agent2 start
 | `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
 | `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists` |
 
+Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
+
+Команда `mosdns-upgrade --with-zabbix` устанавливает отсутствующий `/etc/zabbix/zabbix_agent2.d/mosdns.conf` (режим `0644`, существующий конфиг не перезаписывается).
+
 > На ранее настроенных агентах после обновления скрипта (`mosdns-upgrade`) добавьте
 > `UserParameter=mosdns.lists,/usr/local/libexec/mosdns-metrics.sh lists` в `/etc/zabbix/zabbix_agent2.d/mosdns.conf`
 > и перезапустите службу: `rc-service zabbix-agent2 restart`.

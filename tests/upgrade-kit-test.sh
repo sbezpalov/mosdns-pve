@@ -124,6 +124,7 @@ setup_vm() {
   export LOGROTATE_DIR="$WORK/vm/etc/logrotate.d"
   export PERIODIC_DIR="$WORK/vm/etc/periodic/daily"
   export ZABBIX_LIBEXEC_DIR="$WORK/vm/usr/local/libexec"
+  export ZABBIX_CONFD_DIR="$WORK/vm/etc/zabbix/zabbix_agent2.d"
   mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
     "$MOSDNS_LIB_DIR" "$MOSDNS_SBIN_DIR" "$INIT_DIR" "$CONFD_DIR" "$SYSCTL_DIR" \
     "$LOGROTATE_DIR" "$PERIODIC_DIR" "$ZABBIX_LIBEXEC_DIR" \
@@ -637,5 +638,16 @@ case "$(uname -s)" in
   MSYS*|MINGW*|CYGWIN*) ;;
   *) [ "$(stat -c %a "$ZABBIX_LIBEXEC_DIR")" = 755 ] || fail "неверные права $ZABBIX_LIBEXEC_DIR под umask 077" ;;
 esac
+
+# --with-zabbix ставит отсутствующий mosdns.conf, но сохраняет пользовательский конфиг
+setup_vm
+rm -f -- "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" "$ZABBIX_CONFD_DIR/mosdns.conf"
+upgrade --from "$ROOT" --with-zabbix --no-restart
+[ -x "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || fail "--with-zabbix не установил mosdns-metrics.sh"
+[ -x "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" ] || fail "--with-zabbix не установил mosdns-zabbix-install"
+cmp -s "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix не установил mosdns.conf"
+printf 'Server=10.10.10.250\n' > "$ZABBIX_CONFD_DIR/mosdns.conf"
+upgrade --from "$ROOT" --with-zabbix --no-restart
+grep -Fxq 'Server=10.10.10.250' "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix перезаписал настроенный mosdns.conf"
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

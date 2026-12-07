@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $root 'installer/Install-MosdnsPve.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
-$functions = @('Initialize-StageDirectory', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
+$functions = @('Initialize-StageDirectory', 'Get-UpgradeKitRelativePath', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
 foreach ($name in $functions) {
   $definition = $ast.Find({
     param($node)
@@ -40,6 +40,12 @@ try {
   Clear-StageDirectory
   if (-not (Test-Path -LiteralPath (Join-Path $firstInstall 'marker') -PathType Leaf)) {
     throw 'A second installation removed the first staging directory'
+  }
+
+  $script:RepoRoot = $root
+  $kitRels = @(Get-UpgradeKitRelativePath)
+  if ($kitRels -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf') {
+    throw 'Get-UpgradeKitRelativePath missing zabbix/zabbix_agent2.d/mosdns.conf'
   }
 
   $sourceArchive = Join-Path $fixture 'source.tar.gz'

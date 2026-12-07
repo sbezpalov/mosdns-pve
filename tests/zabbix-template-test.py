@@ -290,7 +290,17 @@ def main():
             master = (item.get("master_item") or {}).get("key")
             if master != "mosdns.metrics":
                 fail(f"{key} зависит не от mosdns.metrics")
-        for step in item.get("preprocessing") or []:
+        steps = item.get("preprocessing") or []
+        prom_indices = [idx for idx, s in enumerate(steps) if s.get("type") == "PROMETHEUS_PATTERN"]
+        if item.get("value_type") == "UNSIGNED" and prom_indices:
+            last_prom = prom_indices[-1]
+            has_unit_multiplier = any(
+                s.get("type") == "MULTIPLIER" and [str(p) for p in (s.get("parameters") or [])] == ["1"]
+                for s in steps[last_prom + 1:]
+            )
+            if not has_unit_multiplier:
+                fail(f"{key}: UNSIGNED-метрика Prometheus должна иметь шаг MULTIPLIER '1' после PROMETHEUS_PATTERN")
+        for step in steps:
             if step.get("type") != "PROMETHEUS_PATTERN":
                 continue
             params = step.get("parameters") or []
@@ -320,6 +330,14 @@ def main():
     for rule in template.get("discovery_rules") or []:
         if str(rule.get("key", "")).startswith("docker.") and rule.get("status") != "DISABLED":
             fail("правило LLD Docker должно быть выключено")
+
+    items_by_key = {item["key"]: item for item in items}
+    for key in ("mosdns.metrics", "mosdns.api.up", "mosdns.lists"):
+        if items_by_key[key].get("timeout") != "10s":
+            fail(f"{key}: должен иметь timeout: 10s (выше Timeout=8 агента)")
+    lld_rule = next(r for r in (template.get("discovery_rules") or []) if r.get("key") == "mosdns.metrics.lld")
+    if lld_rule.get("timeout") != "10s":
+        fail("mosdns.metrics.lld: правило LLD должно иметь timeout: 10s")
 
     print("ok zabbix template")
 

@@ -363,4 +363,38 @@ assert d["threat_domains"] == {"present": 0, "enabled": 1, "rules": 0, "age_sec"
 assert d["threat_ips"] == {"present": 0, "enabled": 0, "rules": 0, "age_sec": 0}, d["threat_ips"]
 PY
 
+# Fallback на BSD stat -f %m и отказ от ложного age_sec=0 при недоступном mtime
+mkdir -p "$WORK/stat-bsd" "$WORK/stat-fail"
+cat > "$WORK/stat-bsd/stat" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-f" ] && [ "${2:-}" = "%m" ]; then
+  exec python3 -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$3"
+fi
+exit 1
+SH
+cat > "$WORK/stat-fail/stat" <<'SH'
+#!/bin/sh
+exit 1
+SH
+chmod +x "$WORK/stat-bsd/stat" "$WORK/stat-fail/stat"
+
+lists_bsd=$(PATH="$WORK/stat-bsd:$PATH" MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists 2>"$WORK/bsd.err")
+[ ! -s "$WORK/bsd.err" ] || fail "stat -f %m не должен писать в stderr: $(cat "$WORK/bsd.err")"
+python3 - "$lists_bsd" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["ru_domains"]["age_sec"] == 3600, d["ru_domains"]
+assert d["threat_domains"]["age_sec"] == 300000, d["threat_domains"]
+PY
+
+lists_nomtime=$(PATH="$WORK/stat-fail:$PATH" MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists 2>"$WORK/nomtime.err")
+[ ! -s "$WORK/nomtime.err" ] || fail "ошибка stat не должна попадать в stderr (ломает JSON для Zabbix): $(cat "$WORK/nomtime.err")"
+python3 - "$lists_nomtime" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+for key in ("ru_domains", "ads_domains", "geoip_ru", "threat_domains", "threat_ips"):
+    assert d[key]["present"] == 1, (key, d[key])
+    assert d[key]["age_sec"] is None, (key, d[key])
+PY
+
 printf '%s\n' "ok zabbix metrics"

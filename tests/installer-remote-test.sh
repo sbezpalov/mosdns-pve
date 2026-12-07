@@ -686,12 +686,13 @@ printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest:
 
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
 kit_stage=$WORK/kit-src
-mkdir -p "$kit_stage/zabbix/libexec"
+mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d"
 cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
 cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
 cat "$ROOT/tests/fixtures/mock-trial-mosdns.sh" >> "$kit_stage/vm/common.sh"
 cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
 cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
+cp "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$kit_stage/zabbix/zabbix_agent2.d/"
 
 kit_tgz=$WORK/mosdns-pve-kit.tar.gz
 tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix
@@ -769,6 +770,7 @@ setup_fake_guest() {
   export LOGROTATE_DIR="$WORK/g/etc/logrotate.d"
   export PERIODIC_DIR="$WORK/g/etc/periodic/daily"
   export ZABBIX_LIBEXEC_DIR="$WORK/g/usr/local/libexec"
+  export ZABBIX_CONFD_DIR="$WORK/g/etc/zabbix/zabbix_agent2.d"
   export MOSDNS_BIN="$WORK/g/no-mosdns"
   export MAINTENANCE_LOCK="$WORK/g-upgrade.lock"
   mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
@@ -817,6 +819,7 @@ PATH="$guest_bin:$PATH" MOSDNS_BIN="$guest_bin/mosdns" RESTART_CMD="$guest_bin/r
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "guest-upgrade не установил mosdns-upgrade"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "guest-upgrade не установил inco-enterprise-ca.pem"
 cmp -s "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" || fail "guest-upgrade --with-zabbix не обновил mosdns-metrics.sh"
+cmp -s "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "guest-upgrade --with-zabbix не установил mosdns.conf"
 [ "$(grep -c 'listen: "10.10.10.53:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] || fail "guest-upgrade не сохранил listen"
 grep -Fq 'http: "127.0.0.1:9099"' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade потерял api.http"
 grep -Fxq 'custom.home.arpa 10.10.10.42' "$MOSDNS_DIR/hosts-home.txt" || fail "guest-upgrade перезаписал hosts-home.txt"

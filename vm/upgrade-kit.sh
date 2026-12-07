@@ -67,6 +67,7 @@ SYSCTL_DIR=${SYSCTL_DIR:-/etc/sysctl.d}
 LOGROTATE_DIR=${LOGROTATE_DIR:-/etc/logrotate.d}
 PERIODIC_DIR=${PERIODIC_DIR:-/etc/periodic/daily}
 ZABBIX_LIBEXEC_DIR=${ZABBIX_LIBEXEC_DIR:-/usr/local/libexec}
+ZABBIX_CONFD_DIR=${ZABBIX_CONFD_DIR:-/etc/zabbix/zabbix_agent2.d}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 
@@ -431,13 +432,16 @@ add_plan always 0644 "$SRC/vm/sysctl-mosdns.conf"            "$SYSCTL_DIR/90-mos
 add_plan always 0644 "$SRC/vm/logrotate-mosdns"              "$LOGROTATE_DIR/mosdns" sys
 add_plan always 0755 "$SRC/vm/periodic-mosdns-update-lists"  "$PERIODIC_DIR/mosdns-update-lists" sys
 
-# Необязательные хелперы Zabbix (конфиг zabbix_agent2.d/mosdns.conf не трогаем)
+# Необязательные хелперы Zabbix (существующий zabbix_agent2.d/mosdns.conf не перезаписываем)
 if [ "$with_zabbix" -eq 1 ] || [ -e "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || [ -e "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" ]; then
   if [ -r "$SRC/zabbix/libexec/mosdns-metrics.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" sys
   fi
   if [ -r "$SRC/zabbix/install-agent.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" sys
+  fi
+  if [ -r "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ]; then
+    add_plan missing 0644 "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" sys
   fi
 fi
 

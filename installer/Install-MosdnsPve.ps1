@@ -1500,7 +1500,7 @@ function Get-UpgradeKitRelativePath {
       [void]$rels.Add($unixRel)
     }
   }
-  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh')) {
+  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf')) {
     $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     if (Test-Path -LiteralPath $optFull -PathType Leaf) {
       [void]$rels.Add($opt)
