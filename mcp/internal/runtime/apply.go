@@ -72,7 +72,7 @@ func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Chang
 			return backups, err
 		}
 		backups[change.Rel] = backup
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
 			_ = Rollback(dir, backups)
 			return backups, err
 		}

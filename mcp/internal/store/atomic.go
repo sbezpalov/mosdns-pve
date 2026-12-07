@@ -7,6 +7,41 @@ import (
 	"time"
 )
 
+// EnsureConfigDir создаёт недостающие каталоги с режимом, доступным mosdns.
+func EnsureConfigDir(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s должен быть каталогом", path)
+		}
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if !os.IsNotExist(err) || parent == path {
+		return err
+	}
+	if err := EnsureConfigDir(parent); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		if os.IsExist(err) {
+			if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+				return nil
+			}
+		}
+		return err
+	}
+	info, err = os.Stat(path)
+	if err != nil || info.Mode().Perm() == 0o755 {
+		return err
+	}
+	if err := os.Chmod(path, info.Mode()&^os.ModePerm|0o755); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
 // WriteAtomic записывает файл в том же каталоге и публикует его через rename.
 func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
@@ -43,7 +78,8 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// Backup копирует файл в dir/.mcp-backup. Если файла нет, путь копии пустой.
+// Backup копирует файл в dir/.mcp-backup с исходным режимом доступа.
+// Если файла нет, путь копии пустой.
 func Backup(dir, path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,7 +99,7 @@ func Backup(dir, path string) (string, error) {
 	if err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(dest, data, mode); err != nil {
+	if err := WriteAtomic(dest, data, mode); err != nil {
 		return "", fmt.Errorf("копия %s: %w", path, err)
 	}
 	return dest, nil
@@ -85,6 +121,9 @@ func Restore(path, backup string) error {
 	mode := os.FileMode(0o644)
 	if err == nil {
 		mode = info.Mode().Perm()
+	}
+	if err := EnsureConfigDir(filepath.Dir(path)); err != nil {
+		return err
 	}
 	return WriteAtomic(path, data, mode)
 }
