@@ -197,10 +197,10 @@ prepare_openrc() (
     cp /usr/local/lib/mosdns/prepare-cache.py "$stage/"
     chmod 0600 "$stage/prepare-cache.py"
   fi
-  recover_binary_before_start
+  recover_binary_before_start retain
   rm -f -- "$openrc_runtime/querylog-restored"
-  recover_kit_before_start publish_restored_openrc_config
-  recover_lists_before_start
+  recover_kit_before_start publish_restored_openrc_config retain
+  recover_lists_before_start retain
   publish_openrc_config
   for file in mosdns-ctl common.sh start-mosdns.py; do
     mv -fT "$stage/$file" "$openrc_runtime/$file"
@@ -214,10 +214,10 @@ prepare_openrc() (
 
 run_openrc() {
   lock_startup || die "не удалось получить блокировку запуска"
-  recover_binary_before_start
+  recover_binary_for_start retain
   # Без отката комплекта сохраняем конфигурацию, принятую при штатном запуске.
-  recover_kit_before_start publish_restored_openrc_config
-  recover_lists_before_start
+  recover_kit_for_start publish_restored_openrc_config retain
+  recover_lists_for_start retain
   # supervise-daemon может унаследовать флаг журнала от неподтверждённого запуска.
   if [ -f "$openrc_runtime/querylog-restored" ]; then
     restored_querylog=$(
@@ -241,6 +241,15 @@ run_openrc() {
     rm -f -- "$MOSDNS_DIR/state/public-cache.dump" "$MOSDNS_DIR/state/cache-routes.sha256"
   fi
 
+  if [ "$((recovered_kit + recovered_binary + recovered_lists))" -gt 0 ]; then
+    recovery_dir=$(mktemp -d "$openrc_runtime/.recovery-ready.XXXXXX") || die "не удалось подготовить проверку восстановления"
+    (
+      unlock_startup
+      confirm_startup_recovery "$$" "$recovery_dir" "$openrc_runtime/config.yaml"
+    ) &
+    exec python3 -B "$openrc_runtime/start-mosdns.py" "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml" \
+      --ready-file "$recovery_dir/loaded" 6>&- 7>&- 8>&-
+  fi
   exec python3 -B "$openrc_runtime/start-mosdns.py" "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml"
 }
 

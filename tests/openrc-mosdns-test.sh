@@ -36,6 +36,18 @@ wait_for_service() {
   return 1
 }
 
+wait_for_recovery() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pending=0
+    for snapshot in "$@"; do
+      if [ -e "$snapshot" ]; then pending=1; fi
+    done
+    [ "$pending" -ne 0 ] || return 0
+    sleep 1
+  done
+  return 1
+}
+
 config=/etc/mosdns/config.yaml
 cp "$config" /tmp/openrc-original.yaml
 rc-service -D mosdns start
@@ -275,7 +287,7 @@ flock -u 8
 exec 8>&-
 wait_for_service "$pid_before"
 cmp /tmp/openrc-original-list.txt "$lists/ru-domains.txt"
-[ ! -e "$lists/.pending" ]
+wait_for_recovery "$lists/.pending"
 cmp /tmp/openrc-original.yaml /run/mosdns/config.yaml
 rc-service -D mosdns stop
 if rc-service -D mosdns start; then
@@ -327,8 +339,7 @@ flock -u 6
 exec 6>&-
 kill -TERM "$pid"
 wait_for_service "$pid"
-[ ! -e "$kit_pending" ]
-[ ! -e "$binary.pending" ]
+wait_for_recovery "$kit_pending" "$binary.pending"
 cmp /tmp/openrc-before-binary "$binary"
 cmp /tmp/openrc-before-kit.yaml "$config"
 cmp "$config" /run/mosdns/config.yaml
@@ -365,7 +376,7 @@ exec 6>&-
 for attempt in 1 2; do
   kill -TERM "$pid"
   wait_for_service "$pid"
-  [ ! -e "$kit_pending" ]
+  wait_for_recovery "$kit_pending"
   grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$confd"
   dig -r +time=1 +tries=1 @127.0.0.1 "after-querylog-rollback-$attempt.home.arpa" A >/dev/null
   if grep -Fq "after-querylog-rollback-$attempt.home.arpa" "$logfile"; then
@@ -374,3 +385,109 @@ for attempt in 1 2; do
   fi
 done
 printf 'OpenRC выключает неподтверждённый журнал после отката и автоперезапуска\n'
+
+# Восстановленные файлы сами по себе не подтверждают успешный запуск.
+rc-service -D mosdns stop
+fifo=/tmp/openrc-recovery.fifo
+mkfifo -m 0644 "$fifo"
+mkdir -m 0700 "$kit_pending" "$binary.pending" "$lists/.pending"
+printf '1\n' > "$kit_pending/count"
+printf '%s' "$config" > "$kit_pending/path-1"
+cp -p "$config" "$kit_pending/orig-1"
+cat >> "$kit_pending/orig-1" <<'YAML'
+  - type: ip_set
+    args:
+      files: ["/tmp/openrc-recovery.fifo"]
+YAML
+cp -p "$binary" "$binary.pending/previous"
+cp -p "$lists"/*.txt "$lists/.pending/"
+cp -p "$lists/ru-domains.txt" /tmp/openrc-recovery-list.txt
+printf 'domain:interrupted-list.test\n' > "$lists/ru-domains.txt"
+rc-service -D mosdns start
+python3 -B - "$kit_pending" "$binary.pending" "$lists/.pending" "$fifo" <<'PY'
+import errno
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+*snapshots, fifo = map(Path, sys.argv[1:])
+locks = (
+    snapshots[0].with_suffix(".pending.flock"),
+    snapshots[1].with_suffix(".publish.flock"),
+    snapshots[2].parent / ".publish.flock",
+)
+
+
+def wait_for_loading(previous=None):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        probe = subprocess.run(["pgrep", "-x", "mosdns"], capture_output=True, text=True)
+        pids = probe.stdout.split()
+        if len(pids) == 1 and int(pids[0]) != previous:
+            try:
+                writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as error:
+                if error.errno != errno.ENXIO:
+                    raise
+            else:
+                return int(pids[0]), writer
+        time.sleep(0.1)
+    raise SystemExit("восстановленный mosdns не дошёл до чтения последнего плагина")
+
+
+def check_snapshots():
+    missing = [str(path) for path in snapshots if not path.is_dir()]
+    if missing:
+        raise SystemExit(f"снимки удалены до готовности mosdns: {missing}")
+    for lock in locks:
+        result = subprocess.run(["flock", "-n", "-E", "75", lock, "true"])
+        if result.returncode != 75:
+            raise SystemExit(f"снимок не защищён блокировкой: {lock}")
+
+
+first, writer = wait_for_loading()
+try:
+    check_snapshots()
+    os.kill(first, signal.SIGKILL)
+finally:
+    os.close(writer)
+_, writer = wait_for_loading(first)
+with os.fdopen(writer, "wb") as stream:
+    check_snapshots()
+    stream.write(b"127.0.0.1/32\n")
+
+deadline = time.monotonic() + 15
+while any(path.exists() for path in snapshots):
+    if time.monotonic() >= deadline:
+        raise SystemExit("снимки не удалены после успешного запуска mosdns")
+    time.sleep(0.1)
+for lock in locks:
+    subprocess.run(["flock", "-w", "5", lock, "true"], check=True)
+PY
+wait_for_service
+cmp /tmp/openrc-recovery-list.txt "$lists/ru-domains.txt"
+printf 'OpenRC хранит снимки восстановления до успешного запуска и проверки DNS\n'
+
+# После загрузки слушатели могут работать, хотя восстановленная зона не отвечает.
+rc-service -D mosdns stop
+mkdir -m 0700 "$kit_pending"
+printf '1\n' > "$kit_pending/count"
+printf '%s' "$config" > "$kit_pending/path-1"
+sed '/- exec: [$]hosts_local/d' /tmp/openrc-original.yaml > "$kit_pending/orig-1"
+rc-service -D mosdns start
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if grep -Fq 'DNS не подтвердил восстановление, снимки сохранены' "$logfile"; then break; fi
+  sleep 1
+done
+grep -Fq 'DNS не подтвердил восстановление, снимки сохранены' "$logfile"
+dig -r +tcp +time=1 +tries=1 @127.0.0.1 dns.home.arpa A | grep -F 'status: NXDOMAIN,'
+[ -d "$kit_pending" ]
+rc-service -D mosdns stop
+cp -p /tmp/openrc-original.yaml "$kit_pending/orig-1"
+rc-service -D mosdns start
+wait_for_service
+wait_for_recovery "$kit_pending"
+printf 'OpenRC сохраняет снимок при ошибке DNS после завершения загрузки\n'

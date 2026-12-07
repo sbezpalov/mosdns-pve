@@ -170,8 +170,12 @@ rollback_pending_kit() {
 }
 
 recover_kit_before_start() (
-  [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
-  on_restore=${1:-:}
+  recover_kit_for_start "${1:-:}" "${2:-retire}"
+)
+
+recover_kit_for_start() {
+  recovered_kit=0
+  [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || return 0
   lock_status=0
   try_lock_kit_publication || lock_status=$?
   case "$lock_status" in
@@ -180,20 +184,27 @@ recover_kit_before_start() (
       if [ -d "$kit_pending" ] && [ ! -f "$kit_pending/.restart-ready" ]; then
         die "нельзя запустить mosdns во время изменения файлов конфигурации"
       fi
-      exit 0 ;;
+      exec 6>&-
+      return 0 ;;
     *) die "не удалось проверить блокировку публикации комплекта" ;;
   esac
-  [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
-  if mcp_commit_completed; then
-    retire_pending_kit || die "не удалось убрать подтверждённый снимок $kit_pending"
-    exit 0
+  if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+    if mcp_commit_completed; then
+      retire_pending_kit || die "не удалось убрать подтверждённый снимок $kit_pending"
+    else
+      if ! restore_pending_kit || ! "$1"; then
+        die "не удалось восстановить файлы из $kit_pending"
+      fi
+      log 'восстановлены файлы после прерванного изменения'
+      if [ "$2" = retain ]; then
+        recovered_kit=1
+        return 0
+      fi
+      retire_pending_kit || die "не удалось убрать снимок $kit_pending"
+    fi
   fi
-  # Вызывающий может обновить рабочую конфигурацию до удаления снимка.
-  if ! restore_pending_kit || ! "$on_restore" || ! retire_pending_kit; then
-    die "не удалось восстановить файлы из $kit_pending"
-  fi
-  log 'восстановлены файлы после прерванного изменения'
-)
+  exec 6>&-
+}
 
 try_lock_binary_publication() {
   exec 7>>"$MOSDNS_BIN.publish.flock" || return 1
@@ -218,25 +229,36 @@ retire_pending_binary() (
 )
 
 recover_binary_before_start() (
-  snapshot=$MOSDNS_BIN.pending
-  [ -e "$snapshot" ] || [ -L "$snapshot" ] || exit 0
+  recover_binary_for_start "${1:-retire}"
+)
+
+recover_binary_for_start() {
+  recovered_binary=0
+  startup_binary_snapshot=$MOSDNS_BIN.pending
+  [ -e "$startup_binary_snapshot" ] || [ -L "$startup_binary_snapshot" ] || return 0
   lock_status=0
   try_lock_binary_publication || lock_status=$?
   case "$lock_status" in
     0) ;;
     75)
-      if [ ! -f "$snapshot/.restart-ready" ] && [ -d "$snapshot" ]; then
+      if [ ! -f "$startup_binary_snapshot/.restart-ready" ] && [ -d "$startup_binary_snapshot" ]; then
         die "нельзя запустить mosdns во время замены бинарника"
       fi
-      exit 0 ;;
+      exec 7>&-
+      return 0 ;;
     *) die "не удалось проверить блокировку публикации бинарника" ;;
   esac
-  [ -e "$snapshot" ] || [ -L "$snapshot" ] || exit 0
-  if ! restore_pending_binary || ! retire_pending_binary; then
-    die "не удалось восстановить бинарник из $snapshot"
+  if [ -e "$startup_binary_snapshot" ] || [ -L "$startup_binary_snapshot" ]; then
+    restore_pending_binary || die "не удалось восстановить бинарник из $startup_binary_snapshot"
+    log "восстановлен бинарник после прерванного обновления"
+    if [ "$1" = retain ]; then
+      recovered_binary=1
+      return 0
+    fi
+    retire_pending_binary || die "не удалось убрать снимок $startup_binary_snapshot"
   fi
-  log "восстановлен бинарник после прерванного обновления"
-)
+  exec 7>&-
+}
 
 mosdns_list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
 
@@ -280,24 +302,60 @@ retire_pending_lists() (
 )
 
 recover_lists_before_start() (
-  lists="$MOSDNS_DIR/lists"
-  [ -e "$lists/.pending" ] || [ -L "$lists/.pending" ] || exit 0
+  recover_lists_for_start "${1:-retire}"
+)
+
+recover_lists_for_start() {
+  recovered_lists=0
+  startup_lists=$MOSDNS_DIR/lists
+  [ -e "$startup_lists/.pending" ] || [ -L "$startup_lists/.pending" ] || return 0
   lock_status=0
-  try_lock_list_publication "$lists" || lock_status=$?
+  try_lock_list_publication "$startup_lists" || lock_status=$?
   case "$lock_status" in
     0) ;;
     75)
-      if [ ! -f "$lists/.pending/.restart-ready" ] && [ -d "$lists/.pending" ]; then
+      if [ ! -f "$startup_lists/.pending/.restart-ready" ] && [ -d "$startup_lists/.pending" ]; then
         die "нельзя запустить mosdns во время замены списков"
       fi
-      exit 0 ;;
-    *) die "не удалось проверить блокировку списков ($lists/.publish.flock)" ;;
+      exec 8>&-
+      return 0 ;;
+    *) die "не удалось проверить блокировку списков ($startup_lists/.publish.flock)" ;;
   esac
-  [ -e "$lists/.pending" ] || [ -L "$lists/.pending" ] || exit 0
-  if ! restore_pending_lists "$lists" || ! retire_pending_lists "$lists"; then
-    die "не удалось восстановить списки из $lists/.pending"
+  if [ -e "$startup_lists/.pending" ] || [ -L "$startup_lists/.pending" ]; then
+    restore_pending_lists "$startup_lists" || die "не удалось восстановить списки из $startup_lists/.pending"
+    log "восстановлены списки после прерванного обновления"
+    if [ "$1" = retain ]; then
+      recovered_lists=1
+      return 0
+    fi
+    retire_pending_lists "$startup_lists" || die "не удалось убрать снимок $startup_lists/.pending"
   fi
-  log "восстановлены списки после прерванного обновления"
+  exec 8>&-
+}
+
+# Эту проверку запускает только восстановивший снимки процесс. Его фоновой
+# проверке передаются блокировки публикации, а самому mosdns — только блокировка загрузки.
+confirm_startup_recovery() (
+  recovery_dir=$2
+  trap 'rm -rf -- "$recovery_dir"' EXIT
+  # Разбор и загрузка конфигурации занимают до 30 секунд каждый в помощнике запуска.
+  remaining=65
+  while [ ! -f "$recovery_dir/loaded" ]; do
+    if [ "$remaining" -eq 0 ] || ! kill -0 "$1" 2>/dev/null; then
+      log 'запуск не подтверждён, снимки восстановления сохранены'
+      exit 1
+    fi
+    sleep 1
+    remaining=$((remaining - 1))
+  done
+  if ! kill -0 "$1" 2>/dev/null || ! wait_for_config_dns 10 "$3" || ! kill -0 "$1" 2>/dev/null; then
+    log 'DNS не подтвердил восстановление, снимки сохранены'
+    exit 1
+  fi
+  [ "$recovered_kit" -eq 0 ] || retire_pending_kit || die "не удалось убрать снимок $kit_pending"
+  [ "$recovered_binary" -eq 0 ] || retire_pending_binary || die "не удалось убрать снимок $MOSDNS_BIN.pending"
+  [ "$recovered_lists" -eq 0 ] || retire_pending_lists "$MOSDNS_DIR/lists" || die "не удалось убрать снимок списков"
+  log 'восстановление подтверждено ответами DNS'
 )
 
 # copy_tree SRC DST — копия «живого» дерева конфигурации для пробного запуска
@@ -658,7 +716,7 @@ dns_healthy() (
 wait_for_config_dns() (
   attempts=$1
   [ "$attempts" -gt 0 ] || exit 1
-  plan=$(mosdns_listener_verification_plan "$MOSDNS_DIR/config.yaml") || {
+  plan=$(mosdns_listener_verification_plan "${2:-$MOSDNS_DIR/config.yaml}") || {
     log "не удалось подготовить проверку DNS"
     exit 1
   }
