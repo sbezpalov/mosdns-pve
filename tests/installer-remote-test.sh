@@ -341,6 +341,56 @@ grep -Fxq 'onboot: 0' "$lxc_kit/pve/lxc/153.conf" || fail "автозапуск 
 [ ! -e "$lxc_kit/pct-unexpected" ] || fail "сценарий LXC вызвал лишнюю команду pct"
 [ ! -e "$lxc_kit/ip-unexpected" ] || fail "сценарий LXC вызвал лишнюю команду ip"
 
+# --- firstboot: гостевой агент VM должен запускаться при каждой загрузке ----
+firstboot=$WORK/firstboot
+mkdir -p "$firstboot/bin"
+cat > "$firstboot/common.sh" <<'SH'
+log() { printf '%s\n' "$*" >&2; }
+die() { log "$*"; exit 1; }
+wait_for_config_dns() { return 0; }
+SH
+cat > "$firstboot/mock" <<'SH'
+#!/bin/sh
+set -eu
+call="${0##*/} $*"
+printf '%s\n' "$call" >> "$FIRSTBOOT_FIXTURE/calls"
+[ "$call" != "$FIRSTBOOT_FAIL" ]
+SH
+for command in sysctl mkdir ln chown mosdns-install mosdns-ctl mosdns-update-lists rc-update rc-service; do
+  cp "$firstboot/mock" "$firstboot/bin/$command"
+  chmod +x "$firstboot/bin/$command"
+done
+# shellcheck disable=SC2016  # Переменную раскрывает временный сценарий.
+sed -e 's|^LOG=.*|LOG=$FIRSTBOOT_FIXTURE/log|' \
+  -e 's|/usr/local/lib/mosdns/common.sh|"$FIRSTBOOT_FIXTURE/common.sh"|' \
+  -e 's|/usr/local/sbin/||g' -e 's|/\.dockerenv|"$FIRSTBOOT_FIXTURE/dockerenv"|' \
+  -e 's|/etc/mosdns/state|"$FIRSTBOOT_FIXTURE/state"|g' \
+  -e 's|/proc/1/environ|"$FIRSTBOOT_FIXTURE/guest-environ"|' \
+  "$ROOT/vm/firstboot.sh" > "$firstboot/firstboot.sh"
+
+run_firstboot() {
+  : > "$firstboot/calls"
+  FIRSTBOOT_FIXTURE="$firstboot" FIRSTBOOT_FAIL="$1" container="$2" PATH="$firstboot/bin:$PATH" \
+    "$BASH" --posix "$firstboot/firstboot.sh" v5.3.4
+}
+
+run_firstboot '' '' || fail "первичная настройка VM завершилась ошибкой"
+grep -Fxq 'rc-update add qemu-guest-agent default' "$firstboot/calls" || fail "гостевой агент не добавлен в автозапуск"
+grep -Fxq 'rc-service qemu-guest-agent start' "$firstboot/calls" || fail "гостевой агент не запущен"
+for failed_command in 'rc-update add qemu-guest-agent default' 'rc-service qemu-guest-agent start'; do
+  if run_firstboot "$failed_command" ''; then
+    fail "первичная настройка VM сообщила об успехе после сбоя $failed_command"
+  fi
+  grep -Fq 'qemu-guest-agent' "$firstboot/log" || fail "не объяснён сбой гостевого агента"
+  if grep -Fxq 'rc-service mosdns start' "$firstboot/calls"; then
+    fail "настройка VM продолжилась после сбоя гостевого агента"
+  fi
+done
+run_firstboot 'rc-service chronyd start' '' || fail "сбой chronyd не должен останавливать настройку"
+run_firstboot 'rc-service qemu-guest-agent start' lxc || fail "первичная настройка LXC завершилась ошибкой"
+if grep -Fq 'qemu-guest-agent' "$firstboot/calls"; then fail "в LXC вызван гостевой агент QEMU"; fi
+grep -Fxq 'rc-service mosdns start' "$firstboot/calls" || fail "в LXC не запущен mosdns"
+
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin
 mkdir -p "$pve_bin"

@@ -37,13 +37,13 @@ if [ -f /.dockerenv ] || [ "${container:-}" = lxc ] || grep -qa 'container=lxc' 
   in_container=1
 fi
 if [ "$in_container" -eq 0 ]; then
-  for svc in chronyd qemu-guest-agent; do
-    if rc-service "$svc" start; then
-      rc-update add "$svc" default || log "ПРЕДУПРЕЖДЕНИЕ: не удалось добавить $svc в автозапуск"
-    else
-      log "ПРЕДУПРЕЖДЕНИЕ: не удалось настроить $svc"
-    fi
-  done
+  if rc-service chronyd start; then
+    rc-update add chronyd default || log "ПРЕДУПРЕЖДЕНИЕ: не удалось добавить chronyd в автозапуск"
+  else
+    log "ПРЕДУПРЕЖДЕНИЕ: не удалось настроить chronyd"
+  fi
+  rc-service qemu-guest-agent start || die "не удалось запустить qemu-guest-agent"
+  rc-update add qemu-guest-agent default || die "не удалось добавить qemu-guest-agent в автозапуск"
 fi
 
 # 5. Поднимаем DNS со списками из комплекта до обращения к интернет-источникам.
