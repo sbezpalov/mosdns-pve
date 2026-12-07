@@ -217,17 +217,27 @@ chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh
 # shellcheck disable=SC2329
 lxc_storage_plan() (
   export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
+  export lxc_network_case="${3:-veth}"
+  export lxc_events="$lxc_kit/events-$lxc_network_case"
   lxc_script=$ROOT/installer/remote/lxc-deploy.sh
   if [ "$lxc_capture_create" = 2 ]; then
-    # Сохраняем весь сценарий развёртывания, меняем только путь к конфигу PVE.
+    # Сохраняем сценарий развёртывания, подменяем только пути к PVE и sysfs.
     lxc_script=$lxc_kit/lxc-deploy.sh
     # shellcheck disable=SC2016  # Путь раскрывает временная копия сценария.
-    sed 's|conf="/etc/pve/lxc/|conf="$lxc_kit/pve/lxc/|' "$ROOT/installer/remote/lxc-deploy.sh" > "$lxc_script"
+    sed -e 's|conf="/etc/pve/lxc/|conf="$lxc_kit/pve/lxc/|' \
+      -e 's|/sys/class/net/|$lxc_kit/sys/class/net/|g' \
+      "$ROOT/installer/remote/lxc-deploy.sh" > "$lxc_script"
+    : > "$lxc_events"
   fi
+  PARENT_NIC=
+  if [ "$lxc_network_case" != veth ]; then
+    PARENT_NIC=lan0
+  fi
+  export PARENT_NIC
   pct() {
     if [ "$1" = status ]; then
       # После первой проверки этот CTID может занять другой оператор.
-      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.checked"
+      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.$lxc_network_case.checked"
       [ ! -e "$checked" ] || return 0
       : > "$checked"
       return 1
@@ -246,8 +256,13 @@ lxc_storage_plan() (
         start|push) return 0 ;;
         exec)
           case "$*" in
+            *' touch /etc/network/.pve-ignore.interfaces') printf 'persist interfaces\n' >> "$lxc_events" ;;
+            *' rc-update add networking boot')
+              printf 'register network boot\n' >> "$lxc_events"
+              [ "$lxc_network_case" != boot-failure ] || return 49 ;;
+            *' ifup eth0') printf 'start interface\n' >> "$lxc_events" ;;
             *' ip -4 addr show dev eth0') printf 'inet 192.0.2.53/24\n' ;;
-            *' /usr/local/sbin/mosdns-firstboot v5.3.4') : > "$lxc_kit/firstboot" ;;
+            *' /usr/local/sbin/mosdns-firstboot v5.3.4') printf 'firstboot\n' >> "$lxc_events" ;;
           esac
           return 0 ;;
       esac
@@ -263,7 +278,15 @@ lxc_storage_plan() (
       *) return 99 ;;
     esac
   }
-  ip() { printf '%s\n' "$*" >> "$lxc_kit/ip-unexpected"; return 99; }
+  ip() {
+    if [ "$lxc_network_case" != veth ]; then
+      case "$*" in
+        'link add mv'*' link lan0 type macvlan mode bridge'|'link del mv'*) return 0 ;;
+      esac
+    fi
+    printf '%s\n' "$*" >> "$lxc_kit/ip-unexpected"
+    return 99
+  }
   pvesm() {
     printf 'Name Type Status Total Used Available\n'
     case "$*" in
@@ -297,9 +320,26 @@ lxc_out=$(lxc_storage_plan ct-only 1 2>&1) || lxc_status=$?
 lxc_onboot=$(awk 'prev == "--onboot" { print; exit } { prev=$0 }' "$lxc_kit/pct-create")
 [ "$lxc_onboot" = 0 ] || fail "lxc-deploy включил автозапуск до готовности контейнера"
 lxc_out=$(lxc_storage_plan ct-only 2 2>&1) || fail "не прошла симуляция развёртывания LXC: $lxc_out"
-[ -e "$lxc_kit/firstboot" ] || fail "симуляция не дошла до первичной настройки"
+grep -Fxq 'firstboot' "$lxc_kit/events-veth" || fail "симуляция не дошла до первичной настройки"
 grep -Fxq 'onboot: 0' "$lxc_kit/pve/lxc/153.conf" || fail "автозапуск LXC включён до проверок установщика"
+
+mkdir -p "$lxc_kit/sys/class/net/lan0"
+printf '1\n' > "$lxc_kit/sys/class/net/lan0/type"
+lxc_out=$(lxc_storage_plan ct-only 2 macvlan 2>&1) || fail "не прошла симуляция macvlan: $lxc_out"
+printf '%s\n' "$lxc_out" | grep -Fx 'result_net=macvlan' >/dev/null || fail "установщик не выбрал macvlan"
+printf 'persist interfaces\nregister network boot\nstart interface\nfirstboot\n' \
+  | cmp - "$lxc_kit/events-macvlan" || fail "нарушен порядок настройки macvlan"
+
+if lxc_out=$(lxc_storage_plan ct-only 2 boot-failure 2>&1); then
+  fail "установщик продолжил развёртывание после ошибки rc-update networking: $lxc_out"
+fi
+printf '%s\n' "$lxc_out" | grep -F 'автозапуск сети' >/dev/null \
+  || fail "не объяснена ошибка регистрации сети в OpenRC: $lxc_out"
+printf 'persist interfaces\nregister network boot\n' \
+  | cmp - "$lxc_kit/events-boot-failure" || fail "установщик начал первичную настройку без автозапуска сети"
+grep -Fxq 'onboot: 0' "$lxc_kit/pve/lxc/153.conf" || fail "автозапуск LXC включён после ошибки сети"
 [ ! -e "$lxc_kit/pct-unexpected" ] || fail "сценарий LXC вызвал лишнюю команду pct"
+[ ! -e "$lxc_kit/ip-unexpected" ] || fail "сценарий LXC вызвал лишнюю команду ip"
 
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin

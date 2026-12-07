@@ -224,7 +224,8 @@ EOF
   pct push "$CTID" "$work/interfaces" /etc/network/interfaces
   pct push "$CTID" "$work/resolv.conf" /etc/resolv.conf
   pct exec "$CTID" -- touch /etc/network/.pve-ignore.interfaces
-  pct exec "$CTID" -- rc-update add networking boot >/dev/null 2>&1 || true
+  pct exec "$CTID" -- rc-update add networking boot >/dev/null \
+    || fail "не удалось настроить автозапуск сети в OpenRC для контейнера $CTID"
   pct exec "$CTID" -- ifdown eth0 || true
   pct exec "$CTID" -- ifup eth0
   pct push "$CTID" "$work/resolv.conf" /etc/resolv.conf
