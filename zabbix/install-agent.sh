@@ -30,11 +30,6 @@ if [ -f "$main_conf" ] && ! grep -Eq '^[[:space:]]*Include=[^#]*/zabbix_agent2\.
     'Include=/etc/zabbix/zabbix_agent2.d/*.conf' >> "$main_conf"
 fi
 
-if grep -q '^docker:' /etc/group 2>/dev/null; then
-  # Повторный запуск: пользователь уже в группе, addgroup тогда завершается с ошибкой.
-  addgroup zabbix docker || true
-fi
-
 if grep -E '^[[:space:]]*Server(Active)?=' "$conf" | grep -q 'CHANGE_ME'; then
   printf '%s\n' "zabbix-agent2 установлен. Служба не включена: в $conf замените CHANGE_ME на адрес сервера Zabbix, затем rc-update add zabbix-agent2 default && rc-service zabbix-agent2 start."
   exit 0

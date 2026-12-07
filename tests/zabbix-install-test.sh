@@ -11,7 +11,8 @@ trap 'rm -rf -- "$WORK"' EXIT
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin" "$WORK/zabbix_agent2.d" "$WORK/libexec"
-export CALLS=$WORK/calls
+export CALLS=$WORK/calls GROUP_CALLS=$WORK/group-calls REAL_GREP
+REAL_GREP=$(command -v grep)
 : > "$CALLS"
 
 cat > "$WORK/bin/apk" <<'SH'
@@ -20,7 +21,15 @@ exit 0
 SH
 cat > "$WORK/bin/addgroup" <<'SH'
 #!/bin/sh
-exit 0
+printf '%s\n' "$*" >> "$GROUP_CALLS"
+SH
+cat > "$WORK/bin/grep" <<'SH'
+#!/bin/sh
+# Имитируем наличие группы Docker без изменения /etc/group хоста.
+if [ "${1:-}" = -q ] && [ "${2:-}" = '^docker:' ] && [ "${3:-}" = /etc/group ]; then
+  exit 0
+fi
+exec "$REAL_GREP" "$@"
 SH
 cat > "$WORK/bin/rc-update" <<'SH'
 #!/bin/sh
@@ -54,6 +63,7 @@ out=$(sh "$ROOT/zabbix/install-agent.sh")
 [[ $out == *CHANGE_ME* ]] || fail "нет подсказки про CHANGE_ME: $out"
 [ "$(includes)" = 1 ] || fail "Include не добавлен"
 [ ! -s "$CALLS" ] || fail "служба тронута при CHANGE_ME: $(cat "$CALLS")"
+[ ! -e "$GROUP_CALLS" ] || fail "установка агента меняет членство в группе Docker"
 
 # 2. Повторный запуск: Include не дублируется.
 sh "$ROOT/zabbix/install-agent.sh" >/dev/null
@@ -71,5 +81,6 @@ printf 'TLSPSKIdentity=CHANGE_ME_PSK_IDENTITY\n' >> "$ZABBIX_MOSDNS_CONF"
 out=$(sh "$ROOT/zabbix/install-agent.sh")
 [[ $out == *PSK* ]] || fail "нет подсказки про PSK: $out"
 [ ! -s "$CALLS" ] || fail "служба тронута при PSK-плейсхолдере"
+[ ! -e "$GROUP_CALLS" ] || fail "повторный запуск установки меняет членство в группе Docker"
 
 printf 'Проверка установщика агента пройдена.\n'

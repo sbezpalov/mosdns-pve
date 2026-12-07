@@ -565,7 +565,7 @@ zabbix_export:
               expression: '{$MOSDNS.DOCKER.MONITOR}=1 and last(/Mosdns PVE by Zabbix agent 2/docker.ping)=0'
               name: 'Docker: сервис недоступен'
               priority: AVERAGE
-              description: 'Макрос {$MOSDNS.DOCKER.MONITOR} равен 1, а docker.ping вернул 0. Нужны сокет unix:///var/run/docker.sock и группа docker у пользователя zabbix.'
+              description: 'Макрос {$MOSDNS.DOCKER.MONITOR} равен 1, а docker.ping вернул 0. Проверьте Plugins.Docker.Endpoint и доступ агента к указанному сокету.'
               manual_close: 'YES'
 
         - uuid: 7b4c9e10a2f34d81b560c0de00000001

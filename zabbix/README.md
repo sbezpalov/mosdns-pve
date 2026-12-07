@@ -114,7 +114,10 @@ doas rc-update add zabbix-agent2 default
 doas rc-service zabbix-agent2 start
 ```
 
-Если на хосте есть группа `docker`, установщик добавляет в неё пользователя `zabbix`. На VM без Docker группы нет, шаг пропускается.
+Доступ к Docker-сокету для мониторинга администратор хоста настраивает отдельно. Членство в группе `docker`
+для обычного Docker Engine даёт права уровня root. После обновления ранее установленного агента проверьте
+его группы командой `id -nG zabbix` и отзовите доступ, если он больше не нужен.
+[Документация Docker](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)
 
 ## Конфигурация
 
@@ -125,7 +128,7 @@ doas rc-service zabbix-agent2 start
 | `Server` | адрес сервера Zabbix, с которого разрешены пассивные проверки. Несколько адресов — через запятую |
 | `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
-| `Plugins.Docker.Endpoint` | закомментирован. На хосте compose снимите комментарий: `unix:///var/run/docker.sock` |
+| `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
 | `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists` |
 
 > На ранее настроенных агентах после обновления скрипта (`mosdns-upgrade`) добавьте
