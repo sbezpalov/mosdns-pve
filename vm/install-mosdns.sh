@@ -41,18 +41,8 @@ stable_tag() { printf '%s\n' "$1" | grep -Eq '^v5\.[0-9]+\.[0-9]+$'; }
 [ "$version" = latest ] || stable_tag "$version" || die "версия должна быть latest или v5.X.Y"
 case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен быть 0 или 1" ;; esac
 
-need_cmd curl jq unzip sha256sum uname
 lock_maintenance "$MAINTENANCE_LOCK"
-
-case "$(uname -m)" in
-  x86_64|amd64) arch=amd64 ;;
-  aarch64|arm64) arch=arm64 ;;
-  armv7*) arch=arm-7 ;;
-  armv6*) arch=arm-6 ;;
-  armv5*) arch=arm-5 ;;
-  *) die "неподдерживаемая архитектура: $(uname -m)" ;;
-esac
-asset="mosdns-linux-$arch.zip"
+pending=$MOSDNS_BIN.pending
 
 ensure_user() {
   if ! getent group mosdns >/dev/null 2>&1; then addgroup -S mosdns; fi
@@ -64,39 +54,66 @@ ensure_user() {
   chmod 0750 "$MOSDNS_STATE_DIR"
 }
 
-tmp=$(mktemp -d)
-rel_json=$tmp/release.json
+tmp=
 stage=
 published=0
 restart_attempted=0
 
 restart_service() {
+  : > "$pending/.restart-ready" || return 1
   # shellcheck disable=SC2086
-  $RESTART_CMD 9>&-
+  $RESTART_CMD 7>&- 9>&-
+}
+
+rollback_binary() {
+  restore_pending_binary || return 1
+  if [ "$1" -eq 1 ] && [ -f "$pending/.restart" ]; then
+    if ! restart_service || ! wait_for_config_dns 10; then
+      log "ОШИБКА: бинарник восстановлен, но сервис не подтвердил готовность"
+      return 1
+    fi
+  fi
+  retire_pending_binary
 }
 
 cleanup() {
   result=$?
   trap '' INT TERM
   trap - EXIT
-  if [ "$published" -eq 1 ]; then
-    log "восстанавливаем прежние бинарник"
-    if ! mv -fT "$stage/previous" "$MOSDNS_BIN"; then
-      die "не удалось восстановить бинарник; его копия находится в $stage/previous"
-    fi
-    if [ "$restart_attempted" -eq 1 ]; then
-      if ! restart_service || ! wait_for_config_dns 10; then
-        log "ОШИБКА: бинарник восстановлен, но сервис не подтвердил готовность"
-      fi
-    fi
+  if [ "$published" -eq 1 ] && [ -d "$pending" ]; then
+    log "восстанавливаем прежний бинарник"
+    rollback_binary "$restart_attempted" || log "ОШИБКА: копия для повторного восстановления сохранена в $pending"
   fi
   if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
-  rm -rf -- "$tmp"
+  if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
   exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [ -e "$pending" ] || [ -L "$pending" ]; then
+  try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
+  if [ -e "$pending" ] || [ -L "$pending" ]; then
+    if [ "$restart" -eq 1 ] && [ -f "$pending/.restart" ]; then need_cmd dig; fi
+    rollback_binary "$restart" || die "не удалось завершить предыдущий откат, копия в $pending"
+    log "восстановлен бинарник после прерванного обновления"
+  fi
+  exec 7>&-
+fi
+
+need_cmd curl jq unzip sha256sum uname
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  armv7*) arch=arm-7 ;;
+  armv6*) arch=arm-6 ;;
+  armv5*) arch=arm-5 ;;
+  *) die "неподдерживаемая архитектура: $(uname -m)" ;;
+esac
+asset="mosdns-linux-$arch.zip"
+tmp=$(mktemp -d)
+rel_json=$tmp/release.json
 
 download() {
   curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time "$1" "$2" -o "$3"
@@ -181,10 +198,12 @@ mkdir -p "$bin_dir"
 stage=$(mktemp -d "$bin_dir/.mosdns-install.XXXXXX")
 install -m 0755 "$tmp/mosdns" "$stage/candidate"
 if [ -x "$MOSDNS_BIN" ]; then
-  cp -pP "$MOSDNS_BIN" "$stage/previous"
-  cp -pP "$MOSDNS_BIN" "$stage/backup"
-  mv -fT "$stage/backup" "$MOSDNS_BIN.prev"
+  try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
+  mkdir "$stage/snapshot"
+  cp -pP "$MOSDNS_BIN" "$stage/snapshot/previous"
+  if [ "$restart_running" -eq 1 ]; then : > "$stage/snapshot/.restart"; fi
   published=1
+  mv -fT "$stage/snapshot" "$pending"
 fi
 mv -fT "$stage/candidate" "$MOSDNS_BIN"
 
@@ -194,5 +213,12 @@ if [ "$restart_running" -eq 1 ]; then
   wait_for_config_dns 10 || die "служба не подтвердила готовность после обновления до $tag"
   log "сервис перезапущен и отвечает"
 fi
-published=0
+if [ "$published" -eq 1 ]; then
+  mv -fT "$pending" "$stage/confirmed"
+  published=0
+  if ! mv -fT "$stage/confirmed/previous" "$MOSDNS_BIN.prev"; then
+    log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить $MOSDNS_BIN.prev; копия в $stage/confirmed/previous"
+    stage=
+  fi
+fi
 log "установлен $tag -> $MOSDNS_BIN"

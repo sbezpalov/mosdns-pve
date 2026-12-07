@@ -30,6 +30,48 @@ lock_maintenance() {
   flock -n 9 || die "не удалось получить блокировку обслуживания ($1)"
 }
 
+try_lock_binary_publication() {
+  exec 7>>"$MOSDNS_BIN.publish.flock" || return 1
+  flock -n -E 75 7
+}
+
+restore_pending_binary() (
+  snapshot=$MOSDNS_BIN.pending
+  [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || exit 1
+  [ -f "$snapshot/previous" ] || [ -L "$snapshot/previous" ] || exit 1
+  rm -f -- "$snapshot/.restart-ready" || exit 1
+  stage=$(mktemp -d "$(dirname -- "$MOSDNS_BIN")/.mosdns-restore.XXXXXX") || exit 1
+  trap 'rm -rf -- "$stage"' EXIT
+  cp -pP "$snapshot/previous" "$stage/previous" && mv -fT "$stage/previous" "$MOSDNS_BIN"
+)
+
+retire_pending_binary() (
+  retired=$(mktemp -d "$(dirname -- "$MOSDNS_BIN")/.mosdns-recovered.XXXXXX") || exit 1
+  trap 'rm -rf -- "$retired"' EXIT
+  mv -fT "$MOSDNS_BIN.pending" "$retired/snapshot"
+)
+
+recover_binary_before_start() (
+  snapshot=$MOSDNS_BIN.pending
+  [ -e "$snapshot" ] || [ -L "$snapshot" ] || exit 0
+  lock_status=0
+  try_lock_binary_publication || lock_status=$?
+  case "$lock_status" in
+    0) ;;
+    75)
+      if [ ! -f "$snapshot/.restart-ready" ] && [ -d "$snapshot" ]; then
+        die "нельзя запустить mosdns во время замены бинарника"
+      fi
+      exit 0 ;;
+    *) die "не удалось проверить блокировку публикации бинарника" ;;
+  esac
+  [ -e "$snapshot" ] || [ -L "$snapshot" ] || exit 0
+  if ! restore_pending_binary || ! retire_pending_binary; then
+    die "не удалось восстановить бинарник из $snapshot"
+  fi
+  log "восстановлен бинарник после прерванного обновления"
+)
+
 mosdns_list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
 
 # Код 75 означает, что снимок принадлежит ещё работающему обновлятору.

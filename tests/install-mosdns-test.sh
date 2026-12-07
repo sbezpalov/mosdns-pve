@@ -27,6 +27,7 @@ cp "$ROOT/mosdns/lists/"*.txt "$MOSDNS_DIR/lists/"
 
 cat > "$WORK/bin/curl" <<'SH'
 #!/bin/sh
+[ "${RELEASE_OFFLINE:-}" != 1 ] || exit 1
 while [ "$#" -gt 3 ]; do shift; done
 [ "$2" = -o ] || exit 2
 case "$1" in
@@ -41,8 +42,19 @@ cat > "$WORK/bin/rc-service" <<'SH'
 case "$2" in
   status) exit 0 ;;
   restart)
+    if [ "${CHECK_BINARY_LOCK:-}" = 1 ]; then
+      # shellcheck source=/dev/null
+      . "$MOSDNS_LIB"
+      recover_binary_before_start || exit 1
+    fi
     count=$(cat "$RESTART_STATE")
     printf '%s\n' "$((count + 1))" > "$RESTART_STATE"
+    if [ "${RESTART_SCENARIO:-}" = interrupt ]; then
+      while [ ! -s "$INSTALL_PID_FILE" ]; do "$REAL_SLEEP" 0.05; done
+      kill -KILL "$(cat "$INSTALL_PID_FILE")"
+      exit 1
+    fi
+    [ "${RESTART_SCENARIO:-}" != always-fail ] || exit 1
     [ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ] ;;
   *) exit 2 ;;
 esac
@@ -67,6 +79,7 @@ esac
 printf '#!/bin/sh\nprintf "x86_64\\n"\n' > "$WORK/bin/uname"
 chmod +x "$WORK/bin/"*
 export PATH="$WORK/bin:$PATH"
+if [ ! -e "$WORK/bin/flock" ]; then export CHECK_BINARY_LOCK=1; fi
 
 make_archive() {
   python3 - "$TEST_ARCHIVE" "$1" "${2:-0}" <<'PY'
@@ -135,14 +148,60 @@ make_archive v5.3.4-0-g1234567
 digest=$(sha256sum "$TEST_ARCHIVE")
 make_release "sha256:${digest%% *}"
 prepare
+printf '#!/bin/sh\nprintf "v5.3.39\n"\n' > "$MOSDNS_BIN.prev"
+chmod +x "$MOSDNS_BIN.prev"
 if RESTART_SCENARIO=fail install_test; then exit 1; fi
 [ "$(cat "$RESTART_STATE")" = 2 ]
 old_version
+[ "$("$MOSDNS_BIN.prev" version)" = v5.3.39 ]
 
 prepare
 if DNS_SCENARIO=servfail install_test; then exit 1; fi
 [ "$(cat "$RESTART_STATE")" = 2 ]
 old_version
+
+# Прерывание сразу после публикации кандидата оставляет полноценную копию
+# для восстановления, даже если GitHub при следующем запуске недоступен.
+prepare
+export INSTALL_PID_FILE="$WORK/install-pid"
+interrupt_install() {
+  rm -f -- "$INSTALL_PID_FILE"
+  RESTART_SCENARIO=interrupt sh "$ROOT/vm/install-mosdns.sh" > "$WORK/interrupted.log" 2>&1 &
+  interrupted=$!
+  printf '%s\n' "$interrupted" > "$INSTALL_PID_FILE"
+  if wait "$interrupted"; then exit 1; fi
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+  [ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
+}
+interrupt_install
+if RELEASE_OFFLINE=1 RESTART_SCENARIO=always-fail install_test; then exit 1; fi
+old_version
+[ -f "$MOSDNS_BIN.pending/previous" ]
+[ "$(cat "$RESTART_STATE")" = 2 ]
+if RELEASE_OFFLINE=1 install_test; then exit 1; fi
+old_version || { printf 'Не восстановлен прежний бинарник после прерывания установки.\n' >&2; exit 1; }
+[ "$(cat "$RESTART_STATE")" = 3 ]
+[ ! -e "$MOSDNS_BIN.pending" ]
+
+# Тот же путь восстановления при запуске OpenRC. Активная подмена без
+# разрешения на перезапуск блокирует запуск с ещё не готовым набором.
+start_recovery() {
+  # shellcheck disable=SC2016  # MOSDNS_LIB читается в дочерней оболочке.
+  sh -c '. "$MOSDNS_LIB"; recover_binary_before_start'
+}
+prepare
+interrupt_install
+if [ "${CHECK_BINARY_LOCK:-}" = 1 ]; then
+  rm -f -- "$MOSDNS_BIN.pending/.restart-ready"
+  (
+    exec 7>>"$MOSDNS_BIN.publish.flock"
+    flock -n 7
+    if start_recovery 7>&-; then exit 1; fi
+  )
+fi
+start_recovery
+old_version
+[ ! -e "$MOSDNS_BIN.pending" ]
 
 prepare
 install_test v5.3.4
@@ -151,4 +210,16 @@ install_test v5.3.4
 [ "$(cat "$RESTART_STATE")" = 1 ]
 install_test --version v5.3.4
 [ "$(cat "$RESTART_STATE")" = 1 ]
+
+# Если .prev недоступен для rename, установщик оставляет подтверждённый
+# бинарник и сообщает путь к сохранённой предыдущей версии.
+prepare
+mv -fT "$MOSDNS_BIN.prev" "$WORK/previous-established"
+mkdir "$MOSDNS_BIN.prev"
+install_test --version v5.3.4 > "$WORK/backup-warning" 2>&1
+[ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
+grep -Fq 'копия в' "$WORK/backup-warning"
+saved=("${MOSDNS_BIN%/*}"/.mosdns-install.*/confirmed/previous)
+[ "${#saved[@]}" = 1 ]
+[ "$("${saved[0]}" version)" = v5.3.40 ]
 printf 'Проверка установки и отката бинарника пройдена.\n'
