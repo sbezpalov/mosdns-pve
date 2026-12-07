@@ -14,9 +14,10 @@ tests_ensure_python3 "$WORK/bin"
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
-export REAL_SLEEP RESTART_COUNT="$WORK/restarts"
+export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
 printf '0\n' > "$RESTART_COUNT"
 REAL_SLEEP=$(command -v sleep)
+REAL_MV=$(command -v mv)
 
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
@@ -35,7 +36,23 @@ cat > "$WORK/bin/restart-test" <<'SH'
 #!/bin/sh
 count=$(cat "$RESTART_COUNT")
 printf '%s\n' "$((count + 1))" > "$RESTART_COUNT"
+if [ "${UPGRADE_INTERRUPTION:-}" = restart ]; then
+  kill -KILL "$(cat "$UPGRADE_PID_FILE")"
+  exit 1
+fi
 [ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
+SH
+cat > "$WORK/bin/mv" <<'SH'
+#!/bin/sh
+if [ "${UPGRADE_INTERRUPTION:-}" = config ] && [ "${3:-}" = "$MOSDNS_DIR/config.yaml" ]; then
+  "$REAL_MV" "$@" || exit 1
+  kill -KILL "$(cat "$UPGRADE_PID_FILE")"
+  exit 0
+fi
+if [ "${UPGRADE_INTERRUPTION:-}" = restore-fail ] && [ "${3:-}" = "$MOSDNS_DIR/config.yaml" ]; then
+  case "${2:-}" in */.mosdns-restore.*/item) exit 1 ;; esac
+fi
+exec "$REAL_MV" "$@"
 SH
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
 case $(uname -s) in
@@ -219,6 +236,7 @@ mkdir -p "$WORK/lock-bin"
 cat > "$WORK/lock-bin/flock" <<'SH'
 #!/bin/sh
 set -eu
+[ "$2" = 9 ] || exit 0
 sed 's/10\.10\.10\.53:53/10.10.10.54:53/g' "$MOSDNS_DIR/config.yaml" > "$MOSDNS_DIR/config.new"
 mv "$MOSDNS_DIR/config.new" "$MOSDNS_DIR/config.yaml"
 printf 'domain:fresh.example\n' > "$MOSDNS_DIR/lists/threat-domains.txt"
@@ -250,5 +268,48 @@ for ptr_before in absent existing; do
   fi
   [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "сервис не был перезапущен после отката PTR"
 done
+
+# 9. SIGKILL после публикации config.yaml не должен закрепить частичное
+# обновление, даже если при следующем запуске архив уже недоступен.
+export UPGRADE_PID_FILE="$WORK/upgrade-pid"
+interrupt_upgrade() {
+  setup_vm
+  printf '\n# previous configuration\n' >> "$MOSDNS_DIR/config.yaml"
+  cp "$MOSDNS_DIR/config.yaml" "$WORK/previous-config.yaml"
+  rm -f -- "$UPGRADE_PID_FILE"
+  UPGRADE_INTERRUPTION=$1 sh "$ROOT/vm/upgrade-kit.sh" --from "$ROOT" > "$WORK/interrupted.log" 2>&1 &
+  local interrupted=$!
+  printf '%s\n' "$interrupted" > "$UPGRADE_PID_FILE"
+  if wait "$interrupted"; then fail "не удалось прервать публикацию комплекта"; fi
+  cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "подмена не началась до прерывания"
+  if cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml"; then fail "не воспроизведена подмена config.yaml"; fi
+}
+previous_kit() {
+  cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml" || fail "не восстановлен config.yaml после прерывания"
+  grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "не восстановлен mosdns-ctl после прерывания"
+  [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "восстановление оставило новый ad-zones.txt"
+  [ ! -e "$MOSDNS_DIR/generated/ptr-home.txt" ] || fail "восстановление оставило новый ptr-home.txt"
+  [ ! -e "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "снимок остался после завершения отката"
+}
+
+interrupt_upgrade config
+upgrade --from "$ROOT" --dry-run > "$WORK/pending-plan.log" 2>&1
+grep -Fq 'dry-run показывает файлы прерванного обновления' "$WORK/pending-plan.log"
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "dry-run применил откат"
+if MOSDNS_LIB="$ROOT/vm/common.sh" sh "$ROOT/vm/mosdns-ctl.sh" reload > "$WORK/pending-reload.log" 2>&1; then
+  fail "mosdns-ctl продолжил работу с частично обновлённым комплектом"
+fi
+grep -Fq 'прервано обновление комплекта' "$WORK/pending-reload.log"
+if UPGRADE_INTERRUPTION=restore-fail upgrade --from "$WORK/unavailable.tar.gz"; then fail "не замечен сбой восстановления"; fi
+[ -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "потерян снимок после сбоя восстановления"
+if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
+previous_kit
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "сервис перезапущен после прерывания до первого перезапуска"
+
+interrupt_upgrade restart
+[ "$(cat "$RESTART_COUNT")" = 1 ] || fail "не прерван первый перезапуск"
+if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
+previous_kit
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "повторный запуск не перезапустил службу с восстановленными файлами"
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

@@ -30,6 +30,7 @@ const (
 type Service struct {
 	Dir             string
 	MaintenanceLock string
+	PendingUpgrade  string
 	API             *mosdnsapi.Client
 	Check           runtime.Checker
 	Reloader        runtime.Reloader
@@ -393,7 +394,7 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 	if err := s.requireReload(); err != nil {
 		return ChangeResult{}, err
 	}
-	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
+	ctx, unlock, err := s.lockMaintenance(ctx)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -521,7 +522,7 @@ func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool,
 	if s.Check == nil {
 		return ChangeResult{}, fmt.Errorf("проверка конфигурации не настроена")
 	}
-	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
+	ctx, unlock, err := s.lockMaintenance(ctx)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -531,6 +532,22 @@ func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool,
 		return ChangeResult{}, err
 	}
 	return s.commitLocked(ctx, reload, changes)
+}
+
+func (s *Service) lockMaintenance(ctx context.Context) (context.Context, func(), error) {
+	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
+	if err != nil || s.PendingUpgrade == "" {
+		return ctx, unlock, err
+	}
+	_, err = os.Lstat(s.PendingUpgrade)
+	if errors.Is(err, os.ErrNotExist) {
+		return ctx, unlock, nil
+	}
+	unlock()
+	if err != nil {
+		return ctx, nil, fmt.Errorf("не удалось проверить состояние обновления комплекта: %w", err)
+	}
+	return ctx, nil, fmt.Errorf("прервано обновление комплекта; запустите mosdns-upgrade для восстановления")
 }
 
 func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runtime.Change) (ChangeResult, error) {

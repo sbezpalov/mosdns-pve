@@ -6,8 +6,10 @@ MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
 MOSDNS_STATE_DIR=${MOSDNS_STATE_DIR:-/var/lib/mosdns}
 MOSDNS_LOG_DIR=${MOSDNS_LOG_DIR:-/var/log/mosdns}
+MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
 TRIAL_PORT=${TRIAL_PORT:-15353}
 MAINTENANCE_LOCK=${MAINTENANCE_LOCK:-/run/mosdns-maintenance.flock}
+kit_pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -28,7 +30,68 @@ lock_maintenance() {
   chmod 0600 "$1" 2>/dev/null || true
   exec 9>>"$1"
   flock -n 9 || die "не удалось получить блокировку обслуживания ($1)"
+  if [ "${2:-}" != upgrade ] && { [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; }; then
+    die "прервано обновление комплекта; запустите mosdns-upgrade для восстановления"
+  fi
 }
+
+try_lock_kit_publication() {
+  exec 6>>"$kit_pending.flock" || return 1
+  flock -n -E 75 6
+}
+
+restore_pending_kit() (
+  [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] || exit 1
+  rm -f -- "$kit_pending/.restart-ready" || exit 1
+  IFS= read -r count < "$kit_pending/count" || exit 1
+  case "$count" in ''|0*|*[!0-9]*) exit 1 ;; esac
+  [ "${#count}" -le 5 ] || exit 1
+  restored=1
+  idx=0
+  while [ "$idx" -lt "$count" ]; do
+    idx=$((idx + 1))
+    target=$(cat "$kit_pending/path-$idx" && printf '.') || { restored=0; continue; }
+    target=${target%.}
+    [ -n "$target" ] || { restored=0; continue; }
+    original=$kit_pending/orig-$idx
+    if [ -f "$original" ] || [ -L "$original" ]; then
+      stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
+      cp -fpP "$original" "$stage/item" && mv -fT "$stage/item" "$target" || restored=0
+      rm -rf -- "$stage"
+    elif [ -f "$kit_pending/absent-$idx" ]; then
+      rm -f -- "$target" || restored=0
+    else
+      restored=0
+    fi
+  done
+  [ "$restored" -eq 1 ]
+)
+
+retire_pending_kit() (
+  retired=$(mktemp -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.retired.XXXXXX") || exit 1
+  trap 'rm -rf -- "$retired"' EXIT
+  mv -fT "$kit_pending" "$retired/snapshot"
+)
+
+recover_kit_before_start() (
+  [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
+  lock_status=0
+  try_lock_kit_publication || lock_status=$?
+  case "$lock_status" in
+    0) ;;
+    75)
+      if [ -d "$kit_pending" ] && [ ! -f "$kit_pending/.restart-ready" ]; then
+        die "нельзя запустить mosdns во время обновления комплекта"
+      fi
+      exit 0 ;;
+    *) die "не удалось проверить блокировку публикации комплекта" ;;
+  esac
+  [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
+  if ! restore_pending_kit || ! retire_pending_kit; then
+    die "не удалось восстановить файлы комплекта из $kit_pending"
+  fi
+  log 'восстановлены файлы после прерванного обновления комплекта'
+)
 
 try_lock_binary_publication() {
   exec 7>>"$MOSDNS_BIN.publish.flock" || return 1

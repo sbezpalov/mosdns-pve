@@ -27,8 +27,10 @@ start_pre() {
 	(
 		MOSDNS_DIR=/etc/mosdns
 		MOSDNS_BIN=$command
+		MOSDNS_SBIN_DIR=/usr/local/sbin
 		# shellcheck source=vm/common.sh
 		. /usr/local/lib/mosdns/common.sh
+		recover_kit_before_start || exit 1
 		recover_binary_before_start || exit 1
 		recover_lists_before_start
 	) || return 1

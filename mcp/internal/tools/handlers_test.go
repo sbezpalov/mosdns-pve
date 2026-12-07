@@ -286,6 +286,50 @@ type reloadFunc func(context.Context) error
 
 func (f reloadFunc) Reload(ctx context.Context) error { return f(ctx) }
 
+func TestPendingKitUpgradeBlocksMutationsAndReload(t *testing.T) {
+	dir := t.TempDir()
+	pending := filepath.Join(dir, ".mosdns-upgrade.pending")
+	if err := os.Mkdir(pending, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "extra-block.txt")
+	const original = "domain:existing.example\n"
+	if err := os.WriteFile(file, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	s := &Service{
+		Dir:            dir,
+		PendingUpgrade: pending,
+		Check: checkFunc(func(context.Context, string) error {
+			checks++
+			return nil
+		}),
+		Reloader: reloadFunc(func(context.Context) error { return errors.New("перезапуск не ожидался") }),
+		API:      &mosdnsapi.Client{},
+	}
+	ctx := context.Background()
+	apply := func() error {
+		_, err := s.SetRule(ctx, "extra_block", "add", "blocked.example", false, true, false)
+		return err
+	}
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "прервано обновление комплекта") {
+		t.Fatalf("правка при прерванном обновлении: %v", err)
+	}
+	if _, err := s.Reload(ctx, false, true); err == nil || !strings.Contains(err.Error(), "прервано обновление комплекта") {
+		t.Fatalf("перезапуск при прерванном обновлении: %v", err)
+	}
+	if body, err := os.ReadFile(file); err != nil || string(body) != original || checks != 0 {
+		t.Fatalf("до восстановления изменились файлы или вызвана проверка: %q, %d, %v", body, checks, err)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(); err != nil || checks != 1 {
+		t.Fatalf("запись после восстановления: проверок %d, %v", checks, err)
+	}
+}
+
 func startSession(t *testing.T, service *Service) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()

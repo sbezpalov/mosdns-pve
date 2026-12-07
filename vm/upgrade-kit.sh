@@ -61,7 +61,6 @@ fi
 
 MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_LIB_DIR=${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}
-MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
 INIT_DIR=${INIT_DIR:-/etc/init.d}
 CONFD_DIR=${CONFD_DIR:-/etc/conf.d}
 SYSCTL_DIR=${SYSCTL_DIR:-/etc/sysctl.d}
@@ -74,70 +73,65 @@ RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 need_cmd awk cmp mktemp
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-upgrade.XXXXXX")
-BACKUP=$WORK/backup
+backup_stage=
 PLAN_DIR=$WORK/plan
-mkdir -p "$BACKUP" "$PLAN_DIR"
+mkdir -p "$PLAN_DIR"
 
 publishing=0
-restart_attempted=0
 
 restart_service() {
+  : > "$kit_pending/.restart-ready" || return 1
   # shellcheck disable=SC2086
-  $RESTART_CMD 9>&-
+  $RESTART_CMD 6>&- 9>&-
 }
 
-restore_backups() {
+rollback_kit() {
   log "восстанавливаем прежние файлы комплекта"
-  restored=1
-  for marker in "$BACKUP"/path-*; do
-    [ -e "$marker" ] || continue
-    idx=${marker##*-}
-    target=$(cat "$marker" && printf '.') || { restored=0; continue; }
-    target=${target%.}
-    if [ -e "$BACKUP/orig-$idx" ] || [ -L "$BACKUP/orig-$idx" ]; then
-      rdir=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
-      if ! cp -fpP "$BACKUP/orig-$idx" "$rdir/item" || ! mv -fT "$rdir/item" "$target"; then
-        rm -rf -- "$rdir"
-        restored=0
-        continue
-      fi
-      rmdir -- "$rdir" 2>/dev/null || rm -rf -- "$rdir"
-    else
-      rm -f -- "$target" || restored=0
-    fi
-  done
-  if [ "$restored" -eq 1 ]; then
-    log "прежние файлы восстановлены"
-  else
-    log "ОШИБКА: не все файлы восстановлены; резервная копия в $BACKUP"
+  if ! restore_pending_kit; then
+    log "ОШИБКА: не все файлы восстановлены; резервная копия в $kit_pending"
     return 1
   fi
-  if [ "$restart_attempted" -eq 1 ]; then
+  log "прежние файлы восстановлены"
+  if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then
     if ! restart_service || ! wait_for_config_dns 10; then
       log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
       return 1
     fi
     log "сервис перезапущен с прежней конфигурацией"
   fi
-  return 0
+  retire_pending_kit
 }
 
 cleanup() {
   result=$?
   trap '' INT TERM
   trap - EXIT
-  keep_work=0
-  if [ "$publishing" -eq 1 ]; then
-    restore_backups || keep_work=1
+  if [ "$publishing" -eq 1 ] && [ -d "$kit_pending" ]; then
+    rollback_kit || log "ОШИБКА: копия для повторного восстановления в $kit_pending"
   fi
-  if [ "$keep_work" -eq 0 ]; then
-    rm -rf -- "$WORK"
-  fi
+  if [ -n "$backup_stage" ]; then rm -rf -- "$backup_stage"; fi
+  rm -rf -- "$WORK"
   exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Снимок восстанавливаем до чтения нового источника. План и публикацию защищает
+# та же блокировка обслуживания, которую используют остальные операции.
+if [ "$dry_run" -eq 0 ]; then
+  lock_maintenance "$MAINTENANCE_LOCK" upgrade
+  if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+    try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
+    if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+      if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then need_cmd dig; fi
+      rollback_kit || die "не удалось завершить предыдущий откат, копия в $kit_pending"
+    fi
+    exec 6>&-
+  fi
+elif [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+  log 'ПРЕДУПРЕЖДЕНИЕ: dry-run показывает файлы прерванного обновления до восстановления'
+fi
 
 # ---------------------------------------------------------------- источник комплекта
 SRC=
@@ -214,11 +208,6 @@ done
 cache_helper="$SRC/vm/prepare-cache.py"
 if [ ! -r "$cache_helper" ] && grep -Fq '/usr/local/lib/mosdns/prepare-cache.py' "$SRC/vm/openrc-mosdns"; then
   die "в источнике отсутствует обязательный файл: $cache_helper"
-fi
-
-# План опирается на текущие файлы и применяется под той же блокировкой.
-if [ "$dry_run" -eq 0 ]; then
-  lock_maintenance "$MAINTENANCE_LOCK"
 fi
 
 # ---------------------------------------------------------------- подготовка config.yaml
@@ -424,26 +413,37 @@ if [ -x "$MOSDNS_BIN" ]; then
 fi
 
 # ---------------------------------------------------------------- резервная копия и подмена
+mkdir -p "$MOSDNS_SBIN_DIR"
+try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
+backup_stage=$(mktemp -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.backup.XXXXXX")
+
+save_original() {
+  printf '%s' "$2" > "$backup_stage/path-$1" || return 1
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    cp -pP "$2" "$backup_stage/orig-$1"
+  else
+    : > "$backup_stage/absent-$1"
+  fi
+}
+
 idx=1
 while [ "$idx" -le "$plan_count" ]; do
   dest_file=$(cat "$PLAN_DIR/$idx.dest")
-  printf '%s' "$dest_file" > "$BACKUP/path-$idx"
-  if [ -e "$dest_file" ] || [ -L "$dest_file" ]; then
-    cp -pP "$dest_file" "$BACKUP/orig-$idx" || die "не удалось создать резервную копию $dest_file"
-  fi
+  save_original "$idx" "$dest_file" || die "не удалось создать резервную копию $dest_file"
   idx=$((idx + 1))
 done
 # При первом добавлении hosts-home.txt обновление также публикует производный PTR.
+backup_count=$plan_count
 if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; then
   ptr_path=$MOSDNS_DIR/generated/ptr-home.txt
-  ptr_idx=$((plan_count + 1))
-  printf '%s' "$ptr_path" > "$BACKUP/path-$ptr_idx"
-  if [ -e "$ptr_path" ] || [ -L "$ptr_path" ]; then
-    cp -pP "$ptr_path" "$BACKUP/orig-$ptr_idx" || die "не удалось создать резервную копию $ptr_path"
-  fi
+  backup_count=$((plan_count + 1))
+  save_original "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
 fi
+printf '%s\n' "$backup_count" > "$backup_stage/count"
 
 publishing=1
+mv -fT "$backup_stage" "$kit_pending"
+backup_stage=
 
 idx=1
 while [ "$idx" -le "$plan_count" ]; do
@@ -475,11 +475,12 @@ fi
 
 if [ "$should_restart" -eq 1 ]; then
   need_cmd dig
-  restart_attempted=1
+  : > "$kit_pending/.restart"
   restart_service || die "перезапуск службы завершился ошибкой"
   wait_for_config_dns 10 || die "служба не подтвердила готовность после обновления"
   log "сервис перезапущен и отвечает"
 fi
 
+retire_pending_kit || die "не удалось подтвердить обновление комплекта"
 publishing=0
 log "комплект обновлён: применено файлов=$plan_count, без изменений=$skip_count, сохранено=$keep_count"

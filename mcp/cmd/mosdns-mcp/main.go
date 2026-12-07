@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -66,9 +67,14 @@ func run(logger *slog.Logger) error {
 	}
 
 	command := runtime.Command{Path: cfg.Ctl, Dir: cfg.Dir}
+	sbin := os.Getenv("MOSDNS_SBIN_DIR")
+	if sbin == "" {
+		sbin = "/usr/local/sbin"
+	}
 	service := &tools.Service{
 		Dir:             cfg.Dir,
 		MaintenanceLock: cfg.MaintenanceLock,
+		PendingUpgrade:  filepath.Join(sbin, ".mosdns-upgrade.pending"),
 		API:             &mosdnsapi.Client{BaseURL: cfg.APIURL, ReadyFor: 10 * time.Second},
 		Check:           command,
 		Reloader:        command,
