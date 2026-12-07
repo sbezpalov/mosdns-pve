@@ -135,7 +135,7 @@ case "$(uname -m)" in
   *) die "неподдерживаемая архитектура: $(uname -m)" ;;
 esac
 asset="mosdns-linux-$arch.zip"
-mkdir -m 0700 -- "$work_path"
+(umask 077; mkdir -- "$work_path")
 tmp=$work_path
 rel_json=$tmp/release.json
 
