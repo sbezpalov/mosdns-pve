@@ -527,6 +527,7 @@ check_interrupted_metadata() (
     # Имитируем задержку перезапуска без ожидания в реальном времени.
     touch -d "@$confirmed_at" "$lists/.prev.pending/metadata/.last-update"
     touch -d "@$cache_mtime" "$lists/.prev.pending/metadata/threat-cache/"*.txt
+    touch -d "@$cache_mtime" "$lists/.prev.pending/metadata/threat-cache/".last-update.threat-*
 
     # Обязательный источник недоступен. Уже подтверждённый набор всё равно
     # должен вернуть служебные файлы до новой попытки скачивания.
@@ -539,12 +540,16 @@ check_interrupted_metadata() (
     grep -Fxq '93.184.216.34/32' "$lists/.threat-cache/threat-ips.txt"
     [ "$(stat -c %Y "$lists/.threat-cache/threat-domains.txt")" = "$cache_mtime" ]
     [ "$(stat -c %Y "$lists/.threat-cache/threat-ips.txt")" = "$cache_mtime" ]
+    [ "$(stat -c %Y "$lists/.last-update.threat-domains")" = "$cache_mtime" ]
+    [ "$(stat -c %Y "$lists/.last-update.threat-ips")" = "$cache_mtime" ]
     grep -Fxq 'domain:old-ru.example' "$lists/.prev/ru-domains.txt"
     [ ! -e "$lists/.prev.pending" ]
     TI_CURL_FAIL=1 updater
     grep -Fxq 'domain:malware.example' "$lists/threat-domains.txt"
     grep -Fxq '93.184.216.34/32' "$lists/threat-ips.txt"
     [ "$(cat "$RESTART_STATE")" = 1 ]
+    [ "$(stat -c %Y "$lists/.last-update.threat-domains")" = "$cache_mtime" ]
+    [ "$(stat -c %Y "$lists/.last-update.threat-ips")" = "$cache_mtime" ]
   done
 )
 check_interrupted_metadata
@@ -603,8 +608,13 @@ cache_hash=$(printf '%s' "$domain_urls" | python3 -c 'import hashlib, sys; print
   printf '# mosdns-ti-cache-v1 %s\n' "$cache_hash"
   cat "$MOSDNS_DIR/lists/threat-domains.txt"
 } > "$cache/threat-domains.txt"
+marker="$MOSDNS_DIR/lists/.last-update.threat-domains"
+rm -f -- "$marker"
+legacy_mtime=$(($(date +%s) - 180000))
+touch -d "@$legacy_mtime" "$cache/threat-domains.txt"
 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+[ "$(stat -c %Y "$marker")" = "$legacy_mtime" ]
 cp "$MOSDNS_DIR/lists/threat-domains.txt" "$cache/threat-domains.txt"
 printf '%s\n' "$domain_urls" > "$cache/threat-domains.urls"
 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
@@ -614,6 +624,8 @@ threat_updater "$domain_urls" "$ip_urls"
 grep -Eq '^# mosdns-ti-cache-v2 [0-9a-f]{64} [0-9]+ [0-9]+$' "$cache/threat-domains.txt"
 [ ! -e "$cache/threat-domains.urls" ]
 [ "$(cat "$RESTART_STATE")" = 3 ]
+[ "$(stat -c %Y "$marker")" = "$(stat -c %Y "$cache/threat-domains.txt")" ]
+[ "$(stat -c %Y "$marker")" -gt "$legacy_mtime" ]
 
 # Непрошедший проверку набор не становится запасным при следующем сбое источника.
 printf 'unconfirmed.example\n' > "$WORK/ti-domains.txt"
@@ -643,6 +655,8 @@ if grep -Fq 'malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; then
   exit 1
 fi
 grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+[ ! -e "$marker" ]
+[ ! -e "$MOSDNS_DIR/lists/.last-update.threat-ips" ]
 
 TI_CURL_FAIL=1 threat_updater 'https://fixture/ti-domains.txt?key=fixture-private-value' > "$WORK/private-feed.log" 2>&1
 grep -Fq 'не удалось скачать TI-фид threat-domains, источник №1 (curl 22)' "$WORK/private-feed.log"

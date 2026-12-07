@@ -615,7 +615,7 @@ zabbix_export:
           history: '0'
           value_type: TEXT
           trends: '0'
-          description: 'UserParameter mosdns.lists. JSON с числом правил, признаком включения и свежестью списков по .last-update или .threat-cache. До появления отметок используется время изменения файлов.'
+          description: 'UserParameter mosdns.lists. JSON с числом правил, признаком включения и свежестью списков по отметкам .last-update. До появления отметок используется время изменения файлов.'
 
         - uuid: 7b4c9e10a2f34d81b560c0de00000002
           name: 'mosdns: число правил ru-domains'
@@ -788,7 +788,7 @@ zabbix_export:
           delay: '0'
           value_type: UNSIGNED
           units: 's'
-          description: 'Возраст доменного TI-фида (по .threat-cache/threat-domains.txt или lists/threat-domains.txt).'
+          description: 'Возраст доменного TI-фида по отметке .last-update.threat-domains.'
           master_item:
             key: 'mosdns.lists'
           preprocessing:
@@ -845,7 +845,7 @@ zabbix_export:
           delay: '0'
           value_type: UNSIGNED
           units: 's'
-          description: 'Возраст IP TI-фида (по .threat-cache/threat-ips.txt или lists/threat-ips.txt).'
+          description: 'Возраст IP TI-фида по отметке .last-update.threat-ips.'
           master_item:
             key: 'mosdns.lists'
           preprocessing:

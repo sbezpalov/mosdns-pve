@@ -219,8 +219,11 @@ emit_list_json() {
 
   path="$MOSDNS_DIR/lists/$file_base.txt"
   age_path="$MOSDNS_DIR/lists/$4"
-  if [ ! -f "$age_path" ] || [ ! -r "$age_path" ]; then
+  if [ ! -f "$age_path" ]; then
     age_path=$path
+    if [ "$#" -eq 6 ] && [ -f "$MOSDNS_DIR/lists/$6" ]; then
+      age_path="$MOSDNS_DIR/lists/$6"
+    fi
   fi
 
   present=0
@@ -255,9 +258,9 @@ cmd_lists() {
   printf ','
   emit_list_json geoip_ru geoip-ru 1 .last-update "$now"
   printf ','
-  emit_list_json threat_domains threat-domains "$td_enabled" .threat-cache/threat-domains.txt "$now"
+  emit_list_json threat_domains threat-domains "$td_enabled" .last-update.threat-domains "$now" .threat-cache/threat-domains.txt
   printf ','
-  emit_list_json threat_ips threat-ips "$ti_enabled" .threat-cache/threat-ips.txt "$now"
+  emit_list_json threat_ips threat-ips "$ti_enabled" .last-update.threat-ips "$now" .threat-cache/threat-ips.txt
   printf '}}\n'
 }
 

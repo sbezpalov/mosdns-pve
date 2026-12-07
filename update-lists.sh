@@ -126,18 +126,26 @@ finish_list_metadata() (
     [ -d "$staged_cache" ] && [ ! -L "$staged_cache" ] || exit 1
     for feed in threat-domains threat-ips; do
       staged="$staged_cache/$feed.txt"
-      [ -f "$staged" ] || continue
-      if [ -s "$staged" ]; then
-        if mkdir -p -- "$cache_dir" && mv -fT "$staged" "$cache_dir/$feed.txt"; then
-          rm -f -- "$cache_dir/$feed.urls" ||
-            log "ПРЕДУПРЕЖДЕНИЕ: не удалось убрать файл источников прежней копии $feed"
-          continue
+      marker=".last-update.$feed"
+      if [ -f "$staged" ]; then
+        if [ -s "$staged" ]; then
+          if mkdir -p -- "$cache_dir" && mv -fT "$staged" "$cache_dir/$feed.txt"; then
+            rm -f -- "$cache_dir/$feed.urls" ||
+              log "ПРЕДУПРЕЖДЕНИЕ: не удалось убрать файл источников прежней копии $feed"
+          else
+            log "ПРЕДУПРЕЖДЕНИЕ: не удалось записать резервную копию $feed"
+            rm -f -- "$staged_cache/$marker" "$staged" || exit 1
+          fi
+        else
+          rm -f -- "$cache_dir/$feed.txt" "$cache_dir/$feed.urls" "$LISTS_DIR/$marker" ||
+            log "ПРЕДУПРЕЖДЕНИЕ: не удалось удалить резервную копию или отметку $feed"
+          rm -f -- "$staged" || exit 1
         fi
-        log "ПРЕДУПРЕЖДЕНИЕ: не удалось записать резервную копию $feed"
-      elif ! rm -f -- "$cache_dir/$feed.txt" "$cache_dir/$feed.urls"; then
-        log "ПРЕДУПРЕЖДЕНИЕ: не удалось удалить резервную копию $feed"
       fi
-      rm -f -- "$staged" || exit 1
+      if [ -f "$staged_cache/$marker" ] && ! mv -fT "$staged_cache/$marker" "$LISTS_DIR/$marker"; then
+        log "ПРЕДУПРЕЖДЕНИЕ: не удалось записать время обновления $feed"
+        rm -f -- "$staged_cache/$marker" || exit 1
+      fi
     done
     rmdir -- "$staged_cache" || exit 1
   fi
@@ -353,6 +361,14 @@ stage_base_lists_updated() {
   fi
 }
 
+stage_threat_freshness() {
+  marker_path="$METADATA/threat-cache/.last-update.$1"
+  if ! (touch -r "$2" "$marker_path" && chmod 0644 "$marker_path"); then
+    log "ПРЕДУПРЕЖДЕНИЕ: не удалось подготовить время обновления $1"
+    rm -f -- "$marker_path" || return 1
+  fi
+}
+
 use_threat_stale_or_stub() ( # NAME KIND NORM_URLS OUT
   cache_txt="$LISTS_DIR/.threat-cache/$1.txt"
   if [ -e "$cache_txt" ] || [ -L "$cache_txt" ]; then
@@ -361,6 +377,7 @@ use_threat_stale_or_stub() ( # NAME KIND NORM_URLS OUT
       --max-days "$THREAT_MAX_STALE_DAYS" --max-bytes "$THREAT_MAX_BYTES" \
       --max-entries "$THREAT_MAX_ENTRIES" --drop-private "$THREAT_IP_DROP_PRIVATE"); then
       log "ПРЕДУПРЕЖДЕНИЕ: используется сохранённая копия $1 (возраст ${age} с, лимит ${THREAT_MAX_STALE_DAYS} сут.)"
+      stage_threat_freshness "$1" "$cache_txt"
       exit 0
     fi
   fi
@@ -490,6 +507,7 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
         printf '# mosdns-ti-cache-v2 %s %s %s\n' "$cache_hash" "$((initial_budget - remaining))" "$payload_bytes"
         cat "$out"
       } > "$METADATA/threat-cache/$name.txt"
+      stage_threat_freshness "$name" "$METADATA/threat-cache/$name.txt"
       return 0
     fi
     log "ПРЕДУПРЕЖДЕНИЕ: некорректное содержимое TI-фида $name"

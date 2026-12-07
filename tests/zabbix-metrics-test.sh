@@ -307,6 +307,20 @@ assert d["threat_domains"] == {"present": 1, "enabled": 1, "rules": 3, "age_sec"
 assert d["threat_ips"]["enabled"] == 0, d["threat_ips"]
 PY
 
+# После записи отметок Zabbix получает возраст без чтения содержимого кэша.
+mv "$lists_etc/lists/.threat-cache" "$lists_etc/lists/private-cache"
+touch -d "@$((now_epoch - 300000))" "$lists_etc/lists/.last-update.threat-domains"
+touch -d "@$((now_epoch - 200000))" "$lists_etc/lists/.last-update.threat-ips"
+printf '%s\n' 'THREAT_IP_URLS="https://fixture.invalid/ips"' >> "$lists_etc/update-lists.conf"
+printf '1.1.1.1/32\n' > "$lists_etc/lists/threat-ips.txt"
+lists_ti=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+python3 - "$lists_ti" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["threat_domains"] == {"present": 1, "enabled": 1, "rules": 3, "age_sec": 300000}, d["threat_domains"]
+assert d["threat_ips"] == {"present": 1, "enabled": 1, "rules": 1, "age_sec": 200000}, d["threat_ips"]
+PY
+
 # Отсутствующие файлы дают present=0 и не ломают JSON; conf не исполняется как shell
 lists_empty=$WORK/lists-empty
 mkdir -p "$lists_empty"
