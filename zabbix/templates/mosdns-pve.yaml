@@ -575,7 +575,7 @@ zabbix_export:
           history: '0'
           value_type: TEXT
           trends: '0'
-          description: 'UserParameter mosdns.lists. JSON с числом правил, признаком включения и возрастом списков /etc/mosdns/lists/*.txt (для TI-фидов возраст берётся по .threat-cache).'
+          description: 'UserParameter mosdns.lists. JSON с числом правил, признаком включения и свежестью списков по .last-update или .threat-cache. До появления отметок используется время изменения файлов.'
 
         - uuid: 7b4c9e10a2f34d81b560c0de00000002
           name: 'mosdns: число правил ru-domains'

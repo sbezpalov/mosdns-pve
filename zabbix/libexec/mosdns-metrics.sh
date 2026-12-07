@@ -215,13 +215,12 @@ emit_list_json() {
   json_key=$1
   file_base=$2
   enabled=$3
-  use_threat_cache=$4
   now=$5
 
   path="$MOSDNS_DIR/lists/$file_base.txt"
-  age_path=$path
-  if [ "$use_threat_cache" -eq 1 ] && [ -f "$MOSDNS_DIR/lists/.threat-cache/$file_base.txt" ] && [ -r "$MOSDNS_DIR/lists/.threat-cache/$file_base.txt" ]; then
-    age_path="$MOSDNS_DIR/lists/.threat-cache/$file_base.txt"
+  age_path="$MOSDNS_DIR/lists/$4"
+  if [ ! -f "$age_path" ] || [ ! -r "$age_path" ]; then
+    age_path=$path
   fi
 
   present=0
@@ -250,15 +249,15 @@ cmd_lists() {
   td_enabled=$(conf_url_enabled THREAT_DOMAIN_URLS)
   ti_enabled=$(conf_url_enabled THREAT_IP_URLS)
   printf '{"lists":{'
-  emit_list_json ru_domains ru-domains 1 0 "$now"
+  emit_list_json ru_domains ru-domains 1 .last-update "$now"
   printf ','
-  emit_list_json ads_domains ads-domains 1 0 "$now"
+  emit_list_json ads_domains ads-domains 1 .last-update "$now"
   printf ','
-  emit_list_json geoip_ru geoip-ru 1 0 "$now"
+  emit_list_json geoip_ru geoip-ru 1 .last-update "$now"
   printf ','
-  emit_list_json threat_domains threat-domains "$td_enabled" 1 "$now"
+  emit_list_json threat_domains threat-domains "$td_enabled" .threat-cache/threat-domains.txt "$now"
   printf ','
-  emit_list_json threat_ips threat-ips "$ti_enabled" 1 "$now"
+  emit_list_json threat_ips threat-ips "$ti_enabled" .threat-cache/threat-ips.txt "$now"
   printf '}}\n'
 }
 

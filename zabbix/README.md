@@ -51,6 +51,9 @@ Docker, только вариант compose: `docker.ping`, `docker.containers.d
 Списки и фиды безопасности (Threat Intelligence): UserParameter `mosdns.lists` отдаёт JSON
 с размером (число активных правил без комментариев), признаком включения и возрастом
 `/etc/mosdns/lists/{ru-domains,ads-domains,geoip-ru,threat-domains,threat-ips}.txt`.
+Возраст основных списков считается по `/etc/mosdns/lists/.last-update`. Обновлятор записывает эту
+отметку после проверки скачанных данных, когда содержимое совпало с рабочим, или после успешной
+публикации новых списков. До появления отметки используется время изменения файла списка.
 Для `threat-domains` и `threat-ips` состояние включения читается только через `awk` из
 `/etc/mosdns/update-lists.conf` (файл не исполняется как shell и не читает `THREAT_TOKEN_FILE`),
 а возраст берётся по кэшу последнего удачного скачивания `/etc/mosdns/lists/.threat-cache/*.txt`,
@@ -195,7 +198,7 @@ doas rc-service zabbix-agent2 start
 | Docker: сервис недоступен | `{$MOSDNS.DOCKER.MONITOR}=1` и `docker.ping=0` |
 | mosdns: контейнер {name} не запущен | тот же макрос и контейнер не running |
 | mosdns: список {ru-domains,ads-domains,geoip-ru} пуст или отсутствует | число правил в списке равно нулю |
-| mosdns: список {ru-domains,ads-domains,geoip-ru} устарел | возраст файла списка больше `{$MOSDNS.LISTS.STALE.SEC}` |
+| mosdns: список {ru-domains,ads-domains,geoip-ru} устарел | время с успешного обновления основных списков больше `{$MOSDNS.LISTS.STALE.SEC}` |
 | mosdns: TI-фид {threat-domains,threat-ips} включён, но пуст | URL фида задан в `update-lists.conf`, но правил `0` |
 | mosdns: TI-фид {threat-domains,threat-ips} устарел | URL задан и возраст по `.threat-cache` больше `{$MOSDNS.THREAT.STALE.SEC}` |
 

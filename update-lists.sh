@@ -216,6 +216,13 @@ disable_threat_layer() { # disable_threat_layer NAME OUT
   write_threat_stub "$1" "$2"
 }
 
+mark_base_lists_updated() {
+  if ! (: > "$WORK/.last-update" && chmod 0644 "$WORK/.last-update" &&
+    mv -fT "$WORK/.last-update" "$LISTS_DIR/.last-update"); then
+    log 'ПРЕДУПРЕЖДЕНИЕ: не удалось записать время обновления основных списков'
+  fi
+}
+
 commit_threat_cache() (
   cache_dir="$LISTS_DIR/.threat-cache"
   for staged in "$WORK/threat-cache/"*.txt; do
@@ -427,6 +434,7 @@ for f in $mosdns_list_names; do
   fi
 done
 if [ "$changed" -eq 0 ] && [ "$force" -eq 0 ]; then
+  mark_base_lists_updated
   commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
   info "списки не изменились, перезапуск не нужен"
   exit 0
@@ -468,6 +476,7 @@ if [ "$restart" -eq 1 ]; then
 fi
 mv -fT "$PENDING" "$WORK/confirmed-previous"
 publishing=0
+mark_base_lists_updated
 commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
 for f in $mosdns_list_names; do
   old="$WORK/confirmed-previous/$f.txt"

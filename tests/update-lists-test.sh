@@ -212,6 +212,7 @@ prepare
 if DNS_SCENARIO=servfail updater; then exit 1; fi
 unchanged
 [ "$(cat "$RESTART_STATE")" = 2 ]
+[ ! -e "$MOSDNS_DIR/lists/.last-update" ]
 
 prepare
 if MIN_RU_DOMAINS=10 updater; then exit 1; fi
@@ -234,11 +235,36 @@ grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/.prev/ru-domains.txt"
 [ ! -e "$MOSDNS_DIR/lists/.prev/ads-domains.txt" ]
 [ "$(cat "$RESTART_STATE")" = 1 ]
 
-# Неизменившиеся списки не вызывают перезапуск; --force перепубликует
+# Давний mtime активных файлов не должен выглядеть как сбой загрузки после
+# успешного получения того же содержимого. При реальном сбое возраст сохраняется.
+old_check=1700000000
+touch -d "@$old_check" "$MOSDNS_DIR/lists/"{ru-domains,ads-domains,geoip-ru}.txt
+if [ -f "$MOSDNS_DIR/lists/.last-update" ]; then
+  touch -d "@$old_check" "$MOSDNS_DIR/lists/.last-update"
+fi
+monitor_lists() {
+  MOSDNS_NOW=$1 sh "$ROOT/zabbix/libexec/mosdns-metrics.sh" lists
+}
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+python3 - "$(monitor_lists "$((old_check + 180000))")" <<'PY'
+import json, sys
+lists = json.loads(sys.argv[1])["lists"]
+for name in ("ru_domains", "ads_domains", "geoip_ru"):
+    assert lists[name]["age_sec"] == 180000, lists[name]
+PY
 updater
 [ "$(cat "$RESTART_STATE")" = 1 ]
+[ "$(stat -c %Y "$MOSDNS_DIR/lists/ru-domains.txt")" = "$old_check" ]
+python3 - "$(monitor_lists "$(date +%s)")" <<'PY'
+import json, sys
+lists = json.loads(sys.argv[1])["lists"]
+for name in ("ru_domains", "ads_domains", "geoip_ru"):
+    assert 0 <= lists[name]["age_sec"] <= 60, lists[name]
+PY
+
 updater --force
 [ "$(cat "$RESTART_STATE")" = 2 ]
+[ "$(stat -c %Y "$MOSDNS_DIR/lists/.last-update")" -gt "$old_check" ]
 
 # --- Фиды безопасности (Threat Intelligence): доменный и IP-слои ----------------
 printf 'malware.example\n||phish.example^\n0.0.0.0 badhost.example\n' > "$WORK/ti-domains.txt"
@@ -288,12 +314,14 @@ grep -Eq '^# mosdns-ti-cache-v1 [0-9a-f]{64}$' "$cache/threat-domains.txt"
 # Непрошедший проверку набор не становится запасным при следующем сбое источника.
 printf 'unconfirmed.example\n' > "$WORK/ti-domains.txt"
 printf '0\n' > "$RESTART_STATE"
+touch -d "@$old_check" "$MOSDNS_DIR/lists/.last-update"
 if RESTART_SCENARIO=fail threat_updater "$domain_urls" "$ip_urls"; then
   printf 'Не замечен сбой перезапуска с новыми TI-списками.\n' >&2
   exit 1
 fi
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 [ "$(cat "$RESTART_STATE")" = 2 ]
+[ "$(stat -c %Y "$MOSDNS_DIR/lists/.last-update")" = "$old_check" ]
 
 # Сбой TI-источника не ломает базовые списки и использует сохранённую копию
 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
@@ -303,6 +331,7 @@ if ! grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; 
 fi
 grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
 [ "$(cat "$RESTART_STATE")" = 2 ]
+[ "$(stat -c %Y "$MOSDNS_DIR/lists/.last-update")" -gt "$old_check" ]
 
 # Ошибка конфигурации (http:// вместо https://) не поднимает кэш и не ломает базовые списки
 threat_updater 'http://fixture/ti-domains.txt'
