@@ -90,6 +90,7 @@ docker compose --project-directory docker -f docker/docker-compose.bridge.yml up
 | `docker/data/cache` | `/var/lib/mosdns` | `public-cache.dump`. Ссылка `/etc/mosdns/state` указывает сюда |
 
 Первый `up` заполняет пустые каталоги файлами комплекта и подставляет параметры. Повторный `up` файлы не пересобирает. Команда `render` показывает дерево до запуска; если оно уже есть, нужен `--force` (снова записывает `forward-local`, `ptr-nets`, политику AAAA и строки `dns`/`gw`).
+При применении `ENABLE_LAN_ZONE` строки в `hosts-home.txt` и `local-zones.txt` с окончаниями CRLF преобразуются в LF, как при переключении `mosdns-ctl lan`.
 
 Пересборка образа сохраняет `config.yaml` и `conf.d/forward-foreign.yaml` в существующих томах. Изменения правил кэша и резервного DoT применяются после обновления этих файлов в томе.
 При запуске mosdns сравнивает отпечаток файлов маршрутизации с сохранённым. Если маршруты изменились, контейнер начинает с пустым кешем.

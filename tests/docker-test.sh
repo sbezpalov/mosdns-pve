@@ -149,12 +149,18 @@ MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
   BLOCK_AAAA=no ENABLE_LAN_ZONE=yes \
   "$ROOT/docker/apply-params.sh"
 grep -q '^wb.lan[[:space:]]' "$edited/config/hosts-home.txt" || fail "yes не включил .lan"
+for file in hosts-home.txt local-zones.txt; do
+  awk '{ printf "%s\r\n", $0 }' "$edited/config/$file" > "$WORK/crlf"
+  mv -f "$WORK/crlf" "$edited/config/$file"
+done
 MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
   MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
   VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \
   BLOCK_AAAA=no ENABLE_LAN_ZONE=no \
   "$ROOT/docker/apply-params.sh"
 grep -q '^#lan: wb.lan' "$edited/config/hosts-home.txt" || fail "no не откатил .lan"
+grep -Fxq '#lan: lan' "$edited/config/local-zones.txt" || fail "no не выключил зону .lan в файле CRLF"
+if grep -q $'\r' "$edited/config/hosts-home.txt"; then fail "в hosts остались CR из строк CRLF"; fi
 if MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
   MOSDNS_STATE_DIR=$edited/cache MOSDNS_APPLY_PARAMS=always \
   VM_IP=$'10.1.2.53\n10.1.2.54' GATEWAY=10.1.2.1 LOCAL_DNS=198.51.100.1 PTR_NETS=10.1.2.0/24 \

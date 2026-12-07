@@ -102,7 +102,11 @@ ENABLE_LAN_ZONE=${ENABLE_LAN_ZONE:-no}
 is_ipv4 "$VM_IP" || die "VM_IP='$VM_IP' не похож на IPv4-адрес"
 is_ipv4 "$GATEWAY" || die "GATEWAY='$GATEWAY' не похож на IPv4-адрес"
 case "$BLOCK_AAAA" in yes|no) ;; *) die "BLOCK_AAAA должен быть yes или no" ;; esac
-case "$ENABLE_LAN_ZONE" in yes|no) ;; *) die "ENABLE_LAN_ZONE должен быть yes или no" ;; esac
+case "$ENABLE_LAN_ZONE" in
+  yes) lan_mode=on ;;
+  no) lan_mode=off ;;
+  *) die "ENABLE_LAN_ZONE должен быть yes или no" ;;
+esac
 
 n=0
 # shellcheck disable=SC2086
@@ -130,11 +134,7 @@ sed -i -E \
   -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
   -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
   "$DEST/hosts-home.txt"
-if [ "$ENABLE_LAN_ZONE" = yes ]; then
-  sed -i -E 's/^#lan: (.*)$/\1 #lan/' "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
-else
-  sed -i -E 's/^([^#].*) #lan$/#lan: \1/' "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
-fi
+set_lan_markers "$lan_mode" "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
 
 {
   printf '%s\n' "# Сети, PTR-запросы которых mosdns отвечает сам (из PTR_NETS)."

@@ -107,13 +107,7 @@ switch_aaaa() (
 )
 
 switch_lan() {
-  case "${1:-}" in
-    on)
-      sed -i -e 's/\r$//' -e 's/^#lan: \(.*\)$/\1 #lan/' "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" ;;
-    off)
-      sed -i -e 's/\r$//' -e 's/^\([^#].*\) #lan$/#lan: \1/' "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" ;;
-    *) usage ;;
-  esac
+  set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt"
   log "зона .lan: $1"
 }
 

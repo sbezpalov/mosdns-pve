@@ -15,6 +15,18 @@ kit_pending=$pending_root/.mosdns-upgrade.pending
 log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
+# set_lan_markers on|off FILE ... — обрабатывает шаблонные строки зоны .lan.
+set_lan_markers() {
+  case "$1" in
+    on) lan_rule='s/^#lan: \(.*\)$/\1 #lan/' ;;
+    off) lan_rule='s/^\([^#].*\) #lan$/#lan: \1/' ;;
+    *) return 2 ;;
+  esac
+  shift
+  lan_cr=$(printf '\r')
+  sed -i -e "s/$lan_cr\$//" -e "$lan_rule" "$@"
+}
+
 # need_cmd cmd... — проверка наличия утилит.
 need_cmd() {
   for c in "$@"; do
