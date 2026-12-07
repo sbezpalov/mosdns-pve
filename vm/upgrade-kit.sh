@@ -304,7 +304,7 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
   scope=$5
 
   action=
-  if [ ! -e "$dest_file" ]; then
+  if [ ! -e "$dest_file" ] && [ ! -L "$dest_file" ]; then
     action=ADD
   elif [ "$policy" = always ]; then
     if cmp -s "$src_file" "$dest_file"; then
@@ -425,8 +425,11 @@ if [ -x "$MOSDNS_BIN" ]; then
       src_file=$(cat "$PLAN_DIR/$idx.src")
       dest_file=$(cat "$PLAN_DIR/$idx.dest")
       rel=${dest_file#"$MOSDNS_DIR"/}
-      mkdir -p "$(dirname -- "$WORK/trial-tree/$rel")"
-      cp -f "$src_file" "$WORK/trial-tree/$rel" || die "не удалось подготовить файл проверки: $rel"
+      trial_file=$WORK/trial-tree/$rel
+      mkdir -p "$(dirname -- "$trial_file")"
+      # Повторяем реальную подмену пути без записи через скопированную ссылку.
+      rm -f -- "$trial_file" || die "не удалось убрать предыдущую версию файла проверки: $rel"
+      cp "$src_file" "$trial_file" || die "не удалось подготовить файл проверки: $rel"
     fi
     idx=$((idx + 1))
   done

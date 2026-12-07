@@ -131,6 +131,39 @@ setup_vm() {
 
 upgrade() { sh "$ROOT/vm/upgrade-kit.sh" "$@"; }
 
+# Пробное дерево не должно менять содержимое по ссылке в рабочей конфигурации.
+setup_vm
+template="$MOSDNS_DIR/conf.d/aaaa-policy.pass.yaml"
+policy_target="$WORK/saved-policy.yaml"
+printf '# исходное содержимое\n' > "$WORK/policy-before.yaml"
+cp "$WORK/policy-before.yaml" "$policy_target"
+if ln -s "$policy_target" "$template" 2>/dev/null && [ -L "$template" ]; then
+  if TRIAL_SCENARIO=fail upgrade --from "$ROOT" > "$WORK/symlink-trial.log" 2>&1; then
+    fail "принят заведомо неуспешный пробный запуск"
+  fi
+  cmp -s "$policy_target" "$WORK/policy-before.yaml" || fail "пробная копия изменила файл по ссылке"
+  [ "$(readlink "$template")" = "$policy_target" ] || fail "пробный запуск заменил рабочую ссылку"
+  [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный запуск перезапустил службу"
+
+  missing_target="$WORK/missing-forward-ad.yaml"
+  ln -s "$missing_target" "$MOSDNS_DIR/conf.d/forward-ad.yaml"
+  dry_out=$(upgrade --from "$ROOT" --dry-run)
+  printf '%s\n' "$dry_out" | grep -Fxq "СОХРАНИТЬ  $MOSDNS_DIR/conf.d/forward-ad.yaml" \
+    || fail "dry-run предложил заменить сохраняемую ссылку с недоступным файлом"
+  rm -- "$MOSDNS_DIR/conf.d/forward-ad.yaml"
+
+  if RESTART_SCENARIO=fail upgrade --from "$ROOT" > "$WORK/symlink-restart.log" 2>&1; then
+    fail "принят заведомо неуспешный перезапуск"
+  fi
+  cmp -s "$policy_target" "$WORK/policy-before.yaml" || fail "откат изменил файл по ссылке"
+  [ "$(readlink "$template")" = "$policy_target" ] || fail "откат не восстановил ссылку"
+
+  upgrade --from "$ROOT"
+  [ ! -L "$template" ] || fail "при обновлении не заменён штатный шаблон"
+  cmp -s "$template" "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" || fail "не установлен штатный шаблон"
+  cmp -s "$policy_target" "$WORK/policy-before.yaml" || fail "обновление изменило файл по ссылке"
+fi
+
 # 1. --dry-run ничего не меняет и не перезапускает службу
 setup_vm
 dry_out=$(upgrade --from "$ROOT" --dry-run)
