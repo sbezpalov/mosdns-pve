@@ -1,7 +1,10 @@
 """Unit tests for vm/threat-feeds.py (Python standard library only)."""
 
+import argparse
 import hashlib
+import ipaddress
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -314,6 +317,47 @@ class ThreatFeedsHelperTest(unittest.TestCase):
             bad = tmp_dir / "bad-ip.txt"
             bad.write_text("999.999.1.1\n", encoding="utf-8")
             self.assertNotEqual(run_helper("normalize-ips", "--out", str(out), str(bad)).returncode, 0)
+
+    def test_ip_ranges_merge_before_expanding_to_cidrs(self):
+        module = runpy.run_path(str(HELPER))
+        first = ipaddress.IPv6Address("2001:db8::1")
+        last = ipaddress.IPv6Address("2001:db8::fffe")
+        expected = [str(net) for net in ipaddress.summarize_address_range(first, last)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first_feed = root / "one.txt"
+            second_feed = root / "two.txt"
+            output = root / "output.txt"
+            first_feed.write_bytes(("2001:db8::1-2001:db8::7fff\r2001:db8::1-2001:db8::7fff\u2028" * 25).encode("utf-8"))
+            second_feed.write_text("2001:db8::8000-2001:db8::fffe\n" * 50, encoding="ascii")
+            args = argparse.Namespace(
+                inputs=[str(first_feed), str(second_feed)],
+                max_bytes=first_feed.stat().st_size + second_feed.stat().st_size,
+                max_entries=len(expected),
+                drop_private="no",
+                out=str(output),
+            )
+            with patch.object(ipaddress, "summarize_address_range", wraps=ipaddress.summarize_address_range) as summarize:
+                module["cmd_normalize_ips"](args)
+            summarize.assert_called_once_with(first, last)
+            self.assertEqual(output.read_text(encoding="ascii").splitlines(), expected)
+
+    def test_ip_zone_is_dropped_or_rejected_without_widening_the_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "ips.txt"
+            output = Path(tmp) / "output.txt"
+            source.write_text("fe80::1%uplink\n93.184.216.34\n", encoding="ascii")
+            filtered = run_helper("normalize-ips", "--out", str(output), str(source))
+            self.assertEqual(filtered.returncode, 0, filtered.stderr)
+            self.assertEqual(output.read_text(encoding="ascii"), "93.184.216.34/32\n")
+
+            retained = run_helper("normalize-ips", "--out", str(output), "--drop-private", "no", str(source))
+            self.assertNotEqual(retained.returncode, 0)
+            self.assertIn("идентификаторы зоны IPv6", retained.stderr)
+            source.write_text("2001:4860::1%uplink/128\n", encoding="ascii")
+            outside = run_helper("normalize-ips", "--out", str(output), str(source))
+            self.assertNotEqual(outside.returncode, 0)
+            self.assertEqual(output.read_text(encoding="ascii"), "93.184.216.34/32\n")
 
     def test_mixed_ip_prefixes_keep_only_unprotected_addresses(self):
         urls = "https://example.test/ips"

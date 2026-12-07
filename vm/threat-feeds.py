@@ -13,7 +13,6 @@ import stat
 import sys
 import time
 from contextlib import contextmanager
-from itertools import chain
 from pathlib import Path
 from typing import BinaryIO, Iterator
 from urllib.parse import urlsplit
@@ -30,6 +29,7 @@ _LABEL_RE = re.compile(r"^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$")
 _ADGUARD_RULE_RE = re.compile(r"^\|\|([A-Za-z0-9._-]+)\^$")
 _PLAIN_DOMAIN_RE = re.compile(r"^(?:domain:)?([A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9-]+)\.?$")
 _HOSTS_LINE_RE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1)[ \t]+([A-Za-z0-9._-]+)\.?$")
+_LINE_END_RE = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _HOSTS_SKIP = frozenset(
     {
         "localhost",
@@ -130,32 +130,46 @@ def _strip_comment(line: str) -> str:
     return line.strip()
 
 
-def _is_non_public(net: ipaddress._BaseNetwork) -> bool:
-    if isinstance(net, ipaddress.IPv4Network):
-        return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V4)
-    return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V6)
-
-
-def _public_parts(
-    net: ipaddress.IPv4Network | ipaddress.IPv6Network,
-) -> Iterator[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    first = start = int(net.network_address)
-    last = int(net.broadcast_address)
-    address_type = type(net.network_address)
-    for excluded_first, excluded_last in _NON_PUBLIC_BOUNDS[net.version]:
+def _public_intervals(first: int, last: int, version: int) -> Iterator[tuple[int, int]]:
+    start = first
+    for excluded_first, excluded_last in _NON_PUBLIC_BOUNDS[version]:
         if excluded_last < start:
             continue
         if excluded_first > last:
             break
         if start < excluded_first:
-            yield from ipaddress.summarize_address_range(address_type(start), address_type(excluded_first - 1))
+            yield start, excluded_first - 1
         start = excluded_last + 1
         if start > last:
             return
-    if start == first:
-        yield net
-    else:
-        yield from ipaddress.summarize_address_range(address_type(start), address_type(last))
+    yield start, last
+
+
+def _public_parts(
+    net: ipaddress.IPv4Network | ipaddress.IPv6Network,
+) -> Iterator[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    first, last = int(net.network_address), int(net.broadcast_address)
+    address_type = type(net.network_address)
+    for start, end in _public_intervals(first, last, net.version):
+        if (start, end) == (first, last):
+            yield net
+        else:
+            yield from ipaddress.summarize_address_range(address_type(start), address_type(end))
+
+
+def _merge_intervals(intervals: set[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    ordered = iter(sorted(intervals))
+    first_interval = next(ordered, None)
+    if first_interval is None:
+        return
+    first, last = first_interval
+    for start, end in ordered:
+        if start > last + 1:
+            yield first, last
+            first, last = start, end
+        else:
+            last = max(last, end)
+    yield first, last
 
 
 def cmd_validate_url(args: argparse.Namespace) -> None:
@@ -282,12 +296,11 @@ def _open_regular(path: str) -> Iterator[BinaryIO]:
         yield stream
 
 
-def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
+def _read_limited(paths: list[str], max_bytes: int) -> Iterator[tuple[str, str]]:
     remaining = max_bytes
     limit_error = f"размер загруженных TI-фидов превысил лимит {max_bytes} байт"
     if remaining < 0:
         _fail(limit_error)
-    contents: list[tuple[str, str]] = []
     for path in paths:
         data = bytearray()
         try:
@@ -308,13 +321,23 @@ def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             _fail(f"файл TI-фида {path} не является корректным UTF-8 текстом")
-        contents.append((path, text))
-    return contents
+        del data
+        yield path, text
+
+
+def _iter_lines(text: str) -> Iterator[str]:
+    # Те же разделители строк, что у str.splitlines(), без списка всех строк.
+    start = 0
+    for separator in _LINE_END_RE.finditer(text):
+        yield text[start:separator.start()]
+        start = separator.end()
+    if start < len(text):
+        yield text[start:]
 
 
 def _check_not_html(path: str, text: str) -> None:
     checked = 0
-    for raw_line in text.splitlines():
+    for raw_line in _iter_lines(text):
         line = raw_line.strip().lower()
         if not line:
             continue
@@ -333,8 +356,8 @@ def cmd_normalize_domains(args: argparse.Namespace) -> None:
         _check_not_html(path, text)
         data_lines = 0
         valid_lines = 0
-        for raw_line in text.splitlines():
-            line = raw_line.rstrip("\r\n").strip()
+        for raw_line in _iter_lines(text):
+            line = raw_line.strip()
             if not line or line.startswith(("#", "!", ";", "@@")):
                 continue
             cleaned = _strip_comment(line)
@@ -380,19 +403,16 @@ def cmd_normalize_domains(args: argparse.Namespace) -> None:
 def cmd_normalize_ips(args: argparse.Namespace) -> None:
     if args.max_entries < 0:
         _fail("лимит записей TI IP-фида должен быть неотрицательным")
-    files = _read_limited(args.inputs, args.max_bytes)
     drop_private = args.drop_private == "yes"
-    v4_nets: list[ipaddress.IPv4Network] = []
-    v6_nets: list[ipaddress.IPv6Network] = []
+    intervals: dict[int, set[tuple[int, int]]] = {4: set(), 6: set()}
 
-    for path, text in files:
+    for path, text in _read_limited(args.inputs, args.max_bytes):
         _check_not_html(path, text)
-        for lineno, raw_line in enumerate(text.splitlines(), start=1):
-            cleaned = _strip_comment(raw_line.rstrip("\r\n"))
+        for lineno, raw_line in enumerate(_iter_lines(text), start=1):
+            cleaned = _strip_comment(raw_line)
             if not cleaned:
                 continue
 
-            parsed_nets: list[ipaddress._BaseNetwork] = []
             if "-" in cleaned and "/" not in cleaned:
                 left, _, right = cleaned.partition("-")
                 try:
@@ -400,37 +420,39 @@ def cmd_normalize_ips(args: argparse.Namespace) -> None:
                     end_ip = ipaddress.ip_address(right.strip())
                     if start_ip.version != end_ip.version or int(start_ip) > int(end_ip):
                         raise ValueError("invalid range")
-                    parsed_nets.extend(ipaddress.summarize_address_range(start_ip, end_ip))
                 except ValueError:
                     _fail(f"TI IP-фид {path}:{lineno}: некорректный диапазон {cleaned!r}")
+                version = start_ip.version
+                first, last = int(start_ip), int(end_ip)
             elif "/" in cleaned:
                 try:
-                    parsed_nets.append(ipaddress.ip_network(cleaned, strict=False))
+                    network = ipaddress.ip_network(cleaned, strict=False)
                 except ValueError:
                     _fail(f"TI IP-фид {path}:{lineno}: некорректный CIDR {cleaned!r}")
+                version = network.version
+                first, last = int(network.network_address), int(network.broadcast_address)
             else:
                 try:
                     addr = ipaddress.ip_address(cleaned)
-                    parsed_nets.append(ipaddress.ip_network(addr))
                 except ValueError:
                     _fail(f"TI IP-фид {path}:{lineno}: некорректный адрес {cleaned!r}")
-
-            for net in parsed_nets:
-                # Смешанные сети делим после объединения, чтобы не раздувать повторы.
-                if drop_private and _is_non_public(net):
+                version = addr.version
+                first = last = int(addr)
+            if "%" in cleaned:
+                if drop_private and next(_public_intervals(first, last, version), None) is None:
                     continue
-                if isinstance(net, ipaddress.IPv4Network):
-                    v4_nets.append(net)
-                else:
-                    v6_nets.append(net)
+                _fail(f"TI IP-фид {path}:{lineno}: mosdns не поддерживает идентификаторы зоны IPv6 в правилах")
+            intervals[version].add((first, last))
 
-    collapsed = chain(ipaddress.collapse_addresses(v4_nets), ipaddress.collapse_addresses(v6_nets))
-    networks = chain.from_iterable(map(_public_parts, collapsed)) if drop_private else collapsed
     lines = []
-    for net in networks:
-        if len(lines) >= args.max_entries:
-            _fail(f"TI IP-фид превышает лимит {args.max_entries} диапазонов")
-        lines.append(f"{net}\n")
+    for version, address_type in ((4, ipaddress.IPv4Address), (6, ipaddress.IPv6Address)):
+        for first, last in _merge_intervals(intervals[version]):
+            parts = _public_intervals(first, last, version) if drop_private else ((first, last),)
+            for start, end in parts:
+                for net in ipaddress.summarize_address_range(address_type(start), address_type(end)):
+                    if len(lines) >= args.max_entries:
+                        _fail(f"TI IP-фид превышает лимит {args.max_entries} диапазонов")
+                    lines.append(f"{net}\n")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
