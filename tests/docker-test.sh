@@ -296,10 +296,11 @@ cancel_name=$name-cancel
 net=$name-net
 image=mosdns-pve-smoke:$run_id
 ssh_image=mosdns-pve-smoke:$run_id-ssh
+openrc_image=mosdns-pve-smoke:$run_id-openrc
 cleanup_smoke() {
   "${DOCKER[@]}" rm -fv "$name" "$cancel_name" >/dev/null 2>&1 || true
   "${DOCKER[@]}" network rm "$net" >/dev/null 2>&1 || true
-  "${DOCKER[@]}" image rm "$image" "$ssh_image" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" image rm "$openrc_image" "$ssh_image" "$image" >/dev/null 2>&1 || true
 }
 trap 'cleanup_smoke; rm -rf -- "$WORK"' EXIT
 
@@ -506,3 +507,23 @@ RUN set -eu; \
 DOCKERFILE
 "${DOCKER[@]}" build -t "$ssh_image" "$ssh_context"
 ok "подготовка SSH на чистом Alpine и повторное использование ключей узла"
+
+# Служба OpenRC использует тот же mosdns, но запускается с файлами для VM/LXC.
+openrc_context=$WORK/openrc
+mkdir -p "$openrc_context"
+cp "$ROOT/vm/openrc-mosdns" "$ROOT/vm/mosdns-ctl.sh" "$ROOT/tests/openrc-mosdns-test.sh" "$openrc_context/"
+printf 'FROM %s\n' "$image" > "$openrc_context/Dockerfile"
+cat >> "$openrc_context/Dockerfile" <<'DOCKERFILE'
+RUN apk add --no-cache openrc \
+    && mkdir -p /run/openrc \
+    && touch /run/openrc/softlevel /run/mosdns-openrc-test \
+    && cp -a /usr/local/share/mosdns-seed/. /etc/mosdns/
+COPY --chmod=0755 openrc-mosdns /etc/init.d/mosdns
+COPY --chmod=0755 mosdns-ctl.sh /usr/local/sbin/mosdns-ctl
+COPY --chmod=0755 openrc-mosdns-test.sh /tmp/openrc-mosdns-test.sh
+DOCKERFILE
+"${DOCKER[@]}" build -t "$openrc_image" "$openrc_context"
+"${DOCKER[@]}" run --rm --pull never --network none --no-healthcheck \
+  --sysctl net.ipv4.ip_unprivileged_port_start=53 \
+  --entrypoint /bin/sh "$openrc_image" /tmp/openrc-mosdns-test.sh
+ok "запуск, перезапуск и автоматическое восстановление службы OpenRC"
