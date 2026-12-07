@@ -40,13 +40,13 @@ def decode_name(message, offset):
     raise ValueError("invalid DNS name")
 
 
-def query(port, name, kind=1, *, tcp=False, source="127.0.0.1"):
+def query(port, name, kind=1, *, tcp=False, source="127.0.0.1", timeout=1):
     request_id = 1234
     labels = name.rstrip(".").encode("ascii").split(b".")
     question = b"".join(bytes([len(label)]) + label for label in labels) + b"\0"
     payload = HEADER.pack(request_id, 0x0100, 1, 0, 0, 0) + question + QUESTION.pack(kind, 1)
     with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
-        sock.settimeout(1)
+        sock.settimeout(timeout)
         sock.bind((source, 0))
         sock.connect(("127.0.0.1", port))
         if tcp:
@@ -84,8 +84,10 @@ class FixtureHandler(socketserver.BaseRequestHandler):
         name, cursor = decode_name(message, HEADER.size)
         kind, _ = QUESTION.unpack_from(message, cursor)
         address = self.server.addresses.get(name)
-        if address == "SERVFAIL":
-            flags = 0x8182
+        if address == "timeout":
+            return
+        if isinstance(address, int):
+            flags = 0x8180 | address
             response = HEADER.pack(request_id, flags, 1, 0, 0, 0)
             sock.sendto(response + message[HEADER.size:cursor + QUESTION.size], self.client_address)
             return
@@ -193,7 +195,7 @@ class RoutingTest(unittest.TestCase):
         local = stack.enter_context(upstream({
             "ru.test": "192.0.2.10",
             "bad.ru.test": "10.0.0.1",
-            "fail.ru.test": "SERVFAIL",
+            "fail.ru.test": 2,
             "geo.test": "192.0.2.30",
         }))
         foreign = stack.enter_context(upstream({
@@ -207,6 +209,16 @@ class RoutingTest(unittest.TestCase):
             "bad-ip.test": "198.51.100.77",
             "allow-bad-ip.test": "198.51.100.77",
             "host.ad.test": "203.0.113.99",
+            "primary-servfail.test": 2,
+            "primary-refused.test": 5,
+            "primary-no-aaaa.test": "192.0.2.90",
+            "primary-timeout.test": "timeout",
+        }))
+        dot = stack.enter_context(upstream({
+            "primary-servfail.test": "192.0.2.91",
+            "primary-refused.test": "192.0.2.92",
+            "primary-nxdomain.test": "192.0.2.93",
+            "primary-timeout.test": "192.0.2.94",
         }))
         ad = stack.enter_context(upstream({
             "host.ad.test": "192.0.2.77",
@@ -216,11 +228,21 @@ class RoutingTest(unittest.TestCase):
         (tree / "ad-zones.txt").write_text(
             "ad.test\n98.10.10.10.in-addr.arpa\n55.16.172.in-addr.arpa\n", encoding="ascii"
         )
-        for name, port in (("local", local), ("foreign", foreign), ("ad", ad)):
+        for name, port in (("local", local), ("ad", ad)):
             (tree / f"conf.d/forward-{name}.yaml").write_text(
                 f"plugins:\n  - tag: forward_{name}\n    type: forward\n    args:\n"
                 f'      upstreams:\n        - addr: "127.0.0.1:{port}"\n', encoding="ascii"
             )
+        endpoints = {"https": foreign, "tls": dot}
+        foreign_config = tree / "conf.d/forward-foreign.yaml"
+        config, count = re.subn(
+            r"(?m)^([ ]*)addr: (https|tls)://[^\n]+\n[ ]*dial_addr: [^\n]+",
+            lambda match: f'{match[1]}addr: "127.0.0.1:{endpoints[match[2]]}"',
+            foreign_config.read_text(encoding="utf-8"),
+        )
+        if count != 4:
+            raise RuntimeError("expected the four default DoH/DoT upstreams")
+        foreign_config.write_text(config, encoding="utf-8")
         cls.port, cls.api = stack.enter_context(router(cls.binary, tree))
 
     @contextlib.contextmanager
@@ -296,6 +318,17 @@ class RoutingTest(unittest.TestCase):
             with router(self.binary, tree) as (port, api):
                 self.assertEqual(query(port, "host.ad.test"), (0, ["192.0.2.77"]))
                 self.assertEqual(self.cache_hits(api), 0)
+
+    def test_foreign_fallback(self):
+        for name, expected in {
+            "primary-servfail.test": (0, ["192.0.2.91"]),
+            "primary-refused.test": (0, ["192.0.2.92"]),
+            "primary-nxdomain.test": (3, []),
+            "primary-timeout.test": (0, ["192.0.2.94"]),
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(query(self.port, name, timeout=3), expected)
+        self.assertEqual(query(self.port, "primary-no-aaaa.test", 28), (0, []))
 
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {

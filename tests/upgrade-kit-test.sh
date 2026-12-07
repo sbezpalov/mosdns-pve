@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
+ORIGINAL_FOREIGN="$ROOT/tests/fixtures/forward-foreign-original.yaml"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -80,7 +81,7 @@ setup_vm() {
   printf 'my-secret-token\n' > "$MOSDNS_DIR/threat-feed.token"
   cp "$ROOT/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml"
   printf '# custom local\n' >> "$MOSDNS_DIR/conf.d/forward-local.yaml"
-  cp "$ROOT/mosdns/conf.d/forward-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
+  cp "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
   cp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml"
   printf 'export MOSDNS_QUERY_LOG=1\n' > "$CONFD_DIR/mosdns"
   printf 'Server=10.10.10.100\n' > "$WORK/vm/etc/zabbix/zabbix_agent2.d/mosdns.conf"
@@ -93,6 +94,9 @@ upgrade() { sh "$ROOT/vm/upgrade-kit.sh" "$@"; }
 setup_vm
 dry_out=$(upgrade --from "$ROOT" --dry-run)
 printf '%s\n' "$dry_out" | grep -Fq 'Итого [dry-run]:' || fail "dry-run не напечатал итог"
+printf '%s\n' "$dry_out" | grep -Fxq "ОБНОВИТЬ   $MOSDNS_DIR/conf.d/forward-foreign.yaml (0644)" \
+  || fail "dry-run не предложил обновить исходный forward-foreign.yaml"
+cmp -s "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" || fail "dry-run изменил forward-foreign.yaml"
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "dry-run изменил mosdns-ctl"
 [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "dry-run создал ad-zones.txt"
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "dry-run вызвал перезапуск"
@@ -118,6 +122,8 @@ grep -Fxq 'domain:custom-allow.example' "$MOSDNS_DIR/allow-domains.txt" || fail 
 grep -Fq 'hub.mscs.ru' "$MOSDNS_DIR/update-lists.conf" || fail "перезаписан update-lists.conf"
 grep -Fxq 'my-secret-token' "$MOSDNS_DIR/threat-feed.token" || fail "задет threat-feed.token"
 grep -Fxq '# custom local' "$MOSDNS_DIR/conf.d/forward-local.yaml" || fail "перезаписан forward-local.yaml"
+cmp -s "$ROOT/mosdns/conf.d/forward-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" \
+  || fail "исходный forward-foreign.yaml не обновлён"
 grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$CONFD_DIR/mosdns" || fail "перезаписан conf.d/mosdns"
 grep -Fxq 'Server=10.10.10.100' "$WORK/vm/etc/zabbix/zabbix_agent2.d/mosdns.conf" || fail "перезаписан zabbix config"
 grep -Fxq '42.10.10.10.in-addr.arpa. 300 IN PTR custom.home.arpa.' "$MOSDNS_DIR/generated/ptr-home.txt" || fail "PTR не пересобран"
@@ -130,9 +136,17 @@ upgrade --from "$ROOT"
 # 4. --keep-config сохраняет config.yaml без изменений
 printf '\n# keep-me\n' >> "$MOSDNS_DIR/config.yaml"
 printf '# old ctl again\n' > "$MOSDNS_SBIN_DIR/mosdns-ctl"
+cp "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 upgrade --from "$ROOT" --keep-config
 grep -Fxq '# keep-me' "$MOSDNS_DIR/config.yaml" || fail "--keep-config перезаписал config.yaml"
+cmp -s "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" || fail "--keep-config изменил существующий forward-foreign.yaml"
 cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "--keep-config не обновил скрипты"
+
+setup_vm
+printf '# custom foreign\n' >> "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
+cp "$MOSDNS_DIR/conf.d/forward-foreign.yaml" "$WORK/custom-foreign.yaml"
+upgrade --from "$ROOT"
+cmp -s "$WORK/custom-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" || fail "перезаписан пользовательский forward-foreign.yaml"
 
 # 5. Обновление из архива .tar.gz с проверкой SHA-256 и защитой от path traversal
 setup_vm
@@ -173,6 +187,7 @@ if RESTART_SCENARIO=fail upgrade --from "$ROOT" 2>/dev/null; then
   fail "сбой перезапуска не остановил обновление"
 fi
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при сбое перезапуска не вернул mosdns-ctl"
+cmp -s "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" || fail "откат не вернул прежний forward-foreign.yaml"
 [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат не удалил новый ad-zones.txt"
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате"
 

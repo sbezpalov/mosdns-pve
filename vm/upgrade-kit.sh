@@ -354,13 +354,21 @@ else
   [ "$dry_run" -eq 0 ] || printf 'СОХРАНИТЬ  %s (--keep-config)\n' "$MOSDNS_DIR/config.yaml"
 fi
 
-# Файлы, которые добавляются только при отсутствии (никогда не затирают пользовательские)
+# Сохраняемые конфигурации и обновление исходного шаблона внешнего маршрута.
 add_plan missing 0644 "$SRC/vm/confd-mosdns"                 "$CONFD_DIR/mosdns" sys
 add_plan missing 0644 "$SRC/mosdns/update-lists.conf"        "$MOSDNS_DIR/update-lists.conf" etc
 add_plan missing 0644 "$SRC/mosdns/ad-zones.txt"             "$MOSDNS_DIR/ad-zones.txt" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-ad.yaml"   "$MOSDNS_DIR/conf.d/forward-ad.yaml" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml" etc
-add_plan missing 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" etc
+foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
+foreign_policy=missing
+# Обновляем только точную копию прежнего шаблона без правок оператора.
+if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ] &&
+  foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config") &&
+  [ "${foreign_sha%% *}" = 43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef ]; then
+  foreign_policy=always
+fi
+add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
 for f in allow-domains bogus-ips extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do

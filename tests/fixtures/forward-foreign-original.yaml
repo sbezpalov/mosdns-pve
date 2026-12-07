@@ -1,0 +1,33 @@
+# Внешний канал: DoH (Cloudflare + Quad9, параллельно), при ошибке/задержке — DoT.
+# Адреса серверов заданы через dial_addr, чтобы mosdns не зависел от собственного DNS.
+plugins:
+  - tag: forward_doh
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: cloudflare_doh
+          addr: https://cloudflare-dns.com/dns-query
+          dial_addr: 1.1.1.1
+        - tag: quad9_doh
+          addr: https://dns.quad9.net/dns-query
+          dial_addr: 9.9.9.9
+
+  - tag: forward_dot
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - tag: cloudflare_dot
+          addr: tls://one.one.one.one
+          dial_addr: 1.1.1.1
+        - tag: quad9_dot
+          addr: tls://dns.quad9.net
+          dial_addr: 9.9.9.9
+
+  - tag: forward_foreign
+    type: fallback
+    args:
+      primary: forward_doh
+      secondary: forward_dot
+      threshold: 1200

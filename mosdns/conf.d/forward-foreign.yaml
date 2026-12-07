@@ -25,9 +25,16 @@ plugins:
           addr: tls://dns.quad9.net
           dial_addr: 9.9.9.9
 
+  - tag: seq_forward_doh
+    type: sequence
+    args:
+      - exec: $forward_doh
+      - matches: "!rcode 0 3"
+        exec: drop_resp
+
   - tag: forward_foreign
     type: fallback
     args:
-      primary: forward_doh
+      primary: seq_forward_doh
       secondary: forward_dot
       threshold: 1200
