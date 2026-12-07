@@ -130,7 +130,6 @@ done
 add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
 add_file "$ROOT/vm/prepare-cache.py" /usr/local/lib/mosdns/prepare-cache.py 0644
 add_file "$ROOT/vm/start-mosdns.py" /usr/local/lib/mosdns/start-mosdns.py 0644
-add_file "$ROOT/vm/listener-config.py" /usr/local/lib/mosdns/listener-config.py 0644
 add_file "$ROOT/vm/flatten-dlc.py" /usr/local/lib/mosdns/flatten-dlc.py 0644
 add_file "$ROOT/vm/threat-feeds.py" /usr/local/lib/mosdns/threat-feeds.py 0644
 add_file "$ROOT/vm/inco-enterprise-ca.pem" /usr/local/lib/mosdns/inco-enterprise-ca.pem 0644

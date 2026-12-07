@@ -26,7 +26,6 @@ cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
-cp "$ROOT/vm/listener-config.py" "$WORK/"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED

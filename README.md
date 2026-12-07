@@ -349,6 +349,8 @@ mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256> --dry-run
 mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256>
 ```
 
+Если установленный `mosdns-upgrade` отклоняет рабочий YAML на пробном запуске, после проверки SHA-256 используйте `sh ./vm/upgrade-kit.sh --from . --keep-config` из распакованного нового комплекта.
+
 `mosdns-upgrade` обновляет системные скрипты, сервисные файлы, политики и `config.yaml` (сохраняя текущие `listen`
 серверов и `api.http: 127.0.0.1:9099`), добавляет недостающие новые файлы (`ad-zones.txt`, `forward-ad.yaml`,
 `lists/threat-*.txt`), но **не перезаписывает** пользовательские `hosts-home.txt`, `allow-domains.txt`,

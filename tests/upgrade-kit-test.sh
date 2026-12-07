@@ -15,7 +15,6 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
-cp "$ROOT/vm/listener-config.py" "$WORK/"
 export MOSDNS_LIB="$WORK/common.sh"
 export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" PROBE_LOG="$WORK/probe-log"
@@ -149,7 +148,6 @@ cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "mosdns-ct
 cmp -s "$ROOT/update-lists.sh" "$MOSDNS_SBIN_DIR/mosdns-update-lists" || fail "mosdns-update-lists не обновлён"
 cmp -s "$ROOT/vm/prepare-cache.py" "$MOSDNS_LIB_DIR/prepare-cache.py" || fail "prepare-cache.py не установлен"
 cmp -s "$ROOT/vm/start-mosdns.py" "$MOSDNS_LIB_DIR/start-mosdns.py" || fail "start-mosdns.py не установлен"
-cmp -s "$ROOT/vm/listener-config.py" "$MOSDNS_LIB_DIR/listener-config.py" || fail "listener-config.py не установлен"
 cmp -s "$ROOT/vm/threat-feeds.py" "$MOSDNS_LIB_DIR/threat-feeds.py" || fail "threat-feeds.py не добавлен"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "inco-enterprise-ca.pem не добавлен"
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "mosdns-upgrade не установлен"
@@ -235,12 +233,6 @@ mkdir -p "$WORK/archive-stage/mosdns-pve-main"
 cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" \
   "$WORK/archive-stage/mosdns-pve-main/"
 staged_vm="$WORK/archive-stage/mosdns-pve-main/vm"
-rm -f -- "$staged_vm/listener-config.py"
-if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missing-listener-helper.log" 2>&1; then
-  fail "принят комплект без помощника для пробной конфигурации"
-fi
-grep -Fq 'listener-config.py' "$WORK/missing-listener-helper.log"
-cp "$ROOT/vm/listener-config.py" "$staged_vm/"
 rm -f -- "$staged_vm/start-mosdns.py"
 if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missing-startup-helper.log" 2>&1; then
   fail "принят комплект без обязательного помощника запуска"
