@@ -60,9 +60,9 @@ else
   # shellcheck source=lib/pve-storage.sh
   source "$ROOT/lib/pve-storage.sh"
   perl -MJSON::PP -e 1 >/dev/null 2>&1 || fail "Perl-модуль JSON::PP нужен для чтения размера образа из qemu-img"
-  if qm status "$VMID" >/dev/null 2>&1; then
-    fail "VMID $VMID уже существует. Выберите другой (--vmid) или удалите VM вручную."
-  fi
+  # shellcheck source=lib/pve-guest.sh
+  source "$ROOT/lib/pve-guest.sh"
+  pve_require_free_guest "$VMID"
   pve_storage_active "$STORAGE" images \
     || fail "активное хранилище '$STORAGE' для дисков VM не найдено (тип images или vm-vol)"
   pve_storage_active "$SNIPPET_STORAGE" snippets \

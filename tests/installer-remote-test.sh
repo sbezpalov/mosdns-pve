@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+export PERL5LIB="$ROOT/tests/fixtures${PERL5LIB:+:$PERL5LIB}"
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 # shellcheck source=tests/lib-python.sh
@@ -197,7 +198,7 @@ SH
 # --- lxc-deploy.sh: тип хранилища для корневого тома ---------------------------
 lxc_kit=$WORK/lxc-kit
 mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
-cp "$ROOT/lib/pve-storage.sh" "$lxc_kit/lib/"
+cp "$ROOT/lib/pve-storage.sh" "$ROOT/lib/pve-guest.sh" "$lxc_kit/lib/"
 touch "$lxc_kit/vm-admin.pub"
 cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
 #!/bin/bash
@@ -217,8 +218,7 @@ chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh
 # Удалённый Bash вызывает функции даже после добавления системных каталогов в PATH.
 # shellcheck disable=SC2329
 lxc_storage_plan() (
-  export PERL5LIB="$ROOT/tests/fixtures${PERL5LIB:+:$PERL5LIB}"
-  export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
+  export lxc_kit lxc_capture_create="${2:-0}"
   export lxc_network_case="${3:-veth}"
   export lxc_template_case="${4:-cached}" lxc_alpine_template=alpine-3.25-default_20261201_amd64.tar.xz
   if [ "$lxc_template_case" = catalog-fallback ]; then
@@ -243,16 +243,10 @@ lxc_storage_plan() (
   fi
   export PARENT_NIC
   pct() {
-    if [ "$1" = status ]; then
-      # После первой проверки этот CTID может занять другой оператор.
-      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.$lxc_network_case.$lxc_template_case.checked"
-      [ ! -e "$checked" ] || return 0
-      : > "$checked"
-      return 1
-    fi
     if [ "$1" = create ]; then printf 'create %s\n' "$3" >> "$lxc_template_calls"; fi
     if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
       printf '%s\n' "$@" > "$lxc_kit/pct-create"
+      printf 'mock PVE: CTID was taken after the preflight\n' >&2
       return 43
     fi
     if [ "$lxc_capture_create" = 2 ]; then
@@ -335,6 +329,16 @@ lxc_storage_plan() (
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
     bash "$lxc_script"
 )
+
+lxc_status=0
+lxc_out=$(MOCK_GUEST_INVENTORY=remote lxc_storage_plan ct-only 1 veth occupied 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 1 ] || fail "lxc-deploy пропустил занятый на другом узле CTID: $lxc_out"
+printf '%s\n' "$lxc_out" | grep -Fq 'pve2' || fail "lxc-deploy не указал узел занятого CTID"
+[ ! -s "$lxc_kit/template-occupied.calls" ] || fail "для занятого CTID началось создание контейнера или скачивание"
+lxc_status=0
+lxc_out=$(MOCK_GUEST_INVENTORY=error lxc_storage_plan ct-only 1 veth unknown-ctid 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 1 ] || fail "lxc-deploy продолжил с недоступным реестром гостей: $lxc_out"
+[ ! -s "$lxc_kit/template-unknown-ctid.calls" ] || fail "при недоступном pmxcfs началось создание контейнера или скачивание"
 
 lxc_status=0
 lxc_out=$(lxc_storage_plan ct-only 2>&1) || lxc_status=$?
@@ -542,15 +546,51 @@ export DNS_CHECK_FIXTURE="$ROOT/installer/remote/dns-check.sh"
 node_query() (
   local script=$1
   shift
-  qm() { "$pve_bin/qm" "$@"; }
+  qm() {
+    if [ "$1" = config ]; then
+      case "${MOCK_QM_CONFIG:-vm}" in
+        error) return 19 ;;
+        empty) return 0 ;;
+        template) printf 'name: mosdns-template\ntemplate: 1\n' ;;
+        vm) printf 'name: mosdns\n' ;;
+      esac
+      return 0
+    fi
+    "$pve_bin/qm" "$@"
+  }
   pct() { "$pve_bin/pct" "$@"; }
+  export MOCK_GUEST_INVENTORY="${MOCK_GUEST_INVENTORY:-ct}"
   export pve_bin MOCK_API_CALLS="$WORK/api-calls"
   export -f qm pct
-  bash "$ROOT/installer/remote/$script-query.sh" "$@"
+  bash "${MOCK_QUERY_DIR:-$ROOT/installer/remote}/$script-query.sh" "$@"
 )
 
 exists_out=$(node_query qm exists 153)
 [ "$exists_out" = "ct" ] || fail "qm-query exists не обнаружил занятый LXC CTID: '$exists_out'"
+exists_out=$(MOCK_GUEST_INVENTORY=empty node_query qm exists 153)
+[ "$exists_out" = "absent" ] || fail "qm-query отверг пустой реестр гостей: '$exists_out'"
+exists_out=$(MOCK_GUEST_INVENTORY=vm MOCK_QM_CONFIG=template node_query qm exists 153)
+[ "$exists_out" = "template" ] || fail "qm-query не обнаружил шаблон: '$exists_out'"
+exists_out=$(MOCK_GUEST_INVENTORY=vm node_query qm exists 153)
+[ "$exists_out" = "vm" ] || fail "qm-query не обнаружил VM: '$exists_out'"
+for inventory in remote remote_ct error invalid bad-ids bad-entry; do
+  if exists_out=$(MOCK_GUEST_INVENTORY="$inventory" node_query qm exists 153 2>"$WORK/$inventory.err"); then
+    fail "qm-query принял состояние $inventory за '$exists_out'"
+  fi
+  [ -z "$exists_out" ] || fail "qm-query вернул состояние при ошибке проверки VMID"
+done
+grep -Fq 'pve2' "$WORK/remote.err" || fail "qm-query не указал узел занятого VMID"
+grep -Fq 'реестре гостей PVE' "$WORK/error.err" || fail "qm-query скрывает ошибку pmxcfs"
+for state in error empty; do
+  if MOCK_GUEST_INVENTORY=vm MOCK_QM_CONFIG="$state" node_query qm exists 153 >/dev/null 2>&1; then
+    fail "qm-query принял конфигурацию VM при состоянии $state"
+  fi
+done
+mkdir -p "$WORK/query-kit/remote" "$WORK/query-kit/lib"
+cp "$ROOT/installer/remote/qm-query.sh" "$WORK/query-kit/remote/"
+cp "$ROOT/lib/pve-guest.sh" "$WORK/query-kit/lib/"
+exists_out=$(MOCK_QUERY_DIR="$WORK/query-kit/remote" node_query qm exists 153)
+[ "$exists_out" = "ct" ] || fail "qm-query не нашёл библиотеку в структуре комплекта"
 
 for query in qm lxc; do
   if node_query "$query" api 153 >/dev/null 2>&1; then

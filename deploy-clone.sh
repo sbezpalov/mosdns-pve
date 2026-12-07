@@ -67,11 +67,11 @@ if [ "$DRY_RUN" != 1 ]; then
   need qm pvesm perl
   # shellcheck source=lib/pve-storage.sh
   source "$ROOT/lib/pve-storage.sh"
+  # shellcheck source=lib/pve-guest.sh
+  source "$ROOT/lib/pve-guest.sh"
+  pve_require_free_guest "$NEW_VMID"
   qm config "$TEMPLATE_ID" 2>/dev/null | grep -Fx 'template: 1' >/dev/null \
     || fail "VMID $TEMPLATE_ID не является шаблоном (сначала ./build-template.sh)"
-  if qm status "$NEW_VMID" >/dev/null 2>&1; then
-    fail "VMID $NEW_VMID уже существует"
-  fi
   if [ -n "$TARGET_STORAGE" ]; then
     pve_storage_active "$TARGET_STORAGE" images \
       || fail "активное хранилище '$TARGET_STORAGE' для дисков VM не найдено (тип images или vm-vol)"

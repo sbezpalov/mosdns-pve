@@ -300,6 +300,22 @@ if deploy --mosdns-version v4.0.0; then fail "принята версия вне
 cmp "$WORK/expected.yaml" "$snippet" || fail "ошибка затронула существующий сниппет"
 
 : > "$MOCK_PVE_CALLS"
+for inventory in remote remote_ct error invalid; do
+  if MOCK_GUEST_INVENTORY="$inventory" MOCK_PVE_CALLS="$WORK/guest-$inventory.calls" \
+    deploy > "$WORK/guest-$inventory.log" 2>&1; then
+    fail "разрешено клонирование при проблеме реестра VMID: $inventory"
+  fi
+  [ ! -e "$WORK/guest-$inventory.calls" ] || fail "PVE вызван до подтверждения свободного VMID"
+done
+grep -Fq 'pve2' "$WORK/guest-remote.log" || fail "не указан узел занятого VMID"
+if MOCK_GUEST_INVENTORY=remote_ct MOCK_GUEST_VMID=9053 MOCK_PVE_CALLS="$WORK/guest-build.calls" \
+  WORKDIR="$WORK/guest-build-cache" "$ROOT/build-template.sh" --params "$WORK/params.env" \
+  --ssh-key-file "$WORK/key.pub" > "$WORK/guest-build.log" 2>&1; then
+  fail "сборка разрешена с VMID контейнера на другом узле"
+fi
+[ ! -e "$WORK/guest-build.calls" ] && [ ! -e "$WORK/guest-build-cache" ] \
+  || fail "сборка начала работу до проверки VMID"
+
 for storage in remote-only offline unreachable vm-state-only; do
   if MOCK_PVE_CALLS="$WORK/$storage.calls" deploy --target-storage "$storage" > "$WORK/$storage.log" 2>&1; then
     fail "клонирование началось с недоступным или неподходящим хранилищем '$storage'"

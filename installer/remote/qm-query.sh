@@ -36,17 +36,27 @@ valid_ipv4() {
 
 case "$cmd" in
   exists)
-    if qm status "$vmid" >/dev/null 2>&1; then
-      if qm config "$vmid" 2>/dev/null | grep -Fxq 'template: 1'; then
-        printf 'template\n'
-      else
-        printf 'vm\n'
-      fi
-    elif command -v pct >/dev/null 2>&1 && pct status "$vmid" >/dev/null 2>&1; then
-      printf 'ct\n'
-    else
-      printf 'absent\n'
-    fi
+    script_dir=$(dirname -- "$0") || exit 1
+    guest_lib="$script_dir/../lib/pve-guest.sh"
+    [ -r "$guest_lib" ] || guest_lib="$script_dir/../../lib/pve-guest.sh"
+    # shellcheck source=lib/pve-guest.sh
+    . "$guest_lib" || exit 1
+    state=$(pve_guest_state "$vmid") || exit 1
+    case "$state" in
+      remote:*)
+        printf 'ОШИБКА: идентификатор %s уже занят на узле %s.\n' "$vmid" "${state#remote:}" >&2
+        exit 1 ;;
+      vm)
+        config=$(qm config "$vmid") || exit 1
+        if [ -z "$config" ]; then
+          printf 'ОШИБКА: пустая конфигурация VM %s.\n' "$vmid" >&2
+          exit 1
+        fi
+        if printf '%s\n' "$config" | grep -Fxq 'template: 1'; then
+          state=template
+        fi ;;
+    esac
+    printf '%s\n' "$state"
     ;;
   ping)
     qm agent "$vmid" ping

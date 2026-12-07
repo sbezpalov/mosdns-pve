@@ -50,15 +50,15 @@ PARENT_NIC=${PARENT_NIC-}
 [ -r "$SSH_PUBKEY_FILE" ] || fail "нет публичного ключа"
 # shellcheck source=lib/pve-storage.sh
 source "$KIT_DIR/lib/pve-storage.sh"
+# shellcheck source=lib/pve-guest.sh
+source "$KIT_DIR/lib/pve-guest.sh"
 
 command -v pct >/dev/null 2>&1 || fail "не найдена команда pct"
 command -v pveam >/dev/null 2>&1 || fail "не найдена команда pveam"
 command -v perl >/dev/null 2>&1 || fail "не найдена команда perl"
 command -v ip >/dev/null 2>&1 || fail "не найдена команда ip"
 
-if pct status "$CTID" >/dev/null 2>&1 || qm status "$CTID" >/dev/null 2>&1; then
-  fail "идентификатор $CTID уже занят (контейнером или VM). Удаление автоматически не выполняется."
-fi
+pve_require_free_guest "$CTID"
 
 pve_storage_active "$STORAGE" rootdir \
   || fail "в активном хранилище '$STORAGE' нет типа rootdir или ct-vol для корневого тома LXC"
