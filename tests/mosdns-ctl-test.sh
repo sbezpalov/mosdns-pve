@@ -229,6 +229,36 @@ grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
 ctl querylog off
 grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
 
+# Откат восстанавливает ссылку, а переключение меняет только управляемый путь.
+cp "$aaaa" "$WORK/linked-policy.yaml"
+cp "$aaaa" "$WORK/policy-before.yaml"
+if ln -s "$WORK/linked-policy.yaml" "$WORK/test-link" 2>/dev/null && [ -L "$WORK/test-link" ]; then
+  mv -fT "$WORK/test-link" "$aaaa"
+  printf '# OpenRC fixture\n' > "$WORK/query-before"
+  cp "$WORK/query-before" "$WORK/query-target"
+  ln -s "$WORK/query-target" "$WORK/test-link"
+  mv -fT "$WORK/test-link" "$MOSDNS_CONFD"
+
+  if TRIAL_SCENARIO=fail ctl aaaa pass; then fail "принята неподтверждённая политика AAAA"; fi
+  [ "$(readlink "$aaaa")" = "$WORK/linked-policy.yaml" ] || fail "не восстановлена ссылка политики AAAA"
+  cmp "$WORK/policy-before.yaml" "$WORK/linked-policy.yaml"
+
+  if TRIAL_SCENARIO=fail ctl querylog on; then fail "журнал включён после неуспешной пробы"; fi
+  [ "$(readlink "$MOSDNS_CONFD")" = "$WORK/query-target" ] || fail "не восстановлена ссылка настроек журнала"
+  cmp "$WORK/query-before" "$WORK/query-target"
+
+  ctl aaaa pass
+  [ ! -L "$aaaa" ] || fail "политика AAAA записана по ссылке"
+  cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$aaaa"
+  cmp "$WORK/policy-before.yaml" "$WORK/linked-policy.yaml"
+  ctl querylog on
+  [ ! -L "$MOSDNS_CONFD" ] || fail "настройки журнала записаны по ссылке"
+  grep -Fxq '# OpenRC fixture' "$MOSDNS_CONFD"
+  grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
+  cmp "$WORK/query-before" "$WORK/query-target"
+  ctl querylog off
+fi
+
 # render_listener_config для нестандартного listen (например 10.10.10.53:53)
 sed 's/0\.0\.0\.0:53/10.10.10.53:53/g' "$ROOT/config.yaml" > "$WORK/custom-listen.yaml"
 

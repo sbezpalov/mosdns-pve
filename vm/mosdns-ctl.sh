@@ -83,16 +83,28 @@ check_conf() (
   return 1
 ) 3>&- 5>&- 6>&- 9>&-
 
-switch_aaaa() {
+stage_switch_file() {
+  switch_stage=$(mktemp -d "$(dirname -- "$1")/.mosdns-switch.XXXXXX") || die "не удалось подготовить замену $1"
+  trap 'rm -rf -- "$switch_stage"' EXIT
+  if [ -e "$1" ]; then
+    [ -f "$1" ] || die "ожидался обычный файл $1"
+    cp -p -- "$1" "$switch_stage/file" || die "не удалось скопировать $1"
+  fi
+}
+
+switch_aaaa() (
   case "${1:-}" in
     block) src="$MOSDNS_DIR/conf.d/aaaa-policy.block.yaml" ;;
     pass) src="$MOSDNS_DIR/conf.d/aaaa-policy.pass.yaml" ;;
     *) usage ;;
   esac
   [ -r "$src" ] || die "нет файла $src"
-  cp -f "$src" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml"
+  target=$MOSDNS_DIR/conf.d/aaaa-policy.yaml
+  stage_switch_file "$target"
+  cp -f "$src" "$switch_stage/file"
+  mv -fT "$switch_stage/file" "$target"
   log "политика AAAA: $1"
-}
+)
 
 switch_lan() {
   case "${1:-}" in
@@ -105,23 +117,27 @@ switch_lan() {
   log "зона .lan: $1"
 }
 
-switch_querylog() {
+switch_querylog() (
   case "${1:-}" in
     on)
-      if [ -e "$confd" ] && grep -q '^#\{0,1\}export MOSDNS_QUERY_LOG=' "$confd"; then
-        sed -i 's/^#\{0,1\}export MOSDNS_QUERY_LOG=.*/export MOSDNS_QUERY_LOG=1/' "$confd"
+      stage_switch_file "$confd"
+      if [ -e "$switch_stage/file" ] && grep -q '^#\{0,1\}export MOSDNS_QUERY_LOG=' "$switch_stage/file"; then
+        sed -i 's/^#\{0,1\}export MOSDNS_QUERY_LOG=.*/export MOSDNS_QUERY_LOG=1/' "$switch_stage/file"
       else
-        echo 'export MOSDNS_QUERY_LOG=1' >> "$confd"
+        printf '%s\n' 'export MOSDNS_QUERY_LOG=1' >> "$switch_stage/file"
       fi
+      mv -fT "$switch_stage/file" "$confd"
       log "журнал запросов включён: tail -f /var/log/mosdns/mosdns.log; не забудьте выключить (querylog off)" ;;
     off)
       if [ -e "$confd" ]; then
-        sed -i 's/^export MOSDNS_QUERY_LOG=.*/#export MOSDNS_QUERY_LOG=1/' "$confd"
+        stage_switch_file "$confd"
+        sed -i 's/^export MOSDNS_QUERY_LOG=.*/#export MOSDNS_QUERY_LOG=1/' "$switch_stage/file"
+        mv -fT "$switch_stage/file" "$confd"
       fi
       log "журнал запросов выключен" ;;
     *) usage ;;
   esac
-}
+)
 
 restart_checked() {
   check_conf || die "конфигурация не прошла проверку, сервис не перезапущен"
