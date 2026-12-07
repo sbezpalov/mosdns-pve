@@ -78,6 +78,35 @@ try {
   }
 
   & {
+    foreach ($name in @('Invoke-GuestVerify', 'ConvertFrom-AssignmentText')) {
+      $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+      }, $false)
+      if ($null -eq $definition) { throw "Missing installer function $name" }
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Invoke-NodeCommand {
+      param([string]$Body)
+      $validator = $Body.IndexOf('mosdns_api_ok()')
+      $report = $Body.IndexOf('api_status=fail')
+      if ($validator -lt 0 -or $report -le $validator) { throw 'Missing API validator in the SSH script' }
+      return [pscustomobject]@{
+        Stdout = "mosdns_upgrade=yes`nservice=started`napi=$api`ndns_local_status=NXDOMAIN`ndns_external_status=NOERROR`ndns_external_answer=192.0.2.1`n"
+      }
+    }
+    function Add-Check { }
+    $script:RepoRoot = $repo
+    $script:Cfg = @{ NoRestart = $false }
+    foreach ($api in @('ok', 'fail')) {
+      $accepted = $true
+      try { Invoke-GuestVerify }
+      catch { $accepted = $false }
+      if ($accepted -ne ($api -eq 'ok')) { throw "Unexpected API result during upgrade for $api" }
+    }
+  }
+
+  & {
     foreach ($name in @('Invoke-Install', 'Invoke-VmProvision')) {
       $definition = $ast.Find({
         param($node)

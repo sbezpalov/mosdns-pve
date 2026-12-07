@@ -61,12 +61,10 @@ case "$cmd" in
     qm guest exec "$vmid" --timeout 60 -- rc-service mosdns status
     ;;
   api)
-    # shellcheck disable=SC2016  # подстановки выполняет sh внутри гостя, а не локальный shell
-    qm guest exec "$vmid" --timeout 30 -- sh -c '
-      out=$(curl -fsS --proto "=http" --max-time 5 --noproxy "*" http://127.0.0.1:9099/metrics) || exit 1
-      printf "%s\n" "$out" | grep -Eq "^mosdns_[A-Za-z0-9_:]+([{]|[[:space:]])" || exit 1
-      printf "mosdns_metrics=ok\n"
-    '
+    check=$(cat "$(dirname -- "$0")/api-check.sh") || exit 1
+    qm guest exec "$vmid" --timeout 30 -- sh -c "$check
+      mosdns_api_ok && printf 'mosdns_metrics=ok\n'
+    "
     ;;
   dns)
     qname=${3:-}

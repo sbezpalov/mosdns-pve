@@ -241,17 +241,42 @@ lxc_onboot=$(awk 'prev == "--onboot" { print; exit } { prev=$0 }' "$lxc_kit/pct-
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin
 mkdir -p "$pve_bin"
+export REAL_API_AWK
+REAL_API_AWK=$(command -v awk)
+export MOCK_API_NET="$WORK/api-sockets"
+mkdir -p "$MOCK_API_NET"
+header='  sl  local_address rem_address   st'
+listener='   0: 0100007F:238B 00000000:0000 0A'
+printf '%s\n' "$header" "$listener" '   1: 0100007F:238B 0100007F:9000 01' > "$MOCK_API_NET/loopback-tcp"
+printf '%s\n' "$header" > "$MOCK_API_NET/loopback-tcp6"
+printf '%s\n' "$header" '   0: 00000000:238B 00000000:0000 0A' > "$MOCK_API_NET/wildcard-tcp"
+printf '%s\n' "$header" > "$MOCK_API_NET/wildcard-tcp6"
+printf '%s\n' "$header" "$listener" > "$MOCK_API_NET/extra-v6-tcp"
+printf '%s\n' "$header" '   0: 00000000000000000000000001000000:238B 00000000000000000000000000000000:0000 0A' > "$MOCK_API_NET/extra-v6-tcp6"
+printf '%s\n' "$header" '   0: 0100007F:238B 0100007F:9000 01' > "$MOCK_API_NET/established-tcp"
+printf '%s\n' "$header" > "$MOCK_API_NET/established-tcp6"
+cat > "$pve_bin/awk" <<'SH'
+#!/bin/sh
+if [ "${2:-}" = /proc/net/tcp ]; then
+  fixture=${MOCK_API_LISTENERS:-loopback}
+  exec "$REAL_API_AWK" "$1" "$MOCK_API_NET/$fixture-tcp" "$MOCK_API_NET/$fixture-tcp6"
+fi
+exec "$REAL_API_AWK" "$@"
+SH
 cat > "$pve_bin/curl" <<'SH'
 #!/bin/sh
 case "${MOCK_API_BODY:-offline}" in
   unrelated) printf '# HELP sample_counter A counter\nsample_counter 1\n' ;;
+  malformed) printf 'mosdns_cache_query_total invalid-value\n' ;;
+  bad-labels) printf 'mosdns_cache_query_total{tag=cache} 1\n' ;;
   mosdns)
     i=0
     while [ "$i" -lt 40 ]; do printf 'other_metric_%s 1\n' "$i"; i=$((i + 1)); done
-    printf 'mosdns_cache_query_total 1\n'
+    printf '%s\n' 'mosdns_forward_query_total{tag="a\"b",upstream="resolver"} 1.2e+03 1760000000000'
     ;;
   *) exit 7 ;;
 esac
+printf '\n%s' "${MOCK_API_STATUS:-200}"
 printf '%s\n' "$*" > "$MOCK_API_CALLS"
 SH
 cat > "$pve_bin/qm" <<SH
@@ -299,9 +324,19 @@ for query in qm lxc; do
   if node_query "$query" api 153 >/dev/null 2>&1; then
     fail "$query-query api скрыл ошибку curl"
   fi
-  if MOCK_API_BODY=unrelated node_query "$query" api 153 >/dev/null 2>&1; then
-    fail "$query-query api принял метрики другой службы"
+  for fixture in unrelated malformed bad-labels; do
+    if MOCK_API_BODY="$fixture" node_query "$query" api 153 >/dev/null 2>&1; then
+      fail "$query-query api принял ответ $fixture"
+    fi
+  done
+  if MOCK_API_BODY=mosdns MOCK_API_STATUS=302 node_query "$query" api 153 >/dev/null 2>&1; then
+    fail "$query-query api принял редирект"
   fi
+  for fixture in wildcard extra-v6 established; do
+    if MOCK_API_BODY=mosdns MOCK_API_LISTENERS="$fixture" node_query "$query" api 153 >/dev/null 2>&1; then
+      fail "$query-query api принял слушатели $fixture"
+    fi
+  done
   out=$(MOCK_API_BODY=mosdns node_query "$query" api 153)
   [ "$out" = mosdns_metrics=ok ] || fail "$query-query api пропустил метрику mosdns в конце ответа"
   grep -Fq -- '--noproxy *' "$WORK/api-calls" || fail "$query-query api не отключил прокси"
@@ -480,8 +515,10 @@ cat > "$verify_bin/curl" <<'SH'
 case "${MOCK_API_BODY:-mosdns}" in
   mosdns) printf 'mosdns_cache_query_total 1\n' ;;
   unrelated) printf '# TYPE other_metric gauge\nother_metric 1\n' ;;
+  malformed) printf 'mosdns_cache_query_total invalid-value\n' ;;
   partial) printf 'mosdns_cache_query_total 1\n'; exit 18 ;;
 esac
+printf '\n%s' "${MOCK_API_STATUS:-200}"
 SH
 cat > "$verify_bin/dig" <<'SH'
 #!/bin/sh
@@ -511,9 +548,14 @@ verify_guest() (
   rc-service() { "$verify_bin/rc-service" "$@"; }
   curl() { "$verify_bin/curl" "$@"; }
   dig() { "$verify_bin/dig" "$@"; }
-  export verify_bin
-  export -f rc-service curl dig
-  bash "$ROOT/installer/remote/guest-verify.sh"
+  awk() { "$pve_bin/awk" "$@"; }
+  export verify_bin pve_bin
+  export -f rc-service curl dig awk
+  if [ "${1:-}" = stdin ]; then
+    cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | bash
+  else
+    bash "$ROOT/installer/remote/guest-verify.sh"
+  fi
 )
 
 verify_out=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
@@ -525,10 +567,16 @@ printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NXDOMAIN' || fail "gue
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify: нет dns_external_status=NOERROR"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_answer=93.184.216.34' || fail "guest-verify: нет dns_external_answer"
 
-for fixture in unrelated partial; do
+verify_out=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify не проверил API при передаче скриптов по SSH"
+
+for fixture in unrelated malformed partial; do
   verify_out=$(MOCK_API_BODY="$fixture" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
   printf '%s\n' "$verify_out" | grep -Fxq 'api=fail' || fail "guest-verify принял ответ $fixture"
 done
+
+verify_out=$(MOCK_API_LISTENERS=wildcard MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'api=fail' || fail "guest-verify принял API на всех интерфейсах"
 
 cat > "$verify_bin/curl" <<'SH'
 #!/bin/sh

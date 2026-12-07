@@ -8,7 +8,6 @@ MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
 MOSDNS_LIB=${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}
 MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
-API_URL=${API_URL:-http://127.0.0.1:9099/metrics}
 LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
 EXTERNAL_PROBE=${EXTERNAL_PROBE:-example.com}
 
@@ -65,9 +64,14 @@ fi
 printf 'service=%s\n' "$svc"
 
 api_status=fail
-if command -v curl >/dev/null 2>&1 &&
-  api_out=$(curl -fsS --max-time 5 --noproxy '*' "$API_URL" 2>/dev/null) &&
-  printf '%s\n' "$api_out" | grep -Eq '^mosdns_[A-Za-z0-9_:]+([{]|[[:space:]])'; then
+if ! command -v mosdns_api_ok >/dev/null 2>&1; then
+  api_check=$(dirname -- "$0")/api-check.sh
+  if [ -r "$api_check" ]; then
+    # shellcheck source=installer/remote/api-check.sh
+    . "$api_check"
+  fi
+fi
+if command -v mosdns_api_ok >/dev/null 2>&1 && mosdns_api_ok 2>/dev/null; then
   api_status=ok
 fi
 printf 'api=%s\n' "$api_status"

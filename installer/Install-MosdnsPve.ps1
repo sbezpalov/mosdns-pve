@@ -1320,7 +1320,7 @@ function Invoke-ApiCheck {
   $status = 'ОШИБКА'
   if ($ok) { $status = 'OK' }
   Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status $status
-  if (-not $ok) { throw 'API 127.0.0.1:9099 внутри гостя не ответил.' }
+  if (-not $ok) { throw 'Проверка API 127.0.0.1:9099 внутри гостя не прошла.' }
 }
 
 function ConvertFrom-DnsReport {
@@ -1652,8 +1652,9 @@ function Send-UpgradeArchiveToGuest {
 
 function Invoke-GuestVerify {
   $verifyPath = Join-Path $script:RepoRoot 'installer/remote/guest-verify.sh'
+  $apiCheckPath = Join-Path $script:RepoRoot 'installer/remote/api-check.sh'
   $utf8 = New-Object System.Text.UTF8Encoding $false
-  $body = [System.IO.File]::ReadAllText($verifyPath, $utf8)
+  $body = [System.IO.File]::ReadAllText($apiCheckPath, $utf8) + "`n" + [System.IO.File]::ReadAllText($verifyPath, $utf8)
   $raw = Invoke-NodeCommand -Body $body -TimeoutSec 60
   $facts = ConvertFrom-AssignmentText $raw.Stdout
 
@@ -1697,7 +1698,7 @@ function Invoke-GuestVerify {
     Add-Check -Name 'API mosdns' -Value 'служба не перезапускалась (-NoRestart)' -Status 'ПРЕДУПРЕЖДЕНИЕ'
   }
   else {
-    Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099 не отвечает' -Status 'ОШИБКА'
+    Add-Check -Name 'API mosdns' -Value 'проверка 127.0.0.1:9099 завершилась ошибкой' -Status 'ОШИБКА'
     $failed = $true
   }
 

@@ -52,6 +52,7 @@ COPY mosdns/*.txt /usr/local/share/mosdns-seed/
 COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
+COPY installer/remote/api-check.sh /usr/local/lib/mosdns/api-check.sh
 COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py
 COPY vm/threat-feeds.py /usr/local/lib/mosdns/threat-feeds.py

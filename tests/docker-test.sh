@@ -339,6 +339,20 @@ wait_smoke() {
 }
 wait_smoke
 
+# Второй слушатель на том же порту должен дать ошибку даже при рабочем /metrics.
+"${DOCKER[@]}" exec -i "$name" python3 -B - <<'PY'
+import socket
+import subprocess
+
+with socket.socket() as extra:
+    extra.bind(("127.0.0.2", 9099))
+    extra.listen()
+    check = subprocess.run(["/usr/local/sbin/mosdns-healthcheck"], check=False)
+    if check.returncode == 0:
+        raise SystemExit("healthcheck принял дополнительный слушатель на порту API")
+PY
+wait_smoke
+
 "${DOCKER[@]}" exec "$name" sh -c 'grep -q "http: \"127.0.0.1:9099\"" /etc/mosdns/config.yaml'
 metrics=$("${DOCKER[@]}" exec "$name" curl -fsS --max-time 3 http://127.0.0.1:9099/metrics)
 printf '%s\n' "$metrics" | grep -q '^mosdns_' || fail "нет метрик mosdns"

@@ -4,7 +4,10 @@
 .claude
 .cursor
 docs
-installer
+installer/*
+!installer/remote/
+installer/remote/*
+!installer/remote/api-check.sh
 mcp
 tests
 zabbix
