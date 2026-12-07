@@ -195,14 +195,21 @@ plugins:
       - exec: $forward_local
       - matches: resp_ip $bogus_ips
         exec: drop_resp
-      - matches: rcode 2 5
+      - matches: "!rcode 0 3"
+        exec: drop_resp
+
+  - tag: seq_foreign_valid
+    type: sequence
+    args:
+      - exec: $forward_foreign
+      - matches: "!rcode 0 3"
         exec: drop_resp
 
   - tag: ru_resolve
     type: fallback
     args:
       primary: seq_ru_local
-      secondary: forward_foreign
+      secondary: seq_foreign_valid
       threshold: 800
 
   # «Внешний» ответ указывает на российский IP -> спросить локальный резолвер (ближайший
@@ -229,6 +236,33 @@ plugins:
       secondary: seq_keep_answer
       threshold: 800
 
+  - tag: seq_upstream_resolve
+    type: sequence
+    args:
+      - matches: qname $ru_domains
+        exec: mark 1
+      - matches: mark 1
+        exec: $ru_resolve
+      - matches: "!mark 1"
+        exec: $seq_foreign_valid
+      - matches:
+          - "!mark 1"
+          - resp_ip $geoip_ru
+        exec: $recheck_ru
+
+  # Итоговый SERVFAIL кешируется только после отказа цепочки резолверов.
+  - tag: seq_resolution_failure
+    type: sequence
+    args:
+      - exec: reject 2
+
+  - tag: public_resolve
+    type: fallback
+    args:
+      primary: seq_upstream_resolve
+      secondary: seq_resolution_failure
+      threshold: 5000
+
   # Кешируем ответы апстримов до применения IP-фильтра в main.
   - tag: seq_public_resolve
     type: sequence
@@ -236,17 +270,7 @@ plugins:
       - exec: $cache_main
       - matches: has_resp
         exec: accept
-
-      - matches: qname $ru_domains
-        exec: mark 1
-      - matches: mark 1
-        exec: $ru_resolve
-      - matches: "!mark 1"
-        exec: $forward_foreign
-      - matches:
-          - "!mark 1"
-          - resp_ip $geoip_ru
-        exec: $recheck_ru
+      - exec: $public_resolve
       - matches: has_resp
         exec: ttl 60-86400
 

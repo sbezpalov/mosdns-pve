@@ -32,9 +32,16 @@ plugins:
       - matches: "!rcode 0 3"
         exec: drop_resp
 
+  - tag: seq_forward_dot
+    type: sequence
+    args:
+      - exec: $forward_dot
+      - matches: "!rcode 0 3"
+        exec: drop_resp
+
   - tag: forward_foreign
     type: fallback
     args:
       primary: seq_forward_doh
-      secondary: forward_dot
+      secondary: seq_forward_dot
       threshold: 1200

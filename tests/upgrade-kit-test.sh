@@ -6,6 +6,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 ORIGINAL_FOREIGN="$ROOT/tests/fixtures/forward-foreign-original.yaml"
+DOH_GUARD_FOREIGN="$ROOT/tests/fixtures/forward-foreign-doh-guard.yaml"
 
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
@@ -281,6 +282,13 @@ grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "у�
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "служба перезапущена при неоднозначных привязках"
 
 setup_vm
+cp "$DOH_GUARD_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
+upgrade --from "$ROOT"
+cmp -s "$ROOT/mosdns/conf.d/forward-foreign.yaml" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" \
+  || fail "шаблон с проверкой только DoH не получил проверку DoT"
+
+setup_vm
+cp "$DOH_GUARD_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 printf '# custom foreign\n' >> "$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 cp "$MOSDNS_DIR/conf.d/forward-foreign.yaml" "$WORK/custom-foreign.yaml"
 upgrade --from "$ROOT"

@@ -415,11 +415,13 @@ add_plan missing 0644 "$SRC/mosdns/conf.d/forward-ad.yaml"   "$MOSDNS_DIR/conf.d
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml" etc
 foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 foreign_policy=missing
-# Обновляем только точную копию прежнего шаблона без правок оператора.
+# Обновляем только точные копии прежних шаблонов без правок оператора.
 if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ] &&
-  foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config") &&
-  [ "${foreign_sha%% *}" = 43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef ]; then
-  foreign_policy=always
+  foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
+  case "${foreign_sha%% *}" in
+    43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
+    9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f) foreign_policy=always ;;
+  esac
 fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc

@@ -80,18 +80,26 @@ def query(port, name, kind=1, *, tcp=False, timeout=1):
 
 
 class FixtureHandler(socketserver.BaseRequestHandler):
+    def reply(self, payload):
+        with self.server.reply_lock:
+            if not self.server.stopping:
+                self.request[1].sendto(payload, self.client_address)
+
     def handle(self):
-        message, sock = self.request
+        message, _ = self.request
         request_id = HEADER.unpack_from(message)[0]
         name, cursor = decode_name(message, HEADER.size)
         kind, _ = QUESTION.unpack_from(message, cursor)
         address = self.server.addresses.get(name)
+        if isinstance(address, tuple):
+            delay, address = address
+            time.sleep(delay)
         if address == "timeout":
             return
         if isinstance(address, int):
             flags = 0x8180 | address
             response = HEADER.pack(request_id, flags, 1, 0, 0, 0)
-            sock.sendto(response + message[HEADER.size:cursor + QUESTION.size], self.client_address)
+            self.reply(response + message[HEADER.size:cursor + QUESTION.size])
             return
         records = b""
         count = 0
@@ -105,18 +113,22 @@ class FixtureHandler(socketserver.BaseRequestHandler):
             count = 1
         flags = 0x8180 if address is not None else 0x8183
         response = HEADER.pack(request_id, flags, 1, count, 0, 0)
-        sock.sendto(response + message[HEADER.size:cursor + QUESTION.size] + records, self.client_address)
+        self.reply(response + message[HEADER.size:cursor + QUESTION.size] + records)
 
 
 @contextlib.contextmanager
 def upstream(addresses):
-    with socketserver.UDPServer(("127.0.0.1", 0), FixtureHandler) as server:
+    with socketserver.ThreadingUDPServer(("127.0.0.1", 0), FixtureHandler) as server:
         server.addresses = addresses
+        server.reply_lock = threading.Lock()
+        server.stopping = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             yield server.server_address[1]
         finally:
+            with server.reply_lock:
+                server.stopping = True
             server.shutdown()
             worker.join()
 
@@ -149,6 +161,19 @@ def api_get(port, route):
     no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with no_proxy.open(f"http://127.0.0.1:{port}{route}", timeout=1) as response:
         return response.read()
+
+
+def write_foreign_upstreams(tree, doh, dot):
+    relative = Path("conf.d") / "forward-foreign.yaml"
+    endpoints = {"https": doh, "tls": dot}
+    config, count = re.subn(
+        r"(?m)^([ ]*)addr: (https|tls)://[^\n]+\n[ ]*dial_addr: [^\n]+",
+        lambda match: f'{match[1]}addr: "127.0.0.1:{endpoints[match[2]]}"',
+        (ROOT / "mosdns" / relative).read_text(encoding="utf-8"),
+    )
+    if count != 4:
+        raise RuntimeError("expected the four default DoH/DoT upstreams")
+    (tree / relative).write_text(config, encoding="utf-8")
 
 
 @contextlib.contextmanager
@@ -221,6 +246,7 @@ class RoutingTest(unittest.TestCase):
             "change-route.test": "192.0.2.15",
             "bad.ru.test": "10.0.0.1",
             "fail.ru.test": 2,
+            "formerr.ru.test": 1,
             "geo.test": "192.0.2.30",
         }))
         foreign = stack.enter_context(upstream({
@@ -229,6 +255,8 @@ class RoutingTest(unittest.TestCase):
             "change-route.test": "203.0.113.25",
             "bad.ru.test": "203.0.113.40",
             "fail.ru.test": "203.0.113.41",
+            "formerr.ru.test": "203.0.113.42",
+            "absent.ru.test": "203.0.113.43",
             "geo.test": "198.18.0.20",
             "allowed.test": "203.0.113.50",
             "allow-threat.test": "203.0.113.60",
@@ -261,16 +289,7 @@ class RoutingTest(unittest.TestCase):
                 f"plugins:\n  - tag: forward_{name}\n    type: forward\n    args:\n"
                 f'      upstreams:\n        - addr: "127.0.0.1:{port}"\n', encoding="ascii"
             )
-        endpoints = {"https": foreign, "tls": dot}
-        foreign_config = tree / "conf.d/forward-foreign.yaml"
-        config, count = re.subn(
-            r"(?m)^([ ]*)addr: (https|tls)://[^\n]+\n[ ]*dial_addr: [^\n]+",
-            lambda match: f'{match[1]}addr: "127.0.0.1:{endpoints[match[2]]}"',
-            foreign_config.read_text(encoding="utf-8"),
-        )
-        if count != 4:
-            raise RuntimeError("expected the four default DoH/DoT upstreams")
-        foreign_config.write_text(config, encoding="utf-8")
+        write_foreign_upstreams(tree, foreign, dot)
         cls.port, cls.api = stack.enter_context(router(cls.binary, tree))
 
     @contextlib.contextmanager
@@ -484,12 +503,47 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(query(self.port, name, timeout=3), expected)
         self.assertEqual(query(self.port, "primary-no-aaaa.test", 28), (0, []))
 
+    def test_secondary_dns_error_does_not_hide_valid_primary(self):
+        name = "secondary-error.test"
+        failure = "all-resolvers-fail.test"
+        absent = "secondary-nxdomain.test"
+        empty = "secondary-no-aaaa.test"
+        slow_local = "foreign-failure.ru.test"
+        doh_answers = {name: (1.7, "192.0.2.95"), failure: 5, absent: 2, empty: 2, slow_local: 5}
+        dot_answers = {name: 2, failure: 2, absent: 3, empty: "192.0.2.96", slow_local: 2}
+        with self.restart_fixture() as tree, contextlib.ExitStack() as stack:
+            doh = stack.enter_context(upstream(doh_answers))
+            dot = stack.enter_context(upstream(dot_answers))
+            local = stack.enter_context(upstream({slow_local: (1.2, "192.0.2.98")}))
+            (tree / "conf.d/forward-local.yaml").write_text(
+                "plugins:\n  - tag: forward_local\n    type: forward\n"
+                f'    args: {{upstreams: [{{addr: "127.0.0.1:{local}"}}]}}\n',
+                encoding="utf-8",
+            )
+            write_foreign_upstreams(tree, doh, dot)
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, failure, timeout=3), (2, []))
+                recovery_deadline = time.monotonic() + 5.05
+                doh_answers[failure] = "192.0.2.97"
+                self.assertEqual(query(port, failure, timeout=3), (2, []))
+                self.assertEqual(self.cache_hits(api), 1)
+                self.assertEqual(query(port, absent, timeout=3), (3, []))
+                self.assertEqual(query(port, empty, 28, timeout=3), (0, []))
+                self.assertEqual(query(port, slow_local, timeout=3), (0, ["192.0.2.98"]))
+                self.assertEqual(query(port, name, timeout=4), (0, ["192.0.2.95"]))
+                self.assertEqual(query(port, name, timeout=3), (0, ["192.0.2.95"]))
+                self.assertEqual(self.cache_hits(api), 2)
+                time.sleep(max(0, recovery_deadline - time.monotonic()))
+                self.assertEqual(query(port, failure, timeout=3), (0, ["192.0.2.97"]))
+                self.assertEqual(self.cache_hits(api), 2)
+
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {
             "ru.test": "192.0.2.10",
             "world.test": "203.0.113.20",
             "bad.ru.test": "203.0.113.40",
             "fail.ru.test": "203.0.113.41",
+            "formerr.ru.test": "203.0.113.42",
             "geo.test": "192.0.2.30",
             "allowed.test": "203.0.113.50",
         }.items():
@@ -497,6 +551,7 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(query(self.port, name), (0, [expected]))
         self.assertEqual(query(self.port, "blocked.test"), (3, []))
         self.assertEqual(query(self.port, "forced.test"), (3, []))
+        self.assertEqual(query(self.port, "absent.ru.test"), (3, []))
         self.assertEqual(query(self.port, "world.test"), (0, ["203.0.113.20"]))
         self.assertGreater(self.cache_hits(self.api), 0)
 
