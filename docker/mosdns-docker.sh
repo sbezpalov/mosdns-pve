@@ -208,21 +208,66 @@ render_tree() {
 }
 
 stage_startup_request() (
-  local state=$1 request kind=existing
+  local state=$1 kind=existing tmp_req request_id request=
   if [ -n "${HOSTS_FILE:-}" ]; then
     [ -r "$HOSTS_FILE" ] || fail "нет файла hosts: $HOSTS_FILE"
     kind=hosts
   fi
-  request=$(mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
-  trap 'rm -f -- "$request"' EXIT
+  tmp_req=$(mktemp "${TMPDIR:-/tmp}/.mosdns-req.XXXXXXXXXXXX")
+  trap 'rm -f -- "$tmp_req" ${request:+"$request"}' EXIT
+  request_id=${tmp_req##*.}
   {
-    printf '%s %s\n' "${request##*.}" "$kind"
+    printf '%s %s\n' "$request_id" "$kind"
     if [ "$kind" = hosts ]; then cat -- "$HOSTS_FILE"; fi
-  } > "$request"
-  case "$OSTYPE" in
-    darwin*) mv -fh -- "$request" "$state/.params-request" ;;
-    *) mv -fT -- "$request" "$state/.params-request" ;;
-  esac
+  } > "$tmp_req"
+  if [ -w "$state" ]; then
+    request=$(mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
+    cp "$tmp_req" "$request" && chmod 0644 "$request"
+    case "$OSTYPE" in
+      darwin*) mv -fh -- "$request" "$state/.params-request" ;;
+      *) mv -fT -- "$request" "$state/.params-request" ;;
+    esac
+    request=
+  elif [ "${DOCKER_BIN[0]:-}" = sudo ]; then
+    sudo install -m 0644 "$tmp_req" "$state/.params-request.tmp"
+    case "$OSTYPE" in
+      darwin*) sudo mv -fh -- "$state/.params-request.tmp" "$state/.params-request" ;;
+      *) sudo mv -fT -- "$state/.params-request.tmp" "$state/.params-request" ;;
+    esac
+  else
+    fail "нет прав на запись в $state (каталог принадлежит UID контейнера); запустите через sudo или проверьте права тома"
+  fi
+  printf '%s\n' "$request_id"
+)
+
+rollback_startup_request() (
+  local state=$1 expected_id=$2 backup=${3:-} current_id='' restore=''
+  [ -f "$state/.params-request" ] || exit 0
+  read -r current_id _ < "$state/.params-request" 2>/dev/null || exit 0
+  [ "$current_id" = "$expected_id" ] || exit 0
+  if [ -n "$backup" ] && [ -r "$backup" ]; then
+    if [ -w "$state" ]; then
+      restore=$(mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
+      trap 'rm -f -- "$restore"' EXIT
+      cp "$backup" "$restore" && chmod 0644 "$restore"
+      case "$OSTYPE" in
+        darwin*) mv -fh -- "$restore" "$state/.params-request" ;;
+        *) mv -fT -- "$restore" "$state/.params-request" ;;
+      esac
+    elif [ "${DOCKER_BIN[0]:-}" = sudo ]; then
+      sudo install -m 0644 "$backup" "$state/.params-request.tmp"
+      case "$OSTYPE" in
+        darwin*) sudo mv -fh -- "$state/.params-request.tmp" "$state/.params-request" ;;
+        *) sudo mv -fT -- "$state/.params-request.tmp" "$state/.params-request" ;;
+      esac
+    fi
+  else
+    if [ -w "$state" ]; then
+      rm -f -- "$state/.params-request"
+    elif [ "${DOCKER_BIN[0]:-}" = sudo ]; then
+      sudo rm -f -- "$state/.params-request"
+    fi
+  fi
 )
 
 usage() {
@@ -269,15 +314,28 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       prepare_docker up
       data=$(data_root)
       mkdir -p "$data/config" "$data/lists" "$data/cache"
+      env_file=$(mktemp)
+      prev_req=
+      trap 'rm -f -- "$env_file" ${prev_req:+"$prev_req"}' EXIT
+      write_env "$env_file"
       compose_up=(up -d --build)
+      staged_id=
       if [ ! -f "$data/config/config.yaml" ] || [ "$FORCE_RENDER" = 1 ]; then
-        stage_startup_request "$data/cache"
+        if [ -f "$data/cache/.params-request" ] && [ -r "$data/cache/.params-request" ]; then
+          prev_req=$(mktemp)
+          cp "$data/cache/.params-request" "$prev_req"
+        fi
+        staged_id=$(stage_startup_request "$data/cache")
         compose_up+=(--force-recreate)
       fi
-      env_file=$(mktemp)
-      trap 'rm -f "$env_file"' EXIT
-      write_env "$env_file"
-      run_compose "$env_file" "${compose_up[@]}"
+      status=0
+      run_compose "$env_file" "${compose_up[@]}" || status=$?
+      if [ "$status" -ne 0 ]; then
+        if [ -n "$staged_id" ]; then
+          rollback_startup_request "$data/cache" "$staged_id" "$prev_req" || true
+        fi
+        exit "$status"
+      fi
       ;;
     down)
       load_and_derive

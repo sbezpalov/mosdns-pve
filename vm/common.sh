@@ -113,7 +113,21 @@ restore_pending_kit() (
     target=${target%.}
     [ -n "$target" ] || { restored=0; continue; }
     original=$kit_pending/orig-$idx
-    if [ -f "$original" ] || [ -L "$original" ]; then
+    if [ -L "$original" ]; then
+      if [ -L "$target" ] && [ "$(readlink "$original")" = "$(readlink "$target")" ]; then
+        continue
+      fi
+      stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
+      cp -fpP "$original" "$stage/item" && mv -fT "$stage/item" "$target" || restored=0
+      rm -rf -- "$stage"
+    elif [ -f "$original" ]; then
+      if [ -f "$target" ] && [ ! -L "$target" ] && cmp -s "$original" "$target"; then
+        orig_mode=$(stat -c '%a' "$original" 2>/dev/null || true)
+        target_mode=$(stat -c '%a' "$target" 2>/dev/null || true)
+        if [ -n "$orig_mode" ] && [ "$orig_mode" = "$target_mode" ]; then
+          continue
+        fi
+      fi
       stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
       cp -fpP "$original" "$stage/item" && mv -fT "$stage/item" "$target" || restored=0
       rm -rf -- "$stage"

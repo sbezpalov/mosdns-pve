@@ -391,20 +391,20 @@ SH
     local snap="$prep/sbin/.mosdns-upgrade.pending"
     mkdir -p "$snap"
     printf '5\n' > "$snap/count"
-    printf '%s\n' "$prep/sbin/mosdns-ctl" > "$snap/path-1"
+    printf '%s' "$prep/sbin/mosdns-ctl" > "$snap/path-1"
     cp "$ROOT/vm/mosdns-ctl.sh" "$snap/orig-1"
     if [ "$kind" = legacy ]; then
       sed 's/openrc-run/legacy-run/g' "$snap/orig-1" > "$snap/orig-1.tmp" && mv -f "$snap/orig-1.tmp" "$snap/orig-1"
     fi
     printf '\n# v1 marker\n' >> "$snap/orig-1"
-    printf '%s\n' "$prep/lib/common.sh" > "$snap/path-2"
+    printf '%s' "$prep/lib/common.sh" > "$snap/path-2"
     cp "$ROOT/vm/common.sh" "$snap/orig-2"
     printf '\n# v1 marker\n' >> "$snap/orig-2"
-    printf '%s\n' "$prep/lib/start-mosdns.py" > "$snap/path-3"
+    printf '%s' "$prep/lib/start-mosdns.py" > "$snap/path-3"
     printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-3"
-    printf '%s\n' "$prep/lib/prepare-cache.py" > "$snap/path-4"
+    printf '%s' "$prep/lib/prepare-cache.py" > "$snap/path-4"
     printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-4"
-    printf '%s\n' "$prep/etc/config.yaml" > "$snap/path-5"
+    printf '%s' "$prep/etc/config.yaml" > "$snap/path-5"
     cp "$ROOT/config.yaml" "$snap/orig-5"
   }
 
@@ -432,8 +432,10 @@ import os
 import signal
 import sys
 import tempfile
+import types
 from pathlib import Path
 
+sys.modules.setdefault("pwd", types.ModuleType("pwd"))
 spec = importlib.util.spec_from_file_location("start_mosdns", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -441,7 +443,6 @@ spec.loader.exec_module(mod)
 mod.wait_for_load = lambda pidfd, fifo: True
 killed = []
 signal.pidfd_send_signal = lambda pidfd, sig: killed.append((pidfd, sig))
-os.close = lambda fd: None
 
 def fake_exit(code):
     raise SystemExit(code)
@@ -454,13 +455,16 @@ with tempfile.TemporaryDirectory() as td:
     missing_ready = Path(td) / "gone" / "loaded"
     stderr = io.StringIO()
     old_err = sys.stderr
+    real_close = os.close
     sys.stderr = stderr
+    os.close = lambda fd: None
     try:
         try:
             mod.hold_lock(-1, Path(td) / "fifo", stage, missing_ready)
         except SystemExit as exc:
             assert exc.code == 0, exc.code
     finally:
+        os.close = real_close
         sys.stderr = old_err
     assert not killed, f"unexpected SIGKILL: {killed}"
     assert "ПРЕДУПРЕЖДЕНИЕ" in stderr.getvalue(), stderr.getvalue()
