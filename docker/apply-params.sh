@@ -80,6 +80,9 @@ each_params_file() {
   if [ -f "$params_pending/startup" ]; then
     "$action" ptr-home.txt "$DEST/generated/ptr-home.txt" "$config_stage" || return 1
   fi
+  if [ "${record_request:-0}" -eq 1 ] || [ -f "$params_pending/next-request" ]; then
+    "$action" .params-request-applied "$STATE/.params-request-applied" "$state_stage" || return 1
+  fi
   "$action" .params-applied "$STATE/.params-applied" "$state_stage"
 }
 
@@ -162,7 +165,9 @@ restore_pending_params() {
 publish_staged_param() {
   # При запуске PTR генерирует entrypoint. Снимок содержит его предыдущую копию.
   [ "$1" != ptr-home.txt ] || return 0
-  if [ "$operation" = --await-start ] && [ "$1" = .params-applied ]; then return 0; fi
+  case "$operation:$1" in
+    --await-start:.params-applied|--await-start:.params-request-applied) return 0 ;;
+  esac
   publish_params_file "$3/$1" "$2" || die "не удалось применить параметры к $2"
 }
 
@@ -171,6 +176,10 @@ confirm_started_params() (
   confirmed=$(mktemp -d "$STATE/.mosdns-params-confirm.XXXXXX") || exit 1
   trap 'rm -rf -- "$confirmed"' EXIT
   cp -p -- "$params_pending/next-params" "$confirmed/.params-applied" || exit 1
+  if [ -f "$params_pending/next-request" ]; then
+    cp -p -- "$params_pending/next-request" "$confirmed/.params-request-applied" || exit 1
+    publish_params_file "$confirmed/.params-request-applied" "$STATE/.params-request-applied" || exit 1
+  fi
   publish_params_file "$confirmed/.params-applied" "$STATE/.params-applied" || exit 1
   retire_params_snapshot
 )
@@ -222,10 +231,33 @@ for src in "$tree"/lists/*.txt; do
   copy_if_missing "$src" "$LISTS/$(basename "$src")"
 done
 
+# Один и тот же запрос должен пережить откат, но не заменять hosts при следующих стартах.
+request_id=
+record_request=0
+request_pending=0
+use_requested_hosts=0
+params_request=$STATE/.params-request
+if [ -e "$params_request" ] || [ -L "$params_request" ]; then
+  [ -f "$params_request" ] && [ ! -L "$params_request" ] || die "неверный файл запроса $params_request"
+  exec 8< "$params_request"
+  IFS=' ' read -r request_id request_kind request_extra <&8 || die "неверный заголовок $params_request"
+  case "$request_id" in ''|*[!A-Za-z0-9]*) die "неверный идентификатор в $params_request" ;; esac
+  [ "${#request_id}" -eq 12 ] && [ -z "$request_extra" ] || die "неверный заголовок $params_request"
+  case "$request_kind" in existing|hosts) ;; *) die "неизвестный вид запроса в $params_request" ;; esac
+  receipt=$STATE/.params-request-applied
+  if [ ! -f "$receipt" ] || [ -L "$receipt" ] || ! grep -Fxq "$request_id" "$receipt"; then
+    record_request=1
+    if [ "$operation" = --await-start ]; then
+      request_pending=1
+      if [ "$request_kind" = hosts ]; then use_requested_hosts=1; fi
+    fi
+  fi
+fi
+
 case "$MODE" in
-  never) exit 0 ;;
+  never) [ "$request_pending" -eq 1 ] || exit 0 ;;
   once)
-    if [ -f "$STATE/.params-applied" ]; then
+    if [ "$request_pending" -eq 0 ] && [ -f "$STATE/.params-applied" ]; then
       exit 0
     fi
     ;;
@@ -266,9 +298,11 @@ for d in $PTR_NETS; do
 done
 
 hosts_src=${HOSTS_FILE:-$DEST/hosts-home.txt}
-[ -r "$hosts_src" ] || die "нет файла hosts: $hosts_src"
-if [ -z "${HOSTS_FILE:-}" ] && [ ! -f "$hosts_src" ]; then
-  die "ожидался обычный файл $hosts_src"
+if [ "$use_requested_hosts" -eq 0 ]; then
+  [ -r "$hosts_src" ] || die "нет файла hosts: $hosts_src"
+  if [ -z "${HOSTS_FILE:-}" ] && [ ! -f "$hosts_src" ]; then
+    die "ожидался обычный файл $hosts_src"
+  fi
 fi
 [ -f "$DEST/local-zones.txt" ] || die "нет $DEST/local-zones.txt"
 
@@ -302,6 +336,12 @@ if [ -e "$params_pending" ] || [ -L "$params_pending" ]; then
 fi
 mv -- "$backup" "$DEST/" || die "не удалось опубликовать снимок параметров"
 params_owned=1
+
+if [ "$use_requested_hosts" -eq 1 ]; then
+  hosts_src=$config_stage/request-hosts
+  cat <&8 > "$hosts_src"
+fi
+if [ -n "$request_id" ]; then exec 8<&-; fi
 
 sed -E \
   -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
@@ -356,6 +396,12 @@ chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"
 } > "$state_stage/.params-applied"
 
+if [ "$record_request" -eq 1 ]; then
+  printf '%s\n' "$request_id" > "$params_pending/next-request"
+  if [ "$operation" != --await-start ]; then
+    cp -p -- "$params_pending/next-request" "$state_stage/.params-request-applied"
+  fi
+fi
 if [ "$operation" = --await-start ]; then
   : > "$params_pending/startup"
   cp -p -- "$state_stage/.params-applied" "$params_pending/next-params"

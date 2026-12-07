@@ -3,7 +3,7 @@
 # Использование:
 #   docker/mosdns-docker.sh render [--force] [--params FILE]
 #   docker/mosdns-docker.sh config [--bridge] [--params FILE]
-#   docker/mosdns-docker.sh up [--bridge|--macvlan] [--params FILE]
+#   docker/mosdns-docker.sh up [--force] [--bridge|--macvlan] [--params FILE]
 #   docker/mosdns-docker.sh down|logs [--params FILE]
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
@@ -169,6 +169,24 @@ render_tree() {
   msg "конфигурация Docker: $data/config (списки $data/lists, кеш $data/cache)"
 }
 
+stage_startup_request() (
+  local state=$1 request kind=existing
+  if [ -n "${HOSTS_FILE:-}" ]; then
+    [ -r "$HOSTS_FILE" ] || fail "нет файла hosts: $HOSTS_FILE"
+    kind=hosts
+  fi
+  request=$(mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
+  trap 'rm -f -- "$request"' EXIT
+  {
+    printf '%s %s\n' "${request##*.}" "$kind"
+    if [ "$kind" = hosts ]; then cat -- "$HOSTS_FILE"; fi
+  } > "$request"
+  case "$OSTYPE" in
+    darwin*) mv -fh -- "$request" "$state/.params-request" ;;
+    *) mv -fT -- "$request" "$state/.params-request" ;;
+  esac
+)
+
 usage() {
   sed -n '2,7p' "$0" >&2
   exit 2
@@ -206,19 +224,20 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     up)
       load_and_derive
-      data=$(data_root)
-      mkdir -p "$data/config" "$data/lists" "$data/cache"
-      if [ ! -f "$data/config/config.yaml" ] || [ "$FORCE_RENDER" = 1 ]; then
-        FORCE_RENDER=1
-        render_tree
-      fi
       if [ "$DOCKER_NETWORK" = macvlan ] && [ ! -e "/sys/class/net/$DOCKER_PARENT" ]; then
         fail "нет интерфейса $DOCKER_PARENT для macvlan. Задайте DOCKER_PARENT или BRIDGE и VLAN_TAG"
+      fi
+      data=$(data_root)
+      mkdir -p "$data/config" "$data/lists" "$data/cache"
+      compose_up=(up -d --build)
+      if [ ! -f "$data/config/config.yaml" ] || [ "$FORCE_RENDER" = 1 ]; then
+        stage_startup_request "$data/cache"
+        compose_up+=(--force-recreate)
       fi
       env_file=$(mktemp)
       trap 'rm -f "$env_file"' EXIT
       write_env "$env_file"
-      run_compose "$env_file" up -d --build
+      run_compose "$env_file" "${compose_up[@]}"
       ;;
     down)
       load_and_derive

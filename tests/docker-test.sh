@@ -329,6 +329,92 @@ MOSDNS_REPO=$ROOT MOSDNS_DEST=$bad/config MOSDNS_LISTS_DIR=$bad/lists \
   MOSDNS_STATE_DIR=$bad/cache MOSDNS_APPLY_PARAMS=never \
   "$ROOT/docker/apply-params.sh" || fail "отклонён корректный loopback API в одинарных кавычках"
 
+# up оставляет рабочие файлы контейнеру и передаёт запрос отдельно от отметки применения.
+(
+  startup=$WORK/startup
+  startup_params=$WORK/startup.env
+  input="$WORK/custom hosts.txt"
+  printf '%s\r\n' 'dns.home.arpa 10.1.2.10' 'custom.home.arpa 10.1.2.42' '#lan: custom.lan 10.1.2.42' > "$input"
+  cp "$WORK/params.env" "$startup_params"
+  printf 'HOSTS_FILE="%s"\n' "$input" >> "$startup_params"
+  mkdir "$WORK/up-mock"
+  cat > "$WORK/up-mock/docker" <<'SH'
+#!/bin/sh
+case "$1" in
+  info) exit 0 ;;
+  compose) printf '%s\n' "$*" >> "$DOCKER_UP_CALLS"; exit 23 ;;
+esac
+exit 1
+SH
+  chmod +x "$WORK/up-mock/docker"
+  startup_up() {
+    local status=0
+    PATH="$WORK/up-mock:$PATH" DOCKER_UP_CALLS="$WORK/up-calls" MOSDNS_DOCKER_DATA=$startup \
+      "$ROOT/docker/mosdns-docker.sh" up --bridge --params "$startup_params" "$@" || status=$?
+    [ "$status" -eq 23 ] || fail "up не передал управление подставному Compose"
+  }
+  startup_apply() {
+    local mode=$1
+    shift
+    MOSDNS_REPO=$ROOT MOSDNS_DEST=$startup/config MOSDNS_LISTS_DIR=$startup/lists \
+      MOSDNS_STATE_DIR=$startup/cache MOSDNS_APPLY_PARAMS=$mode \
+      VM_IP=10.1.2.53 GATEWAY=10.1.2.1 LOCAL_DNS=192.0.2.1 PTR_NETS=10.1.2.0/24 \
+      BLOCK_AAAA=yes ENABLE_LAN_ZONE=yes "$ROOT/docker/apply-params.sh" "$@"
+  }
+
+  startup_up
+  request=$startup/cache/.params-request
+  applied=$startup/cache/.params-applied
+  receipt=$startup/cache/.params-request-applied
+  [ ! -e "$startup/config/config.yaml" ] && [ ! -e "$applied" ] || fail "up изменил конфигурацию до запуска"
+  read -r first_id kind < "$request"
+  [ "$kind" = hosts ] || fail "up не передал пользовательский hosts"
+  tail -n +2 "$request" | cmp - "$input"
+  grep -q ' up .* --force-recreate$' "$WORK/up-calls" || fail "первый up не запросил запуск"
+
+  if [ "$(uname -s)" = Linux ] && command -v flock >/dev/null 2>&1; then
+    if startup_apply invalid --await-start > "$WORK/startup-invalid-mode.log" 2>&1; then
+      fail "ожидающий запрос скрыл неверный режим применения"
+    fi
+    grep -Fq 'MOSDNS_APPLY_PARAMS должен быть once, always или never' "$WORK/startup-invalid-mode.log"
+    startup_apply once --await-start
+    [ ! -e "$applied" ] || fail "запрос подтверждён до запуска"
+    grep -Fxq 'custom.lan 10.1.2.42 #lan' "$startup/config/hosts-home.txt"
+    grep -Fxq 'dns.home.arpa 10.1.2.53' "$startup/config/hosts-home.txt"
+    startup_apply once --recover
+    [ ! -e "$applied" ] && [ ! -e "$receipt" ] || fail "откат подтвердил запрос"
+    startup_apply once --await-start
+    startup_apply once --accept-start
+    grep -Fxq "$first_id" "$receipt"
+    printf '%s\n' 'operator.home.arpa 10.1.2.43' >> "$startup/config/hosts-home.txt"
+    startup_apply always --await-start
+    startup_apply always --accept-start
+    grep -Fxq 'operator.home.arpa 10.1.2.43' "$startup/config/hosts-home.txt" \
+      || fail "повторный старт заново импортировал hosts"
+    rm -- "$applied"
+    startup_apply once --await-start
+    startup_apply once --accept-start
+    grep -Fxq 'operator.home.arpa 10.1.2.43' "$startup/config/hosts-home.txt" \
+      || fail "удаление отметки параметров привело к повторному импорту hosts"
+  else
+    startup_apply always
+  fi
+
+  cp "$startup/config/hosts-home.txt" "$WORK/startup-hosts-before"
+  cp "$applied" "$WORK/startup-marker-before"
+  startup_up
+  read -r same_id kind < "$request"
+  [ "$same_id" = "$first_id" ] || fail "повторный up заменил запрос"
+  tail -n 1 "$WORK/up-calls" | grep -q ' up -d --build$' || fail "обычный up запросил повторное создание контейнера"
+  startup_up --force
+  read -r forced_id kind < "$request"
+  [ "$forced_id" != "$first_id" ] && [ "$kind" = hosts ] || fail "up --force не подготовил новый запрос"
+  tail -n 1 "$WORK/up-calls" | grep -q ' up .* --force-recreate$' || fail "up --force не запросил повторное создание"
+  cmp "$WORK/startup-hosts-before" "$startup/config/hosts-home.txt"
+  cmp "$WORK/startup-marker-before" "$applied"
+)
+ok "up передаёт запрос настроек контейнеру для подтверждения после запуска"
+
 # --- docker compose config ----------------------------------------------------
 compose_bin=$WORK/compose-bin
 mkdir -p "$compose_bin"
