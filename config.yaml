@@ -139,7 +139,19 @@ plugins:
       dump_file: state/public-cache.dump
       dump_interval: 3600
 
+  - tag: cache_servfail
+    type: cache
+    args:
+      size: 1024
+
   # ---------- вспомогательные sequence ----------
+  - tag: seq_ad_ptr          # PTR из ad-зон -> AD DNS (при недоступности AD — SERVFAIL)
+    type: sequence
+    args:
+      - exec: $forward_ad
+      - matches: "!has_resp"
+        exec: reject 2
+
   - tag: seq_local_ptr
     type: sequence
     args:
@@ -148,9 +160,7 @@ plugins:
         exec: accept
       # локальной записи нет: обратная зона из ad-zones.txt -> AD DNS, иначе NXDOMAIN
       - matches: qname $ad_zones
-        exec: $forward_ad
-      - matches: has_resp
-        exec: accept
+        exec: goto seq_ad_ptr
       - exec: reject 3
 
   - tag: seq_private_ptr
@@ -159,14 +169,6 @@ plugins:
       - exec: $forward_local
       - matches: "!has_resp"
         exec: reject 3
-
-  - tag: seq_ad_ptr          # PTR из ad-зон вне ptr-nets (прочие сегменты AD) -> AD DNS
-    type: sequence
-    args:
-      - exec: $forward_ad
-      - matches: has_resp
-        exec: accept
-      - exec: reject 3
 
   - tag: seq_ad_zone
     type: sequence
@@ -250,29 +252,45 @@ plugins:
           - resp_ip $geoip_ru
         exec: $recheck_ru
 
-  # Итоговый SERVFAIL кешируется только после отказа цепочки резолверов.
-  - tag: seq_resolution_failure
+  # Итоговый SERVFAIL кешируется отдельно на 5 с, чтобы не перезаписывать lazy-кеш cache_main.
+  - tag: seq_servfail_lookup
     type: sequence
     args:
+      - exec: $cache_servfail
+
+  - tag: seq_servfail_store
+    type: sequence
+    args:
+      - exec: $cache_servfail
+      - matches: has_resp
+        exec: accept
       - exec: reject 2
 
-  - tag: public_resolve
-    type: fallback
-    args:
-      primary: seq_upstream_resolve
-      secondary: seq_resolution_failure
-      threshold: 5000
-
   # Кешируем ответы апстримов до применения IP-фильтра в main.
-  - tag: seq_public_resolve
+  - tag: seq_public_cached
     type: sequence
     args:
       - exec: $cache_main
       - matches: has_resp
         exec: accept
-      - exec: $public_resolve
+      - exec: $seq_upstream_resolve
       - matches: has_resp
         exec: ttl 60-86400
+
+  - tag: public_resolve
+    type: fallback
+    args:
+      primary: seq_public_cached
+      secondary: seq_servfail_store
+      threshold: 6500
+
+  - tag: seq_public_resolve
+    type: sequence
+    args:
+      - exec: $seq_servfail_lookup
+      - matches: has_resp
+        exec: accept
+      - exec: $public_resolve
 
   # ---------- главная цепочка ----------
   - tag: main
