@@ -34,7 +34,8 @@ cat > "$WORK/bin/qm" <<'SH'
 printf 'qm %s\n' "$*" >> "$MOCK_PVE_CALLS"
 case "$1" in
   config)
-    if [ "$2" = 9053 ]; then printf 'template: 1\n'
+    if [ "${MOCK_VM_IMPORT_FAILURE:-0}" = 1 ]; then printf 'unused0: local-lvm:vm-%s-disk-0\n' "$2"
+    elif [ "$2" = 9053 ]; then printf 'template: 1\n'
     else printf 'net0: virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=10\n'; fi ;;
   status) exit 1 ;;
   clone)
@@ -46,11 +47,22 @@ case "$1" in
     [ "${MOCK_VM_CREATE_FAILURE:-0}" = 0 ] || exit 1
     if [ -n "${MOCK_TEMPLATE_CREATE_HOOK:-}" ]; then sh "$MOCK_TEMPLATE_CREATE_HOOK"; fi ;;
   start) [ "${MOCK_VM_START_FAILURE:-0}" = 0 ] ;;
+  importdisk) [ "${MOCK_VM_IMPORT_FAILURE:-0}" = 1 ] ;;
   set)
     if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi
-    if [ "$3" = --virtio0 ] && [ -n "${MOCK_IMPORTED_IMAGE:-}" ]; then
-      image=${4#*,import-from=}
-      cp "${image%,discard=on}" "$MOCK_IMPORTED_IMAGE"
+    if [ "$3" = --virtio0 ]; then
+      case "$4" in
+        *,import-from=/*,discard=on)
+          if [ "${MOCK_VM_IMPORT_FAILURE:-0}" = 1 ]; then
+            printf 'mock PVE: disk import failed\n' >&2
+            exit 43
+          fi
+          if [ -n "${MOCK_IMPORTED_IMAGE:-}" ]; then
+            image=${4#*,import-from=}
+            cp "${image%,discard=on}" "$MOCK_IMPORTED_IMAGE"
+          fi ;;
+        *,import-from=*) printf 'mock PVE: import-from requires an absolute path\n' >&2; exit 44 ;;
+      esac
     fi ;;
   template) ;;
   *) exit 2 ;;
@@ -165,6 +177,27 @@ for failure in MOCK_VM_CREATE_FAILURE MOCK_TEMPLATE_CONFIG_FAILURE; do
   if grep -q '^qm template ' "$WORK/$failure.calls"; then fail "создан неполный шаблон"; fi
   if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет"; fi
 done
+
+import_status=0
+MOCK_VM_IMPORT_FAILURE=1 WORKDIR="$WORK/cache" MOCK_PVE_CALLS="$WORK/import-failure.calls" \
+  "$ROOT/build-template.sh" --vmid 9063 --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub" \
+  > "$WORK/import-failure.log" 2>&1 || import_status=$?
+[ "$import_status" -eq 43 ] || fail "сборка не сохранила исходный код ошибки импорта: $import_status"
+grep -Fxq 'mock PVE: disk import failed' "$WORK/import-failure.log" || fail "исходная ошибка импорта потеряна"
+if grep -Eq '^qm (importdisk |template |set 9063 --ide2 )' "$WORK/import-failure.calls"; then
+  fail "сборка продолжилась после ошибки импорта"
+fi
+if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет после ошибки импорта"; fi
+[ ! -e "$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9063.yaml" ] || fail "после ошибки импорта опубликован сниппет"
+
+(
+  cd "$WORK"
+  WORKDIR='relative cache' MOCK_PVE_CALLS="$WORK/relative-cache.calls" \
+    "$ROOT/build-template.sh" --vmid 9064 --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
+) > "$WORK/relative-cache.log" 2>&1 || fail "сборка с относительным WORKDIR не импортировала образ"
+work_absolute=$(cd "$WORK" && pwd -P)
+grep -Fq -- "import-from=$work_absolute/relative cache/" "$WORK/relative-cache.calls" \
+  || fail "Proxmox не получил абсолютный путь к файлу в кэше"
 
 # Вторая сборка публикует тот же релиз с новой контрольной суммой,
 # пока первая находится между проверкой образа и его импортом.

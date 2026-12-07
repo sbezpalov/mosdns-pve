@@ -41,6 +41,11 @@ validate_params
   || fail "ALPINE_BRANCH должен быть latest-stable или vX.Y"
 [ "$ALPINE_ARCH" = x86_64 ] || fail "для шаблона PVE поддерживается ALPINE_ARCH=x86_64"
 [[ $DISK_SIZE =~ ^[1-9][0-9]*[KMGT]$ ]] || fail "DISK_SIZE должен быть размером в формате 2G"
+[ -n "$WORKDIR" ] || fail "WORKDIR должен указывать каталог кэша"
+if [[ $WORKDIR != /* ]]; then
+  WORKDIR="$(pwd -P)/$WORKDIR"
+  [[ $WORKDIR != *,* ]] || fail "абсолютный путь WORKDIR не должен содержать запятые"
+fi
 
 SNIPPET_NAME="mosdns-user-data-template-$VMID.yaml"
 resize=1
@@ -146,17 +151,7 @@ run qm create "$VMID" \
   --onboot 0
 
 msg "импорт диска (virtio) и изменение размера до $DISK_SIZE"
-if [ "$DRY_RUN" = 1 ]; then
-  run qm set "$VMID" --virtio0 "$STORAGE:0,import-from=$IMG,discard=on"
-else
-  if ! qm set "$VMID" --virtio0 "$STORAGE:0,import-from=$IMG,discard=on"; then
-    warn "import-from не поддерживается этой версией PVE — используется qm importdisk"
-    qm importdisk "$VMID" "$IMG" "$STORAGE"
-    vol=$(qm config "$VMID" | awk -F': ' '/^unused0:/{print $2}')
-    [ -n "$vol" ] || fail "после qm importdisk не найден диск unused0"
-    qm set "$VMID" --virtio0 "$vol,discard=on"
-  fi
-fi
+run qm set "$VMID" --virtio0 "$STORAGE:0,import-from=$IMG,discard=on"
 
 if [ "$resize" -eq 1 ]; then
   run qm disk resize "$VMID" virtio0 "$DISK_SIZE" || run qm resize "$VMID" virtio0 "$DISK_SIZE"
