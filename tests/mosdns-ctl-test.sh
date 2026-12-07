@@ -3,7 +3,23 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
-trap 'rm -rf -- "$WORK"' EXIT
+listener_pid=
+stop_listener() {
+  if [ -n "$listener_pid" ]; then
+    kill "$listener_pid" 2>/dev/null || true
+    wait "$listener_pid" 2>/dev/null || true
+    listener_pid=
+  fi
+}
+cleanup() {
+  stop_listener
+  rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin"
 
 cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
@@ -23,6 +39,15 @@ cat > "$WORK/bin/dig" <<'SH'
 [ "$6" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$6" != "${TRIAL_PORT:-15353}" ]; then
   [ "$6" = "$EXPECTED_LIVE_PORT" ] && [ "$7" = "@10.10.10.53" ] || exit 1
+fi
+if [ -n "${COLLISION_DIR:-}" ]; then
+  : > "$COLLISION_DIR/start"
+  i=0
+  while [ ! -f "$COLLISION_DIR/ready" ] && [ "$i" -lt 50 ]; do
+    "$REAL_SLEEP" 0.1
+    i=$((i + 1))
+  done
+  [ -f "$COLLISION_DIR/ready" ] || exit 1
 fi
 printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
 SH
@@ -119,5 +144,56 @@ plugins:
 YAML
   [ "$(dns_probe_endpoint)" = "::1 15453" ]
 )
+
+port_collision() {
+  local phase=$1 collision_dir="$WORK/$1" port trigger=
+  mkdir -p "$collision_dir"
+  # dig имитирует ответ стороннего DNS на реально занятом UDP-порту.
+  python3 - "$collision_dir" "$phase" <<'PY' &
+import socket
+import sys
+import time
+from pathlib import Path
+
+state = Path(sys.argv[1])
+phase = sys.argv[2]
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    if phase == "during":
+        listener.close()
+    (state / "port").write_text(str(port), encoding="ascii")
+    if phase == "before":
+        listener.recvfrom(512)
+
+if phase == "during":
+    while not (state / "start").exists():
+        time.sleep(0.02)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind(("127.0.0.1", port))
+        (state / "ready").touch()
+        listener.recvfrom(512)
+PY
+  listener_pid=$!
+  for _ in {1..50}; do
+    [ ! -s "$collision_dir/port" ] || break
+    "$REAL_SLEEP" 0.1
+  done
+  port=$(cat "$collision_dir/port")
+  if [ "$phase" = during ]; then trigger=$collision_dir; fi
+  if TRIAL_PORT=$port COLLISION_DIR=$trigger ctl check > "$collision_dir/check.log" 2>&1; then
+    printf 'Пробный запуск принял ответ стороннего DNS (%s).\n' "$phase" >&2
+    exit 1
+  fi
+  if ! grep -Fq "127.0.0.1:$port/udp недоступен" "$collision_dir/check.log"; then
+    cat "$collision_dir/check.log" >&2
+    exit 1
+  fi
+  stop_listener
+}
+port_collision before
+port_collision during
+if TRIAL_PORT=65535 ctl check > "$WORK/trial-port.log" 2>&1; then exit 1; fi
+grep -Fq 'TRIAL_PORT должен быть целым числом' "$WORK/trial-port.log"
 
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

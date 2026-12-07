@@ -7,6 +7,10 @@ WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 ORIGINAL_FOREIGN="$ROOT/tests/fixtures/forward-foreign-original.yaml"
 
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin"
+
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"

@@ -228,11 +228,42 @@ wait_for_config_dns() {
   wait_for_dns "${CHECK_PORT:-${endpoint##* }}" "$1" "${endpoint% *}"
 }
 
+# Проверяем, что пробный запуск может занять свои адреса и освободил их после
+# остановки. TCP на POSIX использует тот же SO_REUSEADDR, что и слушатели Go.
+trial_ports_free() {
+  python3 -B -X utf8 - "$1" "$2" <<'PY'
+import socket
+import sys
+
+dns, api = (int(arg) for arg in sys.argv[1:])
+for port, protocol, kind in (
+    (dns, "udp", socket.SOCK_DGRAM),
+    (dns, "tcp", socket.SOCK_STREAM),
+    (api, "tcp", socket.SOCK_STREAM),
+):
+    try:
+        with socket.socket(socket.AF_INET, kind) as sock:
+            if sys.platform == "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            elif kind == socket.SOCK_STREAM:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+            if kind == socket.SOCK_STREAM:
+                sock.listen(1)
+    except OSError as exc:
+        sys.exit(f"Пробный порт 127.0.0.1:{port}/{protocol} недоступен: {exc}")
+PY
+}
+
 # trial_start DIR — запускает mosdns на 127.0.0.1:$TRIAL_PORT с копией конфигурации
 # из DIR и проверяет, что сервер поднялся и отвечает. Возврат 0 — всё в порядке.
 trial_start() (
   dir=$1
   port=$TRIAL_PORT
+  case "$port" in
+    ''|0*|*[!0-9]*) die "TRIAL_PORT должен быть целым числом от 1 до 65534" ;;
+  esac
+  [ "${#port}" -le 5 ] && [ "$port" -le 65534 ] || die "TRIAL_PORT должен быть целым числом от 1 до 65534"
   api=$((port + 1))
   render_listener_config "$dir/config.yaml" "$port" "$api" > "$dir/config.trial.yaml" || exit 1
   grep -Fq "listen: \"127.0.0.1:$port\"" "$dir/config.trial.yaml" || {
@@ -243,9 +274,15 @@ trial_start() (
     log "не удалось переназначить api.http в пробной конфигурации"
     exit 1
   }
+  need_cmd python3
+  trial_ports_free "$port" "$api" || exit 1
   "$MOSDNS_BIN" start -c "$dir/config.trial.yaml" -d "$dir" > "$dir/trial.log" 2>&1 &
   pid=$!
-  trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+  stop_trial() {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  }
+  trap stop_trial EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   ok=0
@@ -266,4 +303,7 @@ trial_start() (
     tail -n 15 "$dir/trial.log" >&2 || true
     exit 1
   fi
+  stop_trial
+  trap - EXIT
+  trial_ports_free "$port" "$api"
 )
