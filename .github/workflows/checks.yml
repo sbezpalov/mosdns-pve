@@ -37,7 +37,7 @@ jobs:
             mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
             zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
             docker/mosdns-docker.sh docker/apply-params.sh docker/entrypoint.sh \
-            docker/mosdns-healthcheck.sh docker/mosdns-restart.sh
+            docker/mosdns-healthcheck.sh docker/mosdns-restart.sh docker/stock-config.sh
           for script in update-lists.sh vm/*.sh vm/openrc-mosdns vm/periodic-mosdns-update-lists \
             installer/remote/api-check.sh installer/remote/ct-prep.sh installer/remote/dns-check.sh \
             installer/remote/guest-upgrade.sh installer/remote/guest-verify.sh \
@@ -46,7 +46,7 @@ jobs:
             mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
             zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
             docker/apply-params.sh docker/entrypoint.sh docker/mosdns-healthcheck.sh \
-            docker/mosdns-restart.sh; do
+            docker/mosdns-restart.sh docker/stock-config.sh; do
             sh -n "$script"
           done
       - name: Check YAML files

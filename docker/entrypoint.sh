@@ -28,6 +28,8 @@ export MOSDNS_BIN=/usr/local/bin/mosdns
 . "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
 # shellcheck source=installer/remote/api-check.sh
 . /usr/local/lib/mosdns/api-check.sh
+# shellcheck source=docker/stock-config.sh
+. /usr/local/lib/mosdns/stock-config.sh
 
 interval=${UPDATE_LISTS_INTERVAL:-86400}
 case "$interval" in
@@ -49,10 +51,10 @@ if [ -f "$MOSDNS_DIR/.mosdns-params.pending/startup" ]; then params_waiting=1; f
 
 rollback_startup_params() {
   log 'новые параметры Docker не прошли проверку запуска, восстанавливаем прежние'
-  /usr/local/sbin/mosdns-apply-params --recover
+  /usr/local/sbin/mosdns-apply-params --recover || die 'не удалось восстановить параметры Docker'
   params_waiting=0
   if [ ! -s "$MOSDNS_DIR/generated/ptr-home.txt" ]; then
-    /usr/local/sbin/mosdns-ctl gen-ptr
+    /usr/local/sbin/mosdns-ctl gen-ptr || die 'не удалось восстановить PTR'
   fi
 }
 
@@ -60,6 +62,36 @@ if ! /usr/local/sbin/mosdns-ctl gen-ptr; then
   [ "$params_waiting" -eq 1 ] || die 'не удалось построить PTR'
   rollback_startup_params
 fi
+
+stock_waiting=0
+rollback_stock_config() {
+  restore_pending_kit || die "не удалось восстановить конфигурацию Docker из $kit_pending"
+  stock_waiting=0
+  recovered_kit=1
+}
+
+if [ "${MOSDNS_APPLY_PARAMS:-once}" != never ] && [ "$recovered_kit" -eq 0 ] &&
+  try_lock_kit_publication && [ ! -e "$kit_pending" ] && [ ! -L "$kit_pending" ]; then
+  stock_status=0
+  publish_stock_config "$kit_pending" || stock_status=$?
+  case "$stock_status" in
+    0) stock_waiting=1 ;;
+    1) ;;
+    *)
+      log 'не удалось записать штатную конфигурацию Docker'
+      if [ -d "$kit_pending" ]; then rollback_stock_config; fi ;;
+  esac
+fi
+if [ "$stock_waiting" -eq 0 ] && [ "$recovered_kit" -eq 0 ]; then exec 6>&-; fi
+
+rollback_startup_changes() {
+  [ "$stock_waiting" -eq 1 ] || [ "$params_waiting" -eq 1 ] || return 1
+  if [ "$stock_waiting" -eq 1 ]; then
+    log 'штатная конфигурация Docker не прошла проверку запуска, восстанавливаем прежнюю'
+    rollback_stock_config
+  fi
+  if [ "$params_waiting" -eq 1 ]; then rollback_startup_params; fi
+}
 
 pidfile=${MOSDNS_PIDFILE:-/run/mosdns/mosdns.pid}
 runtime_config_dir=$(mktemp -d "$(dirname -- "$pidfile")/.mosdns-config.XXXXXX")
@@ -183,28 +215,31 @@ verify_startup() {
 while :; do
   lock_startup || die "не удалось получить блокировку запуска"
   # Снимок, восстановленный перед подстановкой параметров, повторно не применяем.
-  if [ "$recovered_kit" -eq 0 ]; then recover_kit_for_start : retain; fi
+  if [ "$recovered_kit" -eq 0 ] && [ "$stock_waiting" -eq 0 ]; then recover_kit_for_start : retain; fi
   if [ "$params_waiting" -eq 0 ]; then /usr/local/sbin/mosdns-apply-params --recover; fi
   if [ "$recovered_lists" -eq 0 ]; then recover_lists_for_start retain; fi
   if ! prepare_mosdns_start; then
-    [ "$params_waiting" -eq 1 ] || die 'не удалось подготовить запуск mosdns'
-    rollback_startup_params
+    rollback_startup_changes || die 'не удалось подготовить запуск mosdns'
     continue
   fi
   recovery_pending=$((recovered_kit + recovered_lists))
-  if [ "$params_waiting" -eq 1 ] || [ "$recovery_pending" -gt 0 ]; then
+  if [ "$params_waiting" -eq 1 ] || [ "$stock_waiting" -eq 1 ] || [ "$recovery_pending" -gt 0 ]; then
     start_check=$(mktemp -d "$runtime_config_dir/.start.XXXXXX")
     start_mosdns --ready-file "$start_check/loaded"
     if verify_startup "$start_check/loaded" &&
       { [ "$params_waiting" -eq 0 ] || /usr/local/sbin/mosdns-apply-params --accept-start; }; then
       params_waiting=0
+      if [ "$stock_waiting" -eq 1 ]; then
+        retire_pending_kit || die "не удалось убрать снимок $kit_pending"
+        stock_waiting=0
+        log 'штатная конфигурация Docker обновлена и проверена'
+      fi
       if [ "$recovery_pending" -gt 0 ]; then retire_startup_recovery; fi
     else
       stop_mosdns
       rm -f -- "$pidfile"
-      if [ "$params_waiting" -eq 1 ]; then
+      if rollback_startup_changes; then
         rm -rf -- "$start_check"
-        rollback_startup_params
         continue
       fi
       log 'запуск Docker не подтвердил восстановление, снимки сохранены'

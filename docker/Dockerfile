@@ -53,6 +53,7 @@ COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
 COPY installer/remote/api-check.sh /usr/local/lib/mosdns/api-check.sh
+COPY docker/stock-config.sh /usr/local/lib/mosdns/stock-config.sh
 COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py
 COPY vm/start-mosdns.py /usr/local/lib/mosdns/start-mosdns.py
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py

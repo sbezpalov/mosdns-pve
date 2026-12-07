@@ -21,10 +21,11 @@ shellcheck -x \
   "$ROOT/docker/mosdns-docker.sh" \
   "$ROOT/docker/apply-params.sh" \
   "$ROOT/docker/entrypoint.sh" \
+  "$ROOT/docker/stock-config.sh" \
   "$ROOT/docker/mosdns-healthcheck.sh" \
   "$ROOT/docker/mosdns-restart.sh" \
   "$ROOT/tests/docker-test.sh"
-for script in apply-params.sh entrypoint.sh mosdns-healthcheck.sh mosdns-restart.sh; do
+for script in apply-params.sh entrypoint.sh stock-config.sh mosdns-healthcheck.sh mosdns-restart.sh; do
   sh -n "$ROOT/docker/$script"
 done
 ok "shellcheck и sh -n"
@@ -629,6 +630,75 @@ wait_smoke() {
   fail "контейнер не прошёл healthcheck"
 }
 wait_smoke
+
+# Штатная пара обновляется вместе, откатывается при ошибке запуска и сохраняет правки оператора.
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cp conf.d/forward-ad.yaml conf.d/smoke-previous-ad.yaml
+sed 's@conf[.]d/forward-ad[.]yaml@conf.d/smoke-previous-ad.yaml@' config.yaml > /tmp/previous-stock-config.yaml
+cp conf.d/forward-foreign.yaml /tmp/previous-stock-foreign.yaml
+printf '\n# previous stock foreign\n' >> /tmp/previous-stock-foreign.yaml
+cp /tmp/previous-stock-config.yaml config.yaml
+cp /tmp/previous-stock-foreign.yaml conf.d/forward-foreign.yaml
+main=$(sha256sum < config.yaml)
+foreign=$(sha256sum < conf.d/forward-foreign.yaml)
+printf '%s %s\n' "${main%% *}" "${foreign%% *}" > .mosdns-stock-config
+cp .mosdns-stock-config /tmp/previous-stock-marker
+cp conf.d/forward-ad.yaml /tmp/stock-forward-ad.yaml
+cat > conf.d/forward-ad.yaml <<'YAML'
+plugins:
+  - tag: stock_candidate_failure
+    type: unsupported_validation_fixture
+YAML
+SH
+"${DOCKER[@]}" restart "$name" >/dev/null
+wait_smoke
+stock_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
+grep -Fq 'штатная конфигурация Docker не прошла проверку запуска' <<< "$stock_logs" || fail "штатная пара не прошла через проверку запуска"
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cmp /tmp/previous-stock-config.yaml config.yaml
+cmp /tmp/previous-stock-foreign.yaml conf.d/forward-foreign.yaml
+cmp /tmp/previous-stock-marker .mosdns-stock-config
+test ! -e .mosdns-upgrade.pending
+mv -f /tmp/stock-forward-ad.yaml conf.d/forward-ad.yaml
+printf '\n# operator edit\n' >> conf.d/forward-foreign.yaml
+cp conf.d/forward-foreign.yaml /tmp/stock-operator-foreign.yaml
+SH
+"${DOCKER[@]}" restart "$name" >/dev/null
+wait_smoke
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cmp /tmp/previous-stock-config.yaml config.yaml
+cmp /tmp/stock-operator-foreign.yaml conf.d/forward-foreign.yaml
+cmp /tmp/previous-stock-marker .mosdns-stock-config
+mv -f conf.d/forward-foreign.yaml conf.d/smoke-previous-foreign.yaml
+cp /tmp/previous-stock-foreign.yaml conf.d/smoke-previous-foreign.yaml
+ln -s smoke-previous-foreign.yaml conf.d/forward-foreign.yaml
+SH
+"${DOCKER[@]}" restart "$name" >/dev/null
+wait_smoke
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cmp /tmp/previous-stock-config.yaml config.yaml
+test -L conf.d/forward-foreign.yaml
+cmp /tmp/previous-stock-foreign.yaml conf.d/forward-foreign.yaml
+rm conf.d/forward-foreign.yaml
+mv conf.d/smoke-previous-foreign.yaml conf.d/forward-foreign.yaml
+chmod 0640 conf.d/forward-foreign.yaml
+SH
+"${DOCKER[@]}" restart "$name" >/dev/null
+wait_smoke
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+. /usr/local/lib/mosdns/stock-config.sh
+cd /etc/mosdns
+cmp "$MOSDNS_SEED/config.yaml" config.yaml
+cmp "$MOSDNS_SEED/conf.d/forward-foreign.yaml" conf.d/forward-foreign.yaml
+test "$(cat .mosdns-stock-config)" = "$(stock_config_pair "$MOSDNS_SEED")"
+test "$(stat -c '%a' conf.d/forward-foreign.yaml)" = 640
+test ! -e .mosdns-upgrade.pending
+SH
+ok "Docker обновляет штатную пару, откатывает нерабочую и сохраняет правки и ссылки"
 
 # Ошибка загрузки с новым шаблоном запускает сервис с предыдущей политикой.
 "${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
