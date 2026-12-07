@@ -172,6 +172,8 @@ grep -Fq 'addr: tcp://192.0.2.2' "$WORK/forward" || fail "потерян вто�
 grep -Fxq '198.51.100.0/24' <<< "$(extract /etc/mosdns/ptr-nets.txt)" || fail "потеряна PTR-сеть из --params"
 extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" - \
   || fail "потеряна политика AAAA из --params"
+extract /usr/local/lib/mosdns/prepare-cache.py | cmp "$ROOT/vm/prepare-cache.py" - \
+  || fail "в cloud-init нет скрипта подготовки DNS-кеша"
 grep -Eq '^wb\.lan[[:space:]]' <<< "$(extract /etc/mosdns/hosts-home.txt)" || fail "не включена зона .lan из --params"
 
 printf 'custom.home.arpa 198.51.100.7\n' > "$WORK/custom-hosts"

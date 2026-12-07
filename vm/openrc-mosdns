@@ -36,6 +36,7 @@ start_pre() {
 		/usr/local/sbin/mosdns-ctl gen-ptr || return 1
 	fi
 	if [ ! -e /etc/mosdns/state ]; then
-		ln -sfn /var/lib/mosdns /etc/mosdns/state
+		ln -sfn /var/lib/mosdns /etc/mosdns/state || return 1
 	fi
+	python3 -B /usr/local/lib/mosdns/prepare-cache.py /etc/mosdns
 }

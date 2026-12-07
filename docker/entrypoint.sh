@@ -118,6 +118,7 @@ printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 
 while [ "$stop" -eq 0 ]; do
   recover_lists_before_start
+  python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR"
   /usr/local/bin/mosdns start -c /etc/mosdns/config.yaml -d /etc/mosdns &
   child=$!
   printf '%s\n' "$child" > "$pidfile.tmp"

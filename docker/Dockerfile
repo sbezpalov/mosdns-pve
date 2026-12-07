@@ -52,6 +52,7 @@ COPY mosdns/*.txt /usr/local/share/mosdns-seed/
 COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
+COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py
 COPY vm/threat-feeds.py /usr/local/lib/mosdns/threat-feeds.py
 COPY vm/inco-enterprise-ca.pem /usr/local/lib/mosdns/inco-enterprise-ca.pem

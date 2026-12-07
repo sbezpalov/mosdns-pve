@@ -211,6 +211,10 @@ for req in \
   "$SRC/mosdns/lists/threat-ips.txt"; do
   [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
 done
+cache_helper="$SRC/vm/prepare-cache.py"
+if [ ! -r "$cache_helper" ] && grep -Fq '/usr/local/lib/mosdns/prepare-cache.py' "$SRC/vm/openrc-mosdns"; then
+  die "в источнике отсутствует обязательный файл: $cache_helper"
+fi
 
 # План опирается на текущие файлы и применяется под той же блокировкой.
 if [ "$dry_run" -eq 0 ]; then
@@ -321,6 +325,9 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|sys)
 
 # Системные компоненты комплекта
 add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" sys
+if [ -r "$cache_helper" ]; then
+  add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" sys
+fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys
 add_plan always 0644 "$SRC/vm/inco-enterprise-ca.pem"        "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" sys

@@ -105,6 +105,7 @@ grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "dry
 upgrade --from "$ROOT"
 cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "mosdns-ctl не обновлён"
 cmp -s "$ROOT/update-lists.sh" "$MOSDNS_SBIN_DIR/mosdns-update-lists" || fail "mosdns-update-lists не обновлён"
+cmp -s "$ROOT/vm/prepare-cache.py" "$MOSDNS_LIB_DIR/prepare-cache.py" || fail "prepare-cache.py не установлен"
 cmp -s "$ROOT/vm/threat-feeds.py" "$MOSDNS_LIB_DIR/threat-feeds.py" || fail "threat-feeds.py не добавлен"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "inco-enterprise-ca.pem не добавлен"
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "mosdns-upgrade не установлен"
@@ -153,6 +154,15 @@ setup_vm
 mkdir -p "$WORK/archive-stage/mosdns-pve-main"
 cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" \
   "$WORK/archive-stage/mosdns-pve-main/"
+staged_vm="$WORK/archive-stage/mosdns-pve-main/vm"
+rm -f -- "$staged_vm/prepare-cache.py"
+if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missing-cache-helper.log" 2>&1; then
+  fail "принят комплект со службой OpenRC без нужного ей скрипта"
+fi
+grep -Fq 'prepare-cache.py' "$WORK/missing-cache-helper.log" || fail "нет диагностики отсутствующего скрипта"
+sed '/python3 -B .*prepare-cache.py/d' "$ROOT/vm/openrc-mosdns" > "$staged_vm/openrc-mosdns"
+upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run >/dev/null
+cp "$ROOT/vm/openrc-mosdns" "$ROOT/vm/prepare-cache.py" "$staged_vm/"
 tar -czf "$WORK/kit.tar.gz" -C "$WORK/archive-stage" mosdns-pve-main
 good_sha=$(sha256sum "$WORK/kit.tar.gz" | awk '{print $1}')
 

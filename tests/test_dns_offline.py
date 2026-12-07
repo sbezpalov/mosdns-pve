@@ -132,11 +132,14 @@ def api_get(port, route):
 
 
 @contextlib.contextmanager
-def router(binary, tree):
-    port = free_port()
-    api = free_port()
-    while api == port:
+def router(binary, tree, *, ports=None):
+    if ports is None:
+        port = free_port()
         api = free_port()
+        while api == port:
+            api = free_port()
+    else:
+        port, api = ports
     config = (ROOT / "config.yaml").read_text(encoding="utf-8")
     dns_listener = 'listen: "0.0.0.0:53"'
     api_listener = 'http: "127.0.0.1:9099"'
@@ -145,6 +148,7 @@ def router(binary, tree):
     config = config.replace(dns_listener, f'listen: "127.0.0.1:{port}"')
     config = config.replace(api_listener, f'http: "127.0.0.1:{api}"')
     (tree / "config.yaml").write_text(config, encoding="utf-8")
+    subprocess.run([sys.executable, "-B", ROOT / "vm/prepare-cache.py", tree], check=True)
     log_path = tree / "mosdns.log"
     with log_path.open("wb") as log:
         process = subprocess.Popen([binary, "start", "-c", "config.yaml"], cwd=tree, stdout=log, stderr=log)
@@ -154,6 +158,8 @@ def router(binary, tree):
                 break
             try:
                 ready = query(port, "probe.home.arpa") == (3, [])
+                if ready:
+                    api_get(api, "/metrics")
             except OSError:
                 ready = False
             if ready:
@@ -194,12 +200,15 @@ class RoutingTest(unittest.TestCase):
         (tree / "lists/threat-ips.txt").write_text("198.51.100.77/32\n", encoding="ascii")
         local = stack.enter_context(upstream({
             "ru.test": "192.0.2.10",
+            "change-route.test": "192.0.2.15",
             "bad.ru.test": "10.0.0.1",
             "fail.ru.test": 2,
             "geo.test": "192.0.2.30",
         }))
         foreign = stack.enter_context(upstream({
             "world.test": "203.0.113.20",
+            "ru.test": "203.0.113.28",
+            "change-route.test": "203.0.113.25",
             "bad.ru.test": "203.0.113.40",
             "fail.ru.test": "203.0.113.41",
             "geo.test": "198.18.0.20",
@@ -214,6 +223,7 @@ class RoutingTest(unittest.TestCase):
             "primary-no-aaaa.test": "192.0.2.90",
             "primary-timeout.test": "timeout",
         }))
+        cls.foreign_port = foreign
         dot = stack.enter_context(upstream({
             "primary-servfail.test": "192.0.2.91",
             "primary-refused.test": "192.0.2.92",
@@ -296,13 +306,13 @@ class RoutingTest(unittest.TestCase):
                 saved_cache = api_get(api, "/plugins/cache_main/dump")
             (tree / CACHE_DUMP).write_bytes(saved_cache)
             rules.write_text("198.51.100.77/32\n", encoding="ascii")
-            with router(self.binary, tree) as (port, api):
+            with router(self.binary, tree, ports=(port, api)):
                 self.assertEqual(query(port, "bad-ip.test"), (3, []))
                 self.assertEqual(self.cache_hits(api), 1)
                 saved_cache = api_get(api, "/plugins/cache_main/dump")
             (tree / CACHE_DUMP).write_bytes(saved_cache)
             rules.write_text("", encoding="ascii")
-            with router(self.binary, tree) as (port, api):
+            with router(self.binary, tree, ports=(port, api)):
                 self.assertEqual(query(port, "bad-ip.test"), (0, ["198.51.100.77"]))
                 self.assertEqual(self.cache_hits(api), 1)
 
@@ -315,9 +325,32 @@ class RoutingTest(unittest.TestCase):
                 saved_cache = api_get(api, "/plugins/cache_main/dump")
             (tree / CACHE_DUMP).write_bytes(saved_cache)
             zones.write_text("ad.test\n", encoding="ascii")
-            with router(self.binary, tree) as (port, api):
+            with router(self.binary, tree, ports=(port, api)):
                 self.assertEqual(query(port, "host.ad.test"), (0, ["192.0.2.77"]))
                 self.assertEqual(self.cache_hits(api), 0)
+
+    def test_changed_routes_invalidate_persisted_cache(self):
+        local_config = (self.tree / "conf.d/forward-local.yaml").read_text(encoding="utf-8")
+        changed_upstream = re.sub(r"127\.0\.0\.1:\d+", f"127.0.0.1:{self.foreign_port}", local_config)
+        for relative, before, after, name, old_answer, new_answer in (
+            ("extra-ru.txt", "", "change-route.test\n", "change-route.test", "203.0.113.25", "192.0.2.15"),
+            ("lists/ru-domains.txt", "change-route.test\n", "", "change-route.test", "192.0.2.15", "203.0.113.25"),
+            ("lists/geoip-ru.txt", "", "198.18.0.0/15\n", "geo.test", "198.18.0.20", "192.0.2.30"),
+            ("conf.d/forward-local.yaml", local_config, changed_upstream, "ru.test", "192.0.2.10", "203.0.113.28"),
+        ):
+            with self.subTest(file=relative), self.restart_fixture() as tree:
+                rules = tree / relative
+                rules.write_text(before, encoding="ascii")
+                with router(self.binary, tree) as (port, api):
+                    self.assertEqual(query(port, name), (0, [old_answer]))
+                    saved_cache = api_get(api, "/plugins/cache_main/dump")
+                (tree / CACHE_DUMP).write_bytes(saved_cache)
+                rules.write_text(after, encoding="ascii")
+                with router(self.binary, tree, ports=(port, api)):
+                    self.assertEqual(query(port, name), (0, [new_answer]))
+                    self.assertEqual(self.cache_hits(api), 0)
+                    self.assertEqual(query(port, name), (0, [new_answer]))
+                    self.assertEqual(self.cache_hits(api), 1)
 
     def test_foreign_fallback(self):
         for name, expected in {

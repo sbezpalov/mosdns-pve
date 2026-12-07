@@ -368,12 +368,14 @@ ok "smoke: DNS по UDP/TCP из соседнего контейнера и API 
 
 tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/1/status)
 [ "$tini_uid" = 10053 ] || fail "tini запущен от uid $tini_uid, ожидался 10053"
+cache_routes=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns/cache-routes.sha256)
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
   mkdir -m 0700 /etc/mosdns/lists/.update.fixture
   printf "pending\n" > /etc/mosdns/lists/.update.fixture/pending
   mkdir -m 0700 /etc/mosdns/lists/.pending
   cp -p /etc/mosdns/lists/*.txt /etc/mosdns/lists/.pending/
   printf "domain:interrupted.example\n" > /etc/mosdns/lists/ru-domains.txt
+  printf "\nlocal-route.example\n" >> /etc/mosdns/extra-ru.txt
 '
 mkdir -m 0700 "$WORK/ownership"
 printf 'operator\n' > "$WORK/ownership/file"
@@ -395,7 +397,11 @@ wait_smoke
   test ! -e /etc/mosdns/lists/.pending
   cmp /etc/mosdns/lists/ru-domains.txt /usr/local/share/mosdns-seed/lists/ru-domains.txt
 '
-ok "повторный запуск с закрытым каталогом списков, файлом оператора и восстановленным снимком"
+cache_after=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns/cache-routes.sha256)
+[ "$cache_after" != "$cache_routes" ] || fail "контейнер сохранил прежний отпечаток маршрутов"
+restart_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
+grep -Fq 'Сброшен сохранённый DNS-кэш' <<< "$restart_logs" || fail "контейнер загрузил кеш прежних маршрутов"
+ok "повторный запуск с восстановлением списков и сбросом кеша прежних маршрутов"
 
 # Штатная остановка должна прерывать уже выполняющуюся загрузку списка.
 slow_curl=$(cat <<'SH'
