@@ -1,6 +1,6 @@
 #!/bin/sh
 # Запросы внутрь LXC через pct. Запускается на узле PVE.
-# lxc-query.sh service|api|dns CTID [имя [IP]]
+# lxc-query.sh service|api|dns CTID [имя IP [udp|tcp]]
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
@@ -51,7 +51,10 @@ case "$cmd" in
       ''|-*|*[!A-Za-z0-9.-]*) printf 'error=bad-name\n' >&2; exit 2 ;;
     esac
     valid_ipv4 "$target" || { printf 'error=bad-ip\n' >&2; exit 2; }
-    pct exec "$ctid" -- /usr/local/sbin/mosdns-dns-check "$target" "$qname"
+    case "${5:-}" in
+      ''|udp|tcp) pct exec "$ctid" -- /usr/local/sbin/mosdns-dns-check "$target" "$qname" "${5:-}" ;;
+      *) printf 'error=bad-transport\n' >&2; exit 2 ;;
+    esac
     ;;
   *)
     printf 'error=bad-cmd\n' >&2

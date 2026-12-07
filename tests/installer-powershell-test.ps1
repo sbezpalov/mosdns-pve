@@ -78,7 +78,7 @@ try {
   }
 
   & {
-    foreach ($name in @('Invoke-GuestVerify', 'ConvertFrom-AssignmentText')) {
+    foreach ($name in @('Invoke-GuestVerify', 'ConvertFrom-AssignmentText', 'Test-IPv4Address')) {
       $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -92,22 +92,28 @@ try {
       $report = $Body.IndexOf('api_status=fail')
       if ($validator -lt 0 -or $report -le $validator) { throw 'Missing API validator in the SSH script' }
       return [pscustomobject]@{
-        Stdout = "mosdns_upgrade=yes`nservice=started`napi=$api`ndns_local_status=NXDOMAIN`ndns_external_status=NOERROR`ndns_external_answer=192.0.2.1`n"
+        Stdout = "mosdns_upgrade=yes`nservice=started`napi=$($case.Api)`ndns_local_status=NXDOMAIN`ndns_external_status=NOERROR`ndns_external_answer=192.0.2.1`ndns_tcp_local_status=$($case.Tcp)`ndns_tcp_external_status=NOERROR`ndns_tcp_external_answer=192.0.2.1`n"
       }
     }
     function Add-Check { }
     $script:RepoRoot = $repo
     $script:Cfg = @{ NoRestart = $false }
-    foreach ($api in @('ok', 'fail')) {
+    foreach ($case in @(
+      @{ Api = 'ok'; Tcp = 'NXDOMAIN'; Expected = $true },
+      @{ Api = 'fail'; Tcp = 'NXDOMAIN'; Expected = $false },
+      @{ Api = 'ok'; Tcp = 'TIMEOUT'; Expected = $false }
+    )) {
       $accepted = $true
       try { Invoke-GuestVerify }
       catch { $accepted = $false }
-      if ($accepted -ne ($api -eq 'ok')) { throw "Unexpected API result during upgrade for $api" }
+      if ($accepted -ne $case.Expected) { throw 'Unexpected API or TCP result during upgrade' }
     }
   }
 
   & {
-    foreach ($name in @('Invoke-Install', 'Invoke-VmProvision')) {
+    foreach ($name in @('Invoke-Install', 'Invoke-VmProvision', 'Invoke-NameLookup', 'Invoke-NodeLookup',
+        'Invoke-GuestLookup', 'Test-DnsAnswer', 'Test-IPv4Address', 'Add-DnsRow', 'Format-DnsValue',
+        'ConvertFrom-DnsReport', 'ConvertFrom-LooseJson', 'Get-Note')) {
       $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -129,13 +135,39 @@ try {
     function Get-VmAddress { return '192.0.2.53' }
     function Invoke-ServiceCheck { }
     function Invoke-ApiCheck { }
-    function Invoke-NameLookup {
-      $steps.Add('dns-check')
-      if ($dnsFails) { throw 'Fixture DNS check failed' }
-    }
+    function Invoke-LxcProvision { $steps.Add('lxc-firstboot'); return $scenario.Net }
     function Invoke-NodeCommand {
       param([string]$Body, [switch]$Live)
       $steps.Add($Body)
+      $node = $Body -like 'sh ./remote/dns-check.sh *'
+      $guest = $Body -like 'sh ./remote/*-query.sh dns *'
+      if ($node -or $guest) {
+        if ($Body -notmatch "'(udp|tcp)'$") { throw 'Probe did not specify UDP or TCP' }
+        $protocol = $Matches[1]
+        $reportedProtocol = $protocol
+        $status = 'NOERROR'
+        $tool = 'dig'
+        $code = 0
+        $answer = '192.0.2.2'
+        if ($node -and $scenario.Node -eq 'missing-tool') {
+          $status = 'NO_TOOL'
+          $tool = 'none'
+          $code = 3
+        }
+        elseif ($node -and $scenario.Node -eq 'no-route') { $status = 'TIMEOUT' }
+        elseif ($protocol -eq 'tcp') {
+          if ($scenario.Tcp -eq 'timeout') { $status = 'TIMEOUT' }
+          elseif ($scenario.Tcp -eq 'wrong-answer' -and $node) { $answer = '192.0.2.99' }
+          elseif ($scenario.Tcp -eq 'wrong-transport') { $reportedProtocol = 'udp' }
+        }
+        $stdout = "tool=$tool`ntransport=$reportedProtocol`nstatus=$status`nanswer=$answer`n"
+        if ($guest -and $scenario.Mode -eq 'Vm') {
+          $guestCode = 0
+          if ($scenario.Tcp -eq 'failed-guest-command' -and $protocol -eq 'tcp') { $guestCode = 1 }
+          $stdout = @{ exitcode = $guestCode; 'out-data' = $stdout } | ConvertTo-Json -Compress
+        }
+        return [pscustomobject]@{ Stdout = $stdout; ExitCode = $code }
+      }
       return [pscustomobject]@{ Stdout = 'absent'; ExitCode = 0 }
     }
     $DryRun = $false
@@ -144,25 +176,39 @@ try {
       Mode = 'Vm'; Vmid = 153; TemplateVmid = 9053; Hostname = 'mosdns'; Storage = 'local-lvm'
       Ip = '192.0.2.53'; Cidr = 24; Gateway = '192.0.2.1'
     }
-    $enableOnboot = "qm set '153' --onboot 1"
-    foreach ($dnsFails in @($true, $false)) {
+    $script:LocalName = 'wb.home.arpa'
+    $script:LocalExpected = '192.0.2.2'
+    $script:ExternalName = 'example.com'
+    $scenarios = @(
+      @{ Mode = 'Vm'; Net = 'virtio'; Node = 'ok'; Tcp = 'ok'; Expected = $true; Fallback = 0 },
+      @{ Mode = 'Vm'; Net = 'virtio'; Node = 'ok'; Tcp = 'timeout'; Expected = $false; Fallback = 0 },
+      @{ Mode = 'Vm'; Net = 'virtio'; Node = 'missing-tool'; Tcp = 'ok'; Expected = $true; Fallback = 4 },
+      @{ Mode = 'Vm'; Net = 'virtio'; Node = 'missing-tool'; Tcp = 'failed-guest-command'; Expected = $false; Fallback = 4 },
+      @{ Mode = 'Lxc'; Net = 'veth'; Node = 'ok'; Tcp = 'wrong-transport'; Expected = $false; Fallback = 0 },
+      @{ Mode = 'Lxc'; Net = 'macvlan'; Node = 'no-route'; Tcp = 'ok'; Expected = $true; Fallback = 4 },
+      @{ Mode = 'Lxc'; Net = 'macvlan'; Node = 'ok'; Tcp = 'wrong-answer'; Expected = $false; Fallback = 0 }
+    )
+    foreach ($scenario in $scenarios) {
+      $script:Cfg['Mode'] = $scenario.Mode
       $steps = [System.Collections.Generic.List[string]]::new()
-      try {
-        Invoke-Install
-        if ($dnsFails) { throw 'VM install accepted failed DNS' }
+      $enableOnboot = "pct set '153' --onboot 1"
+      if ($scenario.Mode -eq 'Vm') { $enableOnboot = "qm set '153' --onboot 1" }
+      $accepted = $true
+      try { Invoke-Install }
+      catch { $accepted = $false }
+      if ($accepted -ne $scenario.Expected) { throw "Unexpected DNS result for $($scenario.Mode), $($scenario.Tcp)" }
+      if ($scenario.Mode -eq 'Vm') {
+        $clone = @($steps | Where-Object { $_ -like './deploy-clone.sh *' })
+        if ($clone.Count -ne 1 -or $clone[0] -notmatch ' --start --defer-onboot$') {
+          throw 'VM installer must launch the clone with automatic startup deferred'
+        }
       }
-      catch {
-        if (-not $dnsFails -or $_.Exception.Message -ne 'Fixture DNS check failed') { throw }
-      }
-      $clone = @($steps | Where-Object { $_ -like './deploy-clone.sh *' })
-      if ($clone.Count -ne 1 -or $clone[0] -notmatch ' --start --defer-onboot$') {
-        throw 'VM installer must launch the clone with automatic startup deferred'
-      }
+      $node = @($steps | Where-Object { $_ -like 'sh ./remote/dns-check.sh *' })
+      $guest = @($steps | Where-Object { $_ -like 'sh ./remote/*-query.sh dns *' })
+      if ($node.Count -ne 4 -or $guest.Count -ne $scenario.Fallback) { throw 'Unexpected number of DNS checks' }
       $onbootIndex = $steps.IndexOf($enableOnboot)
-      if ($dnsFails -and $onbootIndex -ge 0) { throw 'Failed VM entered automatic startup' }
-      if (-not $dnsFails -and $onbootIndex -le $steps.IndexOf('dns-check')) {
-        throw 'Automatic startup must be enabled after successful DNS checks'
-      }
+      if (-not $scenario.Expected -and $onbootIndex -ge 0) { throw 'Guest with failed DNS entered automatic startup' }
+      if ($scenario.Expected -and $onbootIndex -ne $steps.Count - 1) { throw 'Automatic startup must follow successful DNS checks' }
     }
   }
 

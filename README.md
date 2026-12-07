@@ -245,6 +245,7 @@ OpenRC проверяет этот адрес перед запуском и с�
 
 ```sh
 dig @10.10.10.53 wb.home.arpa +short            # 10.10.10.2
+dig @10.10.10.53 wb.home.arpa +tcp +short       # тот же адрес по TCP
 dig @10.10.10.53 ha.home.arpa +short            # 10.10.10.3
 dig @10.10.10.53 -x 10.10.10.3 +short          # ha.home.arpa.
 dig @10.10.10.53 nonexistent.home.arpa          # status: NXDOMAIN
@@ -255,6 +256,7 @@ nslookup wb.home.arpa 10.10.10.53
 ```
 
 Имя в PTR-ответе — первое имя для IP из `hosts-home.txt` (для `10.10.10.3` это `ha.home.arpa`).
+Установщик Windows подтверждает работу UDP и TCP до включения автозапуска VM или LXC. После обновления он проверяет оба транспорта по привязкам из конфигурации гостя.
 
 На самой VM:
 

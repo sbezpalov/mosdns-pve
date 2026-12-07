@@ -2,6 +2,7 @@
 # Непривилегированный LXC с mosdns на узле PVE.
 # Файлы комплекта и сгенерированные конфиги берёт lib/render-user-data.sh,
 # внутрь контейнера их кладёт pct push, службу поднимает mosdns-firstboot.
+# Автозапуск включает установщик после сетевых проверок.
 #
 # Переменные окружения задаёт установщик (значения уже проверены):
 #   KIT_DIR CTID STORAGE VZTMPL_STORAGE BRIDGE VLAN_TAG PARENT_NIC
@@ -257,8 +258,6 @@ pct exec "$CTID" -- chmod 755 /usr/local/sbin/mosdns-dns-check
 
 msg "первичная настройка mosdns (это может занять несколько минут)"
 pct exec "$CTID" -- /usr/local/sbin/mosdns-firstboot "$MOSDNS_VERSION"
-msg "включение автозапуска контейнера $CTID"
-pct set "$CTID" --onboot 1
 
 printf 'result_net=%s\n' "$net_mode"
 printf 'result_ip=%s\n' "$VM_IP"

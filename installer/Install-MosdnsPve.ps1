@@ -628,7 +628,7 @@ function Show-Plan {
     Add-Check -Name 'Цель' -Value "$($cfg['User'])@$($cfg['PveHost']):$($cfg['Port'])" -Status 'ПЛАН'
     Add-Check -Name 'Источник' -Value $sourceDesc -Status 'ПЛАН'
     Add-Check -Name 'Обновление' -Value "mosdns-upgrade ($flagsText)" -Status 'ПЛАН'
-    Add-Check -Name 'DNS, порт 53' -Value 'проверка после обновления' -Status 'ПЛАН'
+    Add-Check -Name 'DNS UDP/TCP' -Value 'проверка после обновления' -Status 'ПЛАН'
     Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status 'ПЛАН'
     return
   }
@@ -637,7 +637,7 @@ function Show-Plan {
   $net = "virtio, мост $($cfg['Bridge'])"
   if ($cfg['Mode'] -eq 'Lxc') {
     $idLabel = 'CTID'
-    $commands = 'pveam, pct create, render-user-data.sh, mosdns-firstboot'
+    $commands = "pveam, pct create, render-user-data.sh, mosdns-firstboot, pct set $($cfg['Vmid']) --onboot 1 после проверок"
     $net = "macvlan, иначе veth в $($cfg['Bridge'])"
   }
   Write-InstallerLine 'Режим проверки: на узел ничего не копируется и ничего не создаётся.'
@@ -648,7 +648,7 @@ function Show-Plan {
   Add-Check -Name 'Режим' -Value $cfg['Mode'] -Status 'ПЛАН'
   Add-Check -Name $idLabel -Value $cfg['Vmid'] -Status 'ПЛАН'
   Add-Check -Name 'IP' -Value $cfg['Ip'] -Status 'ПЛАН'
-  Add-Check -Name 'DNS, порт 53' -Value 'проверка после запуска' -Status 'ПЛАН'
+  Add-Check -Name 'DNS UDP/TCP, порт 53' -Value 'проверка после запуска' -Status 'ПЛАН'
   Add-Check -Name 'API mosdns' -Value '127.0.0.1:9099, только внутри' -Status 'ПЛАН'
 }
 
@@ -1326,37 +1326,26 @@ function Invoke-ApiCheck {
 function ConvertFrom-DnsReport {
   param([string]$Text)
   $tool = ''
+  $transport = ''
   $status = ''
   $answers = New-Object System.Collections.Generic.List[string]
   foreach ($raw in @($Text -split '\r?\n')) {
     $line = $raw.Trim()
     if ($line -match '^tool=(.*)$') { $tool = $Matches[1] }
+    elseif ($line -match '^transport=(udp|tcp)$') { $transport = $Matches[1] }
     elseif ($line -match '^status=(.*)$') { $status = $Matches[1] }
-    elseif ($line -match '^answer=(.*)$') { [void]$answers.Add($Matches[1]) }
+    elseif ($line -match '^answer=(.*)$') {
+      $answer = $Matches[1]
+      if (Test-IPv4Address $answer) { [void]$answers.Add($answer) }
+    }
   }
-  return [pscustomobject]@{ Tool = $tool; Status = $status; Answers = $answers }
-}
-
-function ConvertFrom-DigText {
-  param([string]$Text)
-  $status = 'UNKNOWN'
-  if ($Text -match 'status:\s*([A-Z0-9]+)') { $status = $Matches[1] }
-  elseif ($Text -match 'timed out|no servers could be reached') { $status = 'TIMEOUT' }
-  $answers = New-Object System.Collections.Generic.List[string]
-  $show = $false
-  foreach ($line in @($Text -split '\r?\n')) {
-    if ($line -match '^;; ANSWER SECTION:') { $show = $true; continue }
-    if ($show -and $line -match '^;;') { break }
-    if ($show -and $line -match '\sA\s+(\d+\.\d+\.\d+\.\d+)\s*$') { [void]$answers.Add($Matches[1]) }
-  }
-  if ($answers.Count -gt 0 -and $status -eq 'UNKNOWN') { $status = 'NOERROR' }
-  return [pscustomobject]@{ Tool = 'dig-guest'; Status = $status; Answers = $answers }
+  return [pscustomobject]@{ Tool = $tool; Transport = $transport; Status = $status; Answers = $answers }
 }
 
 function Test-DnsAnswer {
-  param($Report, [string]$Expected)
+  param($Report, [string]$Expected, [string]$Transport)
   if ($null -eq $Report) { return $false }
-  if ([string]$Report.Status -ne 'NOERROR') { return $false }
+  if ($Report.Transport -cne $Transport -or $Report.Status -cne 'NOERROR') { return $false }
   $answers = @($Report.Answers)
   if ($answers.Count -lt 1) { return $false }
   if (-not [string]::IsNullOrWhiteSpace($Expected) -and ($answers -notcontains $Expected)) { return $false }
@@ -1375,34 +1364,36 @@ function Format-DnsValue {
 }
 
 function Invoke-NodeLookup {
-  param([string]$Address, [string]$Name)
-  $raw = Invoke-NodeCommand -Body "sh ./remote/dns-check.sh '$Address' '$Name'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
-  if ($raw.ExitCode -ne 0 -and $raw.Stdout -notmatch '(?m)^tool=') {
+  param([string]$Address, [string]$Name, [ValidateSet('udp', 'tcp')][string]$Transport)
+  $raw = Invoke-NodeCommand -Body "sh ./remote/dns-check.sh '$Address' '$Name' '$Transport'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
+  $report = ConvertFrom-DnsReport $raw.Stdout
+  if ($raw.ExitCode -ne 0 -and -not ($raw.ExitCode -eq 3 -and $report.Tool -eq 'none' -and $report.Transport -ceq $Transport)) {
     throw "Проверка DNS с узла не выполнилась.`n$(Get-TailText $raw.Text)"
   }
-  return ConvertFrom-DnsReport $raw.Stdout
+  return $report
 }
 
 function Invoke-GuestLookup {
-  param([string]$Kind, [string]$Address, [string]$Name)
+  param([string]$Kind, [string]$Address, [string]$Name, [ValidateSet('udp', 'tcp')][string]$Transport)
   $id = $script:Cfg['Vmid']
   if ($Kind -eq 'lxc') {
-    $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh dns '$id' '$Name' '$Address'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
-    if ($raw.ExitCode -ne 0 -and $raw.Stdout -notmatch '(?m)^tool=') {
+    $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh dns '$id' '$Name' '$Address' '$Transport'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 40 -AllowFail
+    if ($raw.ExitCode -ne 0) {
       return ConvertFrom-DnsReport "tool=pct`nstatus=UNKNOWN"
     }
     return ConvertFrom-DnsReport $raw.Stdout
   }
-  $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh dns '$id' '$Name' '$Address'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+  $raw = Invoke-NodeCommand -Body "sh ./remote/qm-query.sh dns '$id' '$Name' '$Address' '$Transport'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
+  if ($raw.ExitCode -ne 0) { return ConvertFrom-DnsReport "tool=qm`nstatus=UNKNOWN" }
   try {
     $parsed = ConvertFrom-LooseJson $raw.Stdout
   }
   catch {
     return ConvertFrom-DnsReport "tool=qm`nstatus=UNKNOWN"
   }
-  $out = [string](Get-Note $parsed 'out-data')
-  $err = [string](Get-Note $parsed 'err-data')
-  return ConvertFrom-DigText ($out + "`n" + $err)
+  $code = Get-Note $parsed 'exitcode'
+  if ($null -eq $code -or [int]$code -ne 0) { return ConvertFrom-DnsReport "tool=qm`nstatus=UNKNOWN" }
+  return ConvertFrom-DnsReport ([string](Get-Note $parsed 'out-data'))
 }
 
 function Add-DnsRow {
@@ -1415,31 +1406,30 @@ function Add-DnsRow {
 function Invoke-NameLookup {
   param([string]$Kind, [string]$Address, [string]$NetMode)
   $pairs = @(
-    @{ Title = 'DNS :53 локальное имя'; Name = $script:LocalName; Expected = $script:LocalExpected },
-    @{ Title = 'DNS :53 внешний домен'; Name = $script:ExternalName; Expected = '' }
+    @{ Title = 'локальное имя'; Name = $script:LocalName; Expected = $script:LocalExpected },
+    @{ Title = 'внешний домен'; Name = $script:ExternalName; Expected = '' }
   )
   $failed = $false
-  foreach ($pair in $pairs) {
-    $fromNode = Invoke-NodeLookup -Address $Address -Name $pair['Name']
-    $nodeOk = Test-DnsAnswer -Report $fromNode -Expected $pair['Expected']
-    $macvlanMiss = ($NetMode -eq 'macvlan' -and -not $nodeOk)
-    $noTool = ([string]$fromNode.Tool -eq 'none')
-    if ($nodeOk) {
-      Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $true -FailStatus 'ОШИБКА'
-      continue
+  foreach ($transport in @('udp', 'tcp')) {
+    foreach ($pair in $pairs) {
+      $title = "DNS $($transport.ToUpperInvariant())/53 $($pair['Title'])"
+      $fromNode = Invoke-NodeLookup -Address $Address -Name $pair['Name'] -Transport $transport
+      $nodeOk = Test-DnsAnswer -Report $fromNode -Expected $pair['Expected'] -Transport $transport
+      $macvlanMiss = ($NetMode -eq 'macvlan' -and $fromNode.Status -eq 'TIMEOUT' -and $fromNode.Transport -ceq $transport)
+      if (-not $nodeOk -and ($macvlanMiss -or $fromNode.Tool -eq 'none')) {
+        $inside = Invoke-GuestLookup -Kind $Kind -Address $Address -Name $pair['Name'] -Transport $transport
+        $insideOk = Test-DnsAnswer -Report $inside -Expected $pair['Expected'] -Transport $transport
+        $nodeStatus = 'ОШИБКА'
+        if ($insideOk) { $nodeStatus = 'ПРЕДУПРЕЖДЕНИЕ' }
+        Add-DnsRow -Title "$title с узла" -Report $fromNode -Ok $false -FailStatus $nodeStatus
+        Add-DnsRow -Title "$title из гостя" -Report $inside -Ok $insideOk -FailStatus 'ОШИБКА'
+        if (-not $insideOk) { $failed = $true }
+      }
+      else {
+        Add-DnsRow -Title "$title с узла" -Report $fromNode -Ok $nodeOk -FailStatus 'ОШИБКА'
+        if (-not $nodeOk) { $failed = $true }
+      }
     }
-    if ($macvlanMiss -or $noTool) {
-      $inside = Invoke-GuestLookup -Kind $Kind -Address $Address -Name $pair['Name']
-      $insideOk = Test-DnsAnswer -Report $inside -Expected $pair['Expected']
-      $nodeStatus = 'ОШИБКА'
-      if (($macvlanMiss -or $noTool) -and $insideOk) { $nodeStatus = 'ПРЕДУПРЕЖДЕНИЕ' }
-      Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $false -FailStatus $nodeStatus
-      Add-DnsRow -Title "$($pair['Title']) из гостя" -Report $inside -Ok $insideOk -FailStatus 'ОШИБКА'
-      if (-not $insideOk) { $failed = $true }
-      continue
-    }
-    Add-DnsRow -Title "$($pair['Title']) с узла" -Report $fromNode -Ok $false -FailStatus 'ОШИБКА'
-    $failed = $true
   }
   if ($failed) { throw 'Проверка DNS не прошла.' }
 }
@@ -1702,36 +1692,30 @@ function Invoke-GuestVerify {
     $failed = $true
   }
 
-  $localSt = 'UNKNOWN'
-  if ($facts.ContainsKey('dns_local_status') -and -not [string]::IsNullOrWhiteSpace([string]$facts['dns_local_status'])) {
-    $localSt = [string]$facts['dns_local_status']
-  }
-  if ($localSt -eq 'NOERROR' -or $localSt -eq 'NXDOMAIN') {
-    Add-Check -Name 'DNS :53 локально' -Value $localSt -Status 'OK'
-  }
-  elseif ($noRestart -and $svc -ne 'started') {
-    Add-Check -Name 'DNS :53 локально' -Value "$localSt (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
-  }
-  else {
-    Add-Check -Name 'DNS :53 локально' -Value $localSt -Status 'ОШИБКА'
-    $failed = $true
-  }
-
-  $extSt = 'UNKNOWN'
-  if ($facts.ContainsKey('dns_external_status') -and -not [string]::IsNullOrWhiteSpace([string]$facts['dns_external_status'])) {
-    $extSt = [string]$facts['dns_external_status']
-  }
-  $extAns = ''
-  if ($facts.ContainsKey('dns_external_answer')) { $extAns = [string]$facts['dns_external_answer'] }
-  if ($extSt -eq 'NOERROR' -and -not [string]::IsNullOrWhiteSpace($extAns)) {
-    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt; $extAns" -Status 'OK'
-  }
-  elseif ($noRestart -and $svc -ne 'started') {
-    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
-  }
-  else {
-    Add-Check -Name 'DNS :53 внешний домен' -Value "$extSt; $extAns" -Status 'ОШИБКА'
-    $failed = $true
+  foreach ($transport in @('UDP', 'TCP')) {
+    $prefix = 'dns_'
+    if ($transport -eq 'TCP') { $prefix = 'dns_tcp_' }
+    $localSt = [string]$facts[($prefix + 'local_status')]
+    $extSt = [string]$facts[($prefix + 'external_status')]
+    $extAns = [string]$facts[($prefix + 'external_answer')]
+    if (-not $localSt) { $localSt = 'UNKNOWN' }
+    if (-not $extSt) { $extSt = 'UNKNOWN' }
+    $rows = @(
+      @{ Name = "DNS $transport локально"; Value = $localSt; Ok = ($localSt -cin @('NOERROR', 'NXDOMAIN')) },
+      @{ Name = "DNS $transport внешний домен"; Value = "$extSt, $extAns"; Ok = ($extSt -ceq 'NOERROR' -and (Test-IPv4Address $extAns)) }
+    )
+    foreach ($row in $rows) {
+      if ($row['Ok']) {
+        Add-Check -Name $row['Name'] -Value $row['Value'] -Status 'OK'
+      }
+      elseif ($noRestart -and $svc -ne 'started') {
+        Add-Check -Name $row['Name'] -Value "$($row['Value']) (-NoRestart)" -Status 'ПРЕДУПРЕЖДЕНИЕ'
+      }
+      else {
+        Add-Check -Name $row['Name'] -Value $row['Value'] -Status 'ОШИБКА'
+        $failed = $true
+      }
+    }
   }
 
   if ($failed) {
@@ -1806,6 +1790,8 @@ function Invoke-Install {
     Invoke-ServiceCheck -Kind 'lxc'
     Invoke-ApiCheck -Kind 'lxc'
     Invoke-NameLookup -Kind 'lxc' -Address $cfg['Ip'] -NetMode $net
+    Invoke-NodeCommand -Body "pct set '$($cfg['Vmid'])' --onboot 1" | Out-Null
+    Add-Check -Name 'Автозапуск LXC' -Value 'включён' -Status 'OK'
   }
   Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
 }

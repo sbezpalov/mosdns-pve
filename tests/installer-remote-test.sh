@@ -5,6 +5,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/python-bin"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -22,7 +25,9 @@ done
 # BusyBox ash может выбирать встроенный nslookup даже при наличии подстановки в PATH.
 # Для проверки текстовых форматов запускаем скрипт через уже доступный Bash в режиме POSIX.
 fixture_dns() {
-  PATH="$1:$base_bin" "$BASH" --posix "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa
+  local fixture_bin=$1
+  shift
+  PATH="$fixture_bin:$base_bin" "$BASH" --posix "$ROOT/installer/remote/dns-check.sh" 10.10.10.53 wb.home.arpa "$@"
 }
 
 bb_bin=$WORK/bb-bin
@@ -78,6 +83,16 @@ dig_bin=$WORK/dig-bin
 mkdir -p "$dig_bin"
 cat > "$dig_bin/dig" <<'SH'
 #!/bin/sh
+if [ -n "${MOCK_DNS_ARGS:-}" ]; then printf '%s\n' "$*" > "$MOCK_DNS_ARGS"; fi
+case " $* " in
+  *' +tcp '*)
+    if [ "${MOCK_DNS_TCP_FAIL:-0}" = 1 ]; then
+      printf ';; no servers could be reached\n'
+      exit 9
+    fi
+    ;;
+esac
+if [ "${MOCK_DNS_TRUNCATED:-0}" = 1 ]; then printf ';; flags: qr tc rd ra; QUERY: 1, ANSWER: 1\n'; fi
 cat <<'OUT'
 ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1
 ;; ANSWER SECTION:
@@ -90,6 +105,19 @@ chmod +x "$dig_bin/dig"
 out=$(fixture_dns "$dig_bin")
 printf '%s\n' "$out" | grep -Fxq 'tool=dig' || fail "dig: нет tool=dig"
 printf '%s\n' "$out" | grep -Fxq 'answer=10.10.10.2' || fail "dig: нет answer"
+
+out=$(MOCK_DNS_TCP_FAIL=1 fixture_dns "$dig_bin" tcp)
+printf '%s\n' "$out" | grep -Fxq 'status=TIMEOUT' || fail "проверка TCP приняла успешный ответ UDP"
+printf '%s\n' "$out" | grep -Fxq 'transport=tcp' || fail "не указан транспорт TCP"
+out=$(MOCK_DNS_ARGS="$WORK/dig-args" MOCK_DNS_TRUNCATED=1 fixture_dns "$dig_bin" udp)
+printf '%s\n' "$out" | grep -Fxq 'status=TRUNCATED' || fail "принят усечённый UDP-ответ"
+grep -Fq -- '+notcp +ignore' "$WORK/dig-args" || fail "dig может автоматически переключиться на TCP"
+for protocol in udp tcp; do
+  status=0
+  out=$(fixture_dns "$bb_bin" "$protocol") || status=$?
+  [ "$status" -eq 3 ] || fail "nslookup подменил явную проверку $protocol"
+  printf '%s\n' "$out" | grep -Fxq 'tool=none' || fail "не указан отсутствующий dig для $protocol"
+done
 
 for bad_ip in "1.2.3.4." "010.0.0.1" "10.0.0.256" "10..0.1" "*.*.*.*"; do
   if sh "$ROOT/installer/remote/dns-check.sh" "$bad_ip" wb.home.arpa >/dev/null 2>&1; then
@@ -172,15 +200,30 @@ mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
 touch "$lxc_kit/vm-admin.pub"
 cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
 #!/bin/bash
-[ "$lxc_capture_create" = 1 ] || exit 42
+[ "$lxc_capture_create" -ne 0 ] || exit 42
+[ "$3" = --out ] || exit 2
+printf '#cloud-config\n' > "$4"
 SH
-printf '#!/bin/bash\nexit 0\n' > "$lxc_kit/remote/decode-user-data.sh"
+cat > "$lxc_kit/remote/decode-user-data.sh" <<'SH'
+#!/bin/bash
+set -e
+mkdir -p "$2/etc/mosdns"
+printf 'api: {}\n' > "$2/etc/mosdns/config.yaml"
+printf '0644 /etc/mosdns/config.yaml\n' > "$3"
+SH
 chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh"
 
 # Удалённый Bash вызывает функции даже после добавления системных каталогов в PATH.
 # shellcheck disable=SC2329
 lxc_storage_plan() (
   export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
+  lxc_script=$ROOT/installer/remote/lxc-deploy.sh
+  if [ "$lxc_capture_create" = 2 ]; then
+    # Сохраняем весь сценарий развёртывания, меняем только путь к конфигу PVE.
+    lxc_script=$lxc_kit/lxc-deploy.sh
+    # shellcheck disable=SC2016  # Путь раскрывает временная копия сценария.
+    sed 's|conf="/etc/pve/lxc/|conf="$lxc_kit/pve/lxc/|' "$ROOT/installer/remote/lxc-deploy.sh" > "$lxc_script"
+  fi
   pct() {
     if [ "$1" = status ]; then
       # После первой проверки этот CTID может занять другой оператор.
@@ -192,6 +235,22 @@ lxc_storage_plan() (
     if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
       printf '%s\n' "$@" > "$lxc_kit/pct-create"
       return 43
+    fi
+    if [ "$lxc_capture_create" = 2 ]; then
+      case "$1" in
+        create)
+          printf '%s\n' "$@" > "$lxc_kit/pct-create"
+          mkdir -p "$lxc_kit/pve/lxc"
+          printf 'onboot: 0\n' > "$lxc_kit/pve/lxc/$2.conf"
+          return 0 ;;
+        start|push) return 0 ;;
+        exec)
+          case "$*" in
+            *' ip -4 addr show dev eth0') printf 'inet 192.0.2.53/24\n' ;;
+            *' /usr/local/sbin/mosdns-firstboot v5.3.4') : > "$lxc_kit/firstboot" ;;
+          esac
+          return 0 ;;
+      esac
     fi
     printf '%s\n' "$*" >> "$lxc_kit/pct-unexpected"
     return 99
@@ -219,7 +278,7 @@ lxc_storage_plan() (
     VM_IP=192.0.2.53 VM_CIDR=24 GATEWAY=192.0.2.1 VM_HOSTNAME=mosdns \
     VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN=home.arpa SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
-    bash "$ROOT/installer/remote/lxc-deploy.sh"
+    bash "$lxc_script"
 )
 
 lxc_status=0
@@ -237,6 +296,10 @@ lxc_out=$(lxc_storage_plan ct-only 1 2>&1) || lxc_status=$?
 [ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create: $lxc_out"
 lxc_onboot=$(awk 'prev == "--onboot" { print; exit } { prev=$0 }' "$lxc_kit/pct-create")
 [ "$lxc_onboot" = 0 ] || fail "lxc-deploy включил автозапуск до готовности контейнера"
+lxc_out=$(lxc_storage_plan ct-only 2 2>&1) || fail "не прошла симуляция развёртывания LXC: $lxc_out"
+[ -e "$lxc_kit/firstboot" ] || fail "симуляция не дошла до первичной настройки"
+grep -Fxq 'onboot: 0' "$lxc_kit/pve/lxc/153.conf" || fail "автозапуск LXC включён до проверок установщика"
+[ ! -e "$lxc_kit/pct-unexpected" ] || fail "сценарий LXC вызвал лишнюю команду pct"
 
 # --- qm-query.sh и lxc-query.sh: проброс кода curl и проверка exists/ct -------
 pve_bin=$WORK/pve-bin
@@ -299,12 +362,18 @@ case "\$1" in
   exec)
     shift 2
     [ "\$1" = "--" ] && shift
+    if [ "\$1" = /usr/local/sbin/mosdns-dns-check ]; then
+      shift
+      PATH="$pve_bin:\$PATH" exec sh "\$DNS_CHECK_FIXTURE" "\$@"
+    fi
     PATH="$pve_bin:\$PATH" exec "\$@"
     ;;
 esac
 exit 2
 SH
 chmod +x "$pve_bin/"*
+cp "$dig_bin/dig" "$pve_bin/dig"
+export DNS_CHECK_FIXTURE="$ROOT/installer/remote/dns-check.sh"
 
 # shellcheck disable=SC2329  # Подстановки используются в дочернем Bash.
 node_query() (
@@ -347,6 +416,13 @@ fi
 if node_query lxc dns 153 wb.home.arpa 1.2.3.4. >/dev/null 2>&1; then
   fail "lxc-query dns принял плохой IP"
 fi
+for query in qm lxc; do
+  out=$(MOCK_DNS_TCP_FAIL=1 node_query "$query" dns 153 wb.home.arpa 10.10.10.53 tcp)
+  printf '%s\n' "$out" | grep -Fxq 'transport=tcp' || fail "$query-query потерял транспорт TCP"
+  printf '%s\n' "$out" | grep -Fxq 'status=TIMEOUT' || fail "$query-query принял UDP за TCP"
+  out=$(node_query "$query" dns 153 wb.home.arpa 10.10.10.53 udp)
+  printf '%s\n' "$out" | grep -Fxq 'answer=10.10.10.2' || fail "$query-query потерял UDP-ответ"
+done
 
 # --- probe-guest.sh: факты о гостевой VM/LXC и права doas/sudo ----------------
 guest_bin=$WORK/guest-bin
@@ -506,6 +582,19 @@ grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade 
 # --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
 verify_bin=$WORK/verify-bin
 mkdir -p "$verify_bin"
+cat > "$verify_bin/mosdns" <<'SH'
+#!/bin/sh
+case "$1" in
+  version) printf 'v5.3.4\n' ;;
+  config)
+    [ "${MOCK_DNS_CONFIG_FAIL:-0}" = 0 ] && [ "$2" = conv ] && [ "$3" = -i ] && [ -r "$4" ] && [ "$5" = -o ] || exit 2
+    cat > "$6" <<'JSON'
+{"plugins":[{"tag":"dns-main","type":"udp_server","args":{"listen":"10.10.10.53:15453"}},{"tag":"dns-tcp","type":"tcp_server","args":{"listen":"[::1]:15454"}}]}
+JSON
+    ;;
+  *) exit 2 ;;
+esac
+SH
 cat > "$verify_bin/rc-service" <<'SH'
 #!/bin/sh
 printf ' * status: started\n'
@@ -522,7 +611,18 @@ printf '\n%s' "${MOCK_API_STATUS:-200}"
 SH
 cat > "$verify_bin/dig" <<'SH'
 #!/bin/sh
-[ "$4" = 15453 ] && [ "$5" = '@10.10.10.53' ] || exit 1
+[ "$1" = -r ] && [ "$4" = -p ] || exit 1
+case " $* " in
+  *' +notcp +ignore '*) [ "$5" = 15453 ] && [ "$6" = '@10.10.10.53' ] || exit 1 ;;
+  *' +tcp '*)
+    [ "$5" = 15454 ] && [ "$6" = '@::1' ] || exit 1
+    if [ "${MOCK_DNS_TCP_FAIL:-0}" = 1 ]; then
+      printf ';; no servers could be reached\n'
+      exit 9
+    fi
+    ;;
+  *) exit 1 ;;
+esac
 case "$*" in
   *probe.home.arpa*)
     cat <<'OUT'
@@ -549,7 +649,7 @@ verify_guest() (
   curl() { "$verify_bin/curl" "$@"; }
   dig() { "$verify_bin/dig" "$@"; }
   awk() { "$pve_bin/awk" "$@"; }
-  export verify_bin pve_bin
+  export verify_bin pve_bin MOSDNS_BIN="$verify_bin/mosdns"
   export -f rc-service curl dig awk
   if [ "${1:-}" = stdin ]; then
     cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | bash
@@ -558,24 +658,36 @@ verify_guest() (
   fi
 )
 
-verify_out=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
+verify_out=$(verify_guest)
 printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_upgrade=yes' || fail "guest-verify: нет mosdns_upgrade=yes"
 printf '%s\n' "$verify_out" | grep -Fxq 'mosdns_version=v5.3.4' || fail "guest-verify: нет mosdns_version=v5.3.4"
 printf '%s\n' "$verify_out" | grep -Fxq 'service=started' || fail "guest-verify: нет service=started"
 printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify: нет api=ok"
-printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NXDOMAIN' || fail "guest-verify: нет dns_local_status=NXDOMAIN"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NXDOMAIN' || fail "guest-verify: нет dns_local_status=NXDOMAIN: $verify_out"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify: нет dns_external_status=NOERROR"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_answer=93.184.216.34' || fail "guest-verify: нет dns_external_answer"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_status=NXDOMAIN' || fail "guest-verify: нет локальной проверки TCP"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify: нет внешней проверки TCP"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_answer=93.184.216.34' || fail "guest-verify: нет TCP-ответа"
+printf '%s\n' "$verify_out" | grep -Fxq 'probe_host=10.10.10.53' || fail "guest-verify: потерян кастомный IPv4 UDP"
+printf '%s\n' "$verify_out" | grep -Fxq 'probe_tcp_host=::1' || fail "guest-verify: потерян кастомный IPv6 TCP"
 
-verify_out=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest stdin)
+verify_out=$(verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify не проверил API при передаче скриптов по SSH"
 
+verify_out=$(MOCK_DNS_TCP_FAIL=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify потерял исправный UDP"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=TIMEOUT' || fail "guest-verify пропустил недоступный TCP"
+
+verify_out=$(MOCK_DNS_CONFIG_FAIL=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=UNKNOWN' || fail "guest-verify принял непрочитанный конфиг"
+
 for fixture in unrelated malformed partial; do
-  verify_out=$(MOCK_API_BODY="$fixture" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
+  verify_out=$(MOCK_API_BODY="$fixture" verify_guest)
   printf '%s\n' "$verify_out" | grep -Fxq 'api=fail' || fail "guest-verify принял ответ $fixture"
 done
 
-verify_out=$(MOCK_API_LISTENERS=wildcard MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest stdin)
+verify_out=$(MOCK_API_LISTENERS=wildcard verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'api=fail' || fail "guest-verify принял API на всех интерфейсах"
 
 cat > "$verify_bin/curl" <<'SH'
@@ -587,7 +699,7 @@ cat > "$verify_bin/rc-service" <<'SH'
 printf ' * status: stopped\n'
 SH
 chmod +x "$verify_bin/curl" "$verify_bin/rc-service"
-verify_fail=$(MOSDNS_BIN="$WORK/mock-mosdns" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
+verify_fail=$(verify_guest)
 printf '%s\n' "$verify_fail" | grep -Fxq 'api=fail' || fail "guest-verify не сообщил api=fail"
 printf '%s\n' "$verify_fail" | grep -Fxq 'service=stopped' || fail "guest-verify не сообщил service=stopped"
 

@@ -6,7 +6,6 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 
 MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
-MOSDNS_LIB=${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}
 MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
 LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
 EXTERNAL_PROBE=${EXTERNAL_PROBE:-example.com}
@@ -15,29 +14,40 @@ sanitize_val() {
   printf '%s' "$1" | tr '\r\n\t' '   ' | tr -cd 'A-Za-z0-9._:/ -'
 }
 
-probe_host=127.0.0.1
-probe_port=53
-if [ -r "$MOSDNS_LIB" ]; then
-  detected=$(
-    # shellcheck disable=SC2269  # повторное присвоение нужно, чтобы экспортировать переменную для sourced common.sh
-    MOSDNS_DIR=$MOSDNS_DIR
-    export MOSDNS_DIR
-    # shellcheck disable=SC1090
-    . "$MOSDNS_LIB" >/dev/null 2>&1 || exit 0
-    if command -v dns_probe_endpoint >/dev/null 2>&1; then
-      dns_probe_endpoint 2>/dev/null || true
-    else
-      old_host=$(dns_probe_target 2>/dev/null || true)
-      [ -z "$old_host" ] || printf '%s 53\n' "$old_host"
-    fi
-  )
-  detected=$(sanitize_val "$detected")
-  if [ -n "$detected" ]; then
-    probe_host=${detected%% *}
-    probe_port=${detected##* }
-  fi
-fi
-CHECK_PORT=${CHECK_PORT:-$probe_port}
+read_dns_endpoints() (
+  work=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$work"' EXIT
+  "$MOSDNS_BIN" config conv -i "$MOSDNS_DIR/config.yaml" -o "$work/config.json" >/dev/null || exit 1
+  python3 -B - "$work/config.json" <<'PY'
+import json
+import re
+import sys
+
+sys.stdout.reconfigure(newline="\n")
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+
+for plugin in config.get("plugins", []):
+    kind = plugin.get("type")
+    if kind not in ("udp_server", "tcp_server"):
+        continue
+    listen = plugin.get("args", {}).get("listen")
+    if not isinstance(listen, str):
+        sys.exit(1)
+    host, separator, port = listen.rpartition(":")
+    if not separator or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+        sys.exit(1)
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host in ("", "0.0.0.0"):
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
+        sys.exit(1)
+    print(kind.split("_", 1)[0], host, int(port))
+PY
+)
 
 if [ -x "$MOSDNS_SBIN_DIR/mosdns-upgrade" ]; then
   printf 'mosdns_upgrade=yes\n'
@@ -75,19 +85,23 @@ if command -v mosdns_api_ok >/dev/null 2>&1 && mosdns_api_ok 2>/dev/null; then
   api_status=ok
 fi
 printf 'api=%s\n' "$api_status"
-printf 'probe_host=%s\n' "$probe_host"
 
-parse_dig_status() {
-  txt=$1
-  st=$(printf '%s\n' "$txt" | sed -n 's/.*status:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p' | head -n 1)
-  if [ -z "$st" ]; then
-    if printf '%s\n' "$txt" | grep -Eiq 'timed out|no servers could be reached|connection timed out'; then
-      st=TIMEOUT
-    else
-      st=UNKNOWN
+probe_dig() {
+  qname=$1
+  seconds=$2
+  shift 2
+  code=0
+  reply=$(dig -r "+time=$seconds" +tries=1 -p "$port" "@$host" "$qname" A "$@" 2>&1) || code=$?
+  status=UNKNOWN
+  if [ "$code" -eq 0 ]; then
+    status=$(printf '%s\n' "$reply" | sed -n 's/^;; .*status: \([A-Z][A-Z0-9]*\).*/\1/p' | head -n 1)
+    status=${status:-UNKNOWN}
+    if [ "$protocol" = udp ] && printf '%s\n' "$reply" | grep -Eq '^;; flags:([^;]*[[:blank:]])tc([[:blank:];])'; then
+      status=TRUNCATED
     fi
+  elif printf '%s\n' "$reply" | grep -Eiq 'timed out|no servers could be reached'; then
+    status=TIMEOUT
   fi
-  printf '%s\n' "$st"
 }
 
 parse_dig_answer() {
@@ -98,18 +112,46 @@ parse_dig_answer() {
   '
 }
 
-local_status=UNKNOWN
-ext_status=UNKNOWN
-ext_answer=
-if command -v dig >/dev/null 2>&1; then
-  local_out=$(dig +time=5 +tries=1 -p "$CHECK_PORT" "@${probe_host}" "$LOCAL_PROBE" A 2>&1 || true)
-  local_status=$(parse_dig_status "$local_out")
-  ext_out=$(dig +time=10 +tries=1 -p "$CHECK_PORT" "@${probe_host}" "$EXTERNAL_PROBE" A 2>&1 || true)
-  ext_status=$(parse_dig_status "$ext_out")
-  ext_answer=$(parse_dig_answer "$ext_out")
-fi
+probe_transport() (
+  protocol=$1
+  prefix=dns_
+  suffix=
+  if [ "$protocol" = tcp ]; then
+    prefix=dns_tcp_
+    suffix=_tcp
+    set -- +tcp
+  else
+    set -- +notcp +ignore
+  fi
+  local_status=UNKNOWN
+  ext_status=UNKNOWN
+  ext_answer=
+  probe_host=
+  while read -r kind host port; do
+    [ "$kind" = "$protocol" ] || continue
+    probe_host=$host
+    if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
+    probe_dig "$LOCAL_PROBE" 5 "$@"
+    local_status=$status
+    probe_dig "$EXTERNAL_PROBE" 10 "$@"
+    ext_status=$status
+    ext_answer=
+    if [ "$ext_status" = NOERROR ]; then ext_answer=$(parse_dig_answer "$reply"); fi
+    case "$local_status" in NOERROR|NXDOMAIN) ;; *) break ;; esac
+    [ "$ext_status" = NOERROR ] && [ -n "$ext_answer" ] || break
+  done <<EOF
+$endpoints
+EOF
+  printf 'probe%s_host=%s\n' "$suffix" "$(sanitize_val "$probe_host")"
+  printf '%slocal_status=%s\n' "$prefix" "$local_status"
+  printf '%sexternal_status=%s\n' "$prefix" "$ext_status"
+  printf '%sexternal_answer=%s\n' "$prefix" "$ext_answer"
+)
 
-printf 'dns_local_status=%s\n' "$(sanitize_val "$local_status")"
-printf 'dns_external_status=%s\n' "$(sanitize_val "$ext_status")"
-printf 'dns_external_answer=%s\n' "$(sanitize_val "$ext_answer")"
+endpoints=
+if command -v dig >/dev/null 2>&1 && [ -x "$MOSDNS_BIN" ]; then
+  endpoints=$(read_dns_endpoints 2>/dev/null) || endpoints=
+fi
+probe_transport udp
+probe_transport tcp
 exit 0

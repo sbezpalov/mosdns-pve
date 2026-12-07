@@ -1,6 +1,6 @@
 #!/bin/sh
 # Запросы к VM через qm. Запускается на узле PVE.
-# qm-query.sh exists|ping|interfaces|cloudinit|service|api|dns VMID [имя IP]
+# qm-query.sh exists|ping|interfaces|cloudinit|service|api|dns VMID [имя IP [udp|tcp]]
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
@@ -73,7 +73,14 @@ case "$cmd" in
       ''|-*|*[!A-Za-z0-9.-]*) printf 'error=bad-name\n' >&2; exit 2 ;;
     esac
     valid_ipv4 "$target" || { printf 'error=bad-ip\n' >&2; exit 2; }
-    qm guest exec "$vmid" --timeout 40 -- dig "@${target}" -p 53 "$qname" A +time=10 +tries=1
+    case "${5:-}" in
+      udp|tcp)
+        check=$(cat "$(dirname -- "$0")/dns-check.sh") || exit 1
+        qm guest exec "$vmid" --timeout 40 -- sh -c "$check" mosdns-dns-check "$target" "$qname" "$5"
+        ;;
+      '') qm guest exec "$vmid" --timeout 40 -- dig "@${target}" -p 53 "$qname" A +time=10 +tries=1 ;;
+      *) printf 'error=bad-transport\n' >&2; exit 2 ;;
+    esac
     ;;
   *)
     printf 'error=bad-cmd\n' >&2
