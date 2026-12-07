@@ -7,6 +7,10 @@ if [ ! -f /run/mosdns-openrc-test ]; then
   exit 2
 fi
 
+# Образ для проверки собран поверх Docker-образа. Используем штатные
+# команду перезапуска и пути блокировок гостевого OpenRC.
+unset RESTART_CMD MOSDNS_PENDING_ROOT MAINTENANCE_LOCK MOSDNS_PIDFILE
+
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
