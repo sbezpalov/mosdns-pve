@@ -43,10 +43,17 @@ is_cidr() {
 
 copy_if_missing() { # SRC DEST
   [ -f "$1" ] || die "нет файла комплекта: $1"
-  if [ ! -f "$2" ]; then
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then
     mkdir -p "$(dirname "$2")"
     cp -f "$1" "$2"
   fi
+}
+
+publish_params_file() { # SRC DEST
+  case "$platform" in
+    Darwin) mv -fh -- "$1" "$2" ;;
+    *) mv -fT -- "$1" "$2" ;;
+  esac
 }
 
 if [ -n "${MOSDNS_REPO:-}" ]; then
@@ -124,17 +131,42 @@ for d in $PTR_NETS; do
   is_cidr "$d" || die "PTR_NETS: '$d' — ожидается CIDR IPv4"
 done
 
-if [ -n "${HOSTS_FILE:-}" ]; then
-  [ -r "$HOSTS_FILE" ] || die "нет файла hosts: $HOSTS_FILE"
-  cp -f "$HOSTS_FILE" "$DEST/hosts-home.txt"
+hosts_src=${HOSTS_FILE:-$DEST/hosts-home.txt}
+[ -r "$hosts_src" ] || die "нет файла hosts: $hosts_src"
+if [ -z "${HOSTS_FILE:-}" ] && [ ! -f "$hosts_src" ]; then
+  die "ожидался обычный файл $hosts_src"
 fi
-[ -f "$DEST/hosts-home.txt" ] || die "нет $DEST/hosts-home.txt"
+[ -f "$DEST/local-zones.txt" ] || die "нет $DEST/local-zones.txt"
 
-sed -i -E \
+for target in "$DEST/hosts-home.txt" "$DEST/local-zones.txt" "$DEST/ptr-nets.txt" \
+  "$DEST/conf.d/forward-local.yaml" "$DEST/conf.d/aaaa-policy.yaml" "$STATE/.params-applied"; do
+  if [ -e "$target" ] && [ ! -L "$target" ] && [ ! -f "$target" ]; then
+    die "ожидался обычный файл $target"
+  fi
+done
+
+platform=$(uname -s)
+# Готовим всю конфигурацию до подмены. Временные файлы лежат на томах назначения.
+config_stage=$(mktemp -d "$DEST/.mosdns-params.XXXXXX")
+conf_stage=
+state_stage=
+cleanup() {
+  rm -rf -- "$config_stage"
+  if [ -n "$conf_stage" ]; then rm -rf -- "$conf_stage"; fi
+  if [ -n "$state_stage" ]; then rm -rf -- "$state_stage"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+conf_stage=$(mktemp -d "$DEST/conf.d/.mosdns-params.XXXXXX")
+state_stage=$(mktemp -d "$STATE/.mosdns-params.XXXXXX")
+
+sed -E \
   -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
   -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
-  "$DEST/hosts-home.txt"
-set_lan_markers "$lan_mode" "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
+  "$hosts_src" > "$config_stage/hosts-home.txt"
+cp -p "$DEST/local-zones.txt" "$config_stage/local-zones.txt"
+set_lan_markers "$lan_mode" "$config_stage/hosts-home.txt" "$config_stage/local-zones.txt"
 
 {
   printf '%s\n' "# Сети, PTR-запросы которых mosdns отвечает сам (из PTR_NETS)."
@@ -143,7 +175,7 @@ set_lan_markers "$lan_mode" "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
   for d in $PTR_NETS; do
     printf '%s\n' "$d"
   done
-} > "$DEST/ptr-nets.txt"
+} > "$config_stage/ptr-nets.txt"
 
 {
   printf '%s\n' "# Локальные резолверы для российских доменов (сгенерировано из LOCAL_DNS)."
@@ -162,16 +194,16 @@ set_lan_markers "$lan_mode" "$DEST/hosts-home.txt" "$DEST/local-zones.txt"
     printf '        - tag: local_%s\n' "$i"
     printf '          addr: %s\n' "$d"
   done
-} > "$DEST/conf.d/forward-local.yaml"
+} > "$conf_stage/forward-local.yaml"
 
 if [ "$BLOCK_AAAA" = yes ]; then
-  cp -f "$DEST/conf.d/aaaa-policy.block.yaml" "$DEST/conf.d/aaaa-policy.yaml"
+  cp "$DEST/conf.d/aaaa-policy.block.yaml" "$conf_stage/aaaa-policy.yaml"
 else
-  cp -f "$DEST/conf.d/aaaa-policy.pass.yaml" "$DEST/conf.d/aaaa-policy.yaml"
+  cp "$DEST/conf.d/aaaa-policy.pass.yaml" "$conf_stage/aaaa-policy.yaml"
 fi
 
-chmod 0644 "$DEST/ptr-nets.txt" "$DEST/conf.d/forward-local.yaml" "$DEST/conf.d/aaaa-policy.yaml" \
-  "$DEST/hosts-home.txt" "$DEST/config.yaml"
+chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_stage/aaaa-policy.yaml" \
+  "$config_stage/hosts-home.txt"
 
 {
   printf '%s\n' "VM_IP=$VM_IP"
@@ -180,4 +212,12 @@ chmod 0644 "$DEST/ptr-nets.txt" "$DEST/conf.d/forward-local.yaml" "$DEST/conf.d/
   printf '%s\n' "PTR_NETS=$PTR_NETS"
   printf '%s\n' "BLOCK_AAAA=$BLOCK_AAAA"
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"
-} > "$STATE/.params-applied"
+} > "$state_stage/.params-applied"
+
+for name in hosts-home.txt local-zones.txt ptr-nets.txt; do
+  publish_params_file "$config_stage/$name" "$DEST/$name"
+done
+for name in forward-local.yaml aaaa-policy.yaml; do
+  publish_params_file "$conf_stage/$name" "$DEST/conf.d/$name"
+done
+publish_params_file "$state_stage/.params-applied" "$STATE/.params-applied"

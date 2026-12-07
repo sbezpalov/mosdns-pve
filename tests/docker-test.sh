@@ -170,6 +170,68 @@ if MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
 fi
 ok "once, always и откат .lan"
 
+if ln -s "$edited/config/hosts-home.txt" "$WORK/check-link" 2>/dev/null && [ -L "$WORK/check-link" ]; then
+  (
+    linked=$WORK/linked
+    refs=$WORK/refs
+    before=$WORK/before
+    cp -R "$edited" "$linked"
+    mkdir "$refs" "$before"
+    generated=(config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt config/conf.d/forward-local.yaml
+      config/conf.d/aaaa-policy.yaml cache/.params-applied)
+    for file in "${generated[@]}" config/config.yaml; do
+      name=${file##*/}
+      mv "$linked/$file" "$refs/$name"
+      cp "$refs/$name" "$before/$name"
+      ln -s "$refs/$name" "$linked/$file"
+    done
+    chmod 0600 "$refs/config.yaml"
+    export MOSDNS_REPO=$ROOT MOSDNS_DEST=$linked/config MOSDNS_LISTS_DIR=$linked/lists
+    export MOSDNS_STATE_DIR=$linked/cache MOSDNS_APPLY_PARAMS=always
+    export VM_IP=10.1.2.54 GATEWAY=10.1.2.254 LOCAL_DNS=192.0.2.90 PTR_NETS=10.1.3.0/24
+    export BLOCK_AAAA=yes ENABLE_LAN_ZONE=yes HOSTS_FILE=$refs/hosts-home.txt
+
+    template=$linked/config/conf.d/aaaa-policy.block.yaml
+    rm -- "$template"
+    ln -s "$WORK/missing-policy.yaml" "$template"
+    if "$ROOT/docker/apply-params.sh" > "$WORK/prepare-error.log" 2>&1; then
+      fail "применены параметры при недоступном шаблоне AAAA"
+    fi
+    for file in "${generated[@]}" config/config.yaml; do
+      name=${file##*/}
+      [ "$(readlink "$linked/$file")" = "$refs/$name" ] || fail "сбой подготовки заменил $file"
+      cmp "$before/$name" "$refs/$name"
+    done
+    [ -L "$template" ] && [ ! -e "$WORK/missing-policy.yaml" ] || fail "была перезаписана ссылка шаблона"
+    rm -- "$template"
+    cp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$template"
+
+    mkdir "$WORK/linked-directory"
+    rm -- "$linked/config/ptr-nets.txt"
+    ln -s "$WORK/linked-directory" "$linked/config/ptr-nets.txt"
+    "$ROOT/docker/apply-params.sh"
+    for file in "${generated[@]}"; do
+      [ ! -L "$linked/$file" ] && [ -f "$linked/$file" ] || fail "не подменён управляемый файл $file"
+      name=${file##*/}
+      cmp "$before/$name" "$refs/$name"
+    done
+    cmp "$before/config.yaml" "$refs/config.yaml"
+    [ "$(readlink "$linked/config/config.yaml")" = "$refs/config.yaml" ] || fail "изменена ссылка config.yaml"
+    [ ! -e "$WORK/linked-directory/ptr-nets.txt" ] || fail "файл записан в каталог по ссылке"
+    python3 -B - "$refs/config.yaml" <<'PY'
+import stat
+import sys
+from pathlib import Path
+
+assert stat.S_IMODE(Path(sys.argv[1]).stat().st_mode) == 0o600
+PY
+    grep -Fxq '10.1.3.0/24' "$linked/config/ptr-nets.txt"
+    grep -Fxq 'lan #lan' "$linked/config/local-zones.txt"
+    grep -Fxq 'VM_IP=10.1.2.54' "$linked/cache/.params-applied"
+  )
+  ok "подготовка и подмена Docker-файлов без записи через ссылки"
+fi
+
 bad=$WORK/bad
 mkdir -p "$bad/config/conf.d" "$bad/lists" "$bad/cache"
 cp "$ROOT/config.yaml" "$bad/config/config.yaml"

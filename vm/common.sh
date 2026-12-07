@@ -24,7 +24,11 @@ set_lan_markers() {
   esac
   shift
   lan_cr=$(printf '\r')
-  sed -i -e "s/$lan_cr\$//" -e "$lan_rule" "$@"
+  if [ "$(uname -s)" = Darwin ]; then
+    sed -i '' -e "s/$lan_cr\$//" -e "$lan_rule" "$@"
+  else
+    sed -i -e "s/$lan_cr\$//" -e "$lan_rule" "$@"
+  fi
 }
 
 # need_cmd cmd... — проверка наличия утилит.
