@@ -72,12 +72,27 @@ RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 
 need_cmd awk cmp mktemp
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-upgrade.XXXXXX")
-backup_stage=
-PLAN_DIR=$WORK/plan
-mkdir -p "$PLAN_DIR"
-
+WORK=
+stage_tmp=
 publishing=0
+
+remove_work() (
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(cd -- "$1" && pwd -P)" = "$1" ] || exit 1
+  journal=$1/stage-path
+  if [ -e "$journal" ] || [ -L "$journal" ]; then
+    [ -f "$journal" ] && [ ! -L "$journal" ] || exit 1
+    staged=$(cat -- "$journal") || exit 1
+    case "$staged" in /*) ;; *) exit 1 ;; esac
+    case "${staged##*/}" in .mosdns-upgrade.??????) ;; *) exit 1 ;; esac
+    if [ -e "$staged" ] || [ -L "$staged" ]; then
+      parent=${staged%/*}
+      [ -f "$staged" ] && [ ! -L "$staged" ] &&
+        [ "$(cd -- "${parent:-/}" && pwd -P)" = "${parent:-/}" ] || exit 1
+      rm -f -- "$staged" || exit 1
+    fi
+  fi
+  rm -rf -- "$1"
+)
 
 cleanup() {
   result=$?
@@ -86,8 +101,13 @@ cleanup() {
   if [ "$publishing" -eq 1 ] && [ -d "$kit_pending" ]; then
     rollback_pending_kit "$restart" || log "ОШИБКА: копия для повторного восстановления в $kit_pending"
   fi
-  if [ -n "$backup_stage" ]; then rm -rf -- "$backup_stage"; fi
-  rm -rf -- "$WORK"
+  if [ -n "$stage_tmp" ] && ! rm -f -- "$stage_tmp"; then
+    log "ОШИБКА: не удалось убрать временный файл $stage_tmp"
+    result=1
+  elif [ -n "$WORK" ] && ! remove_work "$WORK"; then
+    log "ОШИБКА: не удалось убрать рабочий каталог $WORK"
+    result=1
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -98,17 +118,28 @@ trap 'exit 143' TERM
 # та же блокировка обслуживания, которую используют остальные операции.
 if [ "$dry_run" -eq 0 ]; then
   lock_maintenance "$MAINTENANCE_LOCK" upgrade
+  mkdir -p -- "$pending_root"
+  physical_pending_root=$(cd -- "$pending_root" && pwd -P)
+  work_path=${physical_pending_root%/}/.mosdns-upgrade.work
+  try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
   if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
-    try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
-    if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
-      if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then need_cmd dig; fi
-      rollback_pending_kit "$restart" || die "не удалось завершить предыдущий откат, копия в $kit_pending"
-    fi
-    exec 6>&-
+    if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then need_cmd dig; fi
+    rollback_pending_kit "$restart" || die "не удалось завершить предыдущий откат, копия в $kit_pending"
   fi
-elif [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
-  log 'ПРЕДУПРЕЖДЕНИЕ: dry-run показывает файлы прерванного обновления до восстановления'
+  if [ -e "$work_path" ] || [ -L "$work_path" ]; then
+    remove_work "$work_path" || die "не удалось убрать рабочий каталог $work_path"
+  fi
+  (umask 077; mkdir -- "$work_path")
+  WORK=$work_path
+else
+  if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+    log 'ПРЕДУПРЕЖДЕНИЕ: dry-run показывает файлы прерванного обновления до восстановления'
+  fi
+  tmp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+  WORK=$(mktemp -d "${tmp_root%/}/mosdns-upgrade.XXXXXX")
 fi
+PLAN_DIR=$WORK/plan
+mkdir -p "$PLAN_DIR"
 
 # ---------------------------------------------------------------- источник комплекта
 SRC=
@@ -442,9 +473,8 @@ if [ -x "$MOSDNS_BIN" ]; then
 fi
 
 # ---------------------------------------------------------------- резервная копия и подмена
-mkdir -p "$pending_root"
-try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
-backup_stage=$(mktemp -d "$pending_root/.mosdns-upgrade.backup.XXXXXX")
+backup_stage=$WORK/backup
+(umask 077; mkdir -- "$backup_stage")
 
 idx=1
 while [ "$idx" -le "$plan_count" ]; do
@@ -464,7 +494,6 @@ printf '%s\n' "$backup_count" > "$backup_stage/count"
 lock_startup || die "не удалось получить блокировку запуска"
 publishing=1
 mv -fT "$backup_stage" "$kit_pending"
-backup_stage=
 
 idx=1
 while [ "$idx" -le "$plan_count" ]; do
@@ -473,10 +502,16 @@ while [ "$idx" -le "$plan_count" ]; do
   mode=$(cat "$PLAN_DIR/$idx.mode")
   dest_dir=$(dirname -- "$dest_file")
   mkdir -p "$dest_dir"
-  stage_tmp=$(mktemp "$dest_dir/.mosdns-upgrade.XXXXXX")
+  dest_dir=$(cd -- "$dest_dir" && pwd -P)
+  stage_tmp=$(mktemp "${dest_dir%/}/.mosdns-upgrade.XXXXXX")
+  # Записываем путь до копирования. Если подмена прервётся, повтор удалит
+  # точный временный файл рядом с назначением, не перебирая каталог.
+  printf '%s\n' "$stage_tmp" > "$WORK/stage-path.next"
+  mv -fT "$WORK/stage-path.next" "$WORK/stage-path"
   cp -f "$src_file" "$stage_tmp" || die "ошибка копирования в $dest_file"
   chmod "$mode" "$stage_tmp" || die "ошибка установки прав $mode для $dest_file"
   mv -fT "$stage_tmp" "$dest_file" || die "ошибка подмены $dest_file"
+  stage_tmp=
   idx=$((idx + 1))
 done
 

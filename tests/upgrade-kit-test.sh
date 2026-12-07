@@ -68,6 +68,10 @@ if [ "${UPGRADE_INTERRUPTION:-}" = config ] && [ "${3:-}" = "$MOSDNS_DIR/config.
   kill -KILL "$(cat "$UPGRADE_PID_FILE")"
   exit 0
 fi
+if [ "${UPGRADE_INTERRUPTION:-}" = stage ] && [ "${3:-}" = "$MOSDNS_DIR/config.yaml" ]; then
+  kill -KILL "$(cat "$UPGRADE_PID_FILE")"
+  exit 1
+fi
 if [ "${UPGRADE_INTERRUPTION:-}" = restore-fail ] && [ "${3:-}" = "$MOSDNS_DIR/config.yaml" ]; then
   case "${2:-}" in */.mosdns-restore.*/item) exit 1 ;; esac
 fi
@@ -410,6 +414,8 @@ done
 # 9. SIGKILL после публикации config.yaml не должен закрепить частичное
 # обновление, даже если при следующем запуске архив уже недоступен.
 export UPGRADE_PID_FILE="$WORK/upgrade-pid"
+export TMPDIR="$WORK/upgrade-scratch"
+mkdir "$TMPDIR"
 interrupt_upgrade() {
   setup_vm
   printf '\n# previous configuration\n' >> "$MOSDNS_DIR/config.yaml"
@@ -420,7 +426,11 @@ interrupt_upgrade() {
   printf '%s\n' "$interrupted" > "$UPGRADE_PID_FILE"
   if wait "$interrupted"; then fail "не удалось прервать публикацию комплекта"; fi
   cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "подмена не началась до прерывания"
-  if cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml"; then fail "не воспроизведена подмена config.yaml"; fi
+  if [ "$1" = stage ]; then
+    cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml" || fail "config.yaml заменён до прерывания"
+  elif cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml"; then
+    fail "не воспроизведена подмена config.yaml"
+  fi
 }
 previous_kit() {
   cmp -s "$WORK/previous-config.yaml" "$MOSDNS_DIR/config.yaml" || fail "не восстановлен config.yaml после прерывания"
@@ -428,6 +438,7 @@ previous_kit() {
   [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "восстановление оставило новый ad-zones.txt"
   [ ! -e "$MOSDNS_DIR/generated/ptr-home.txt" ] || fail "восстановление оставило новый ptr-home.txt"
   [ ! -e "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "снимок остался после завершения отката"
+  [ ! -e "$MOSDNS_SBIN_DIR/.mosdns-upgrade.work" ] || fail "после восстановления остался рабочий каталог комплекта"
 }
 
 interrupt_upgrade config
@@ -443,6 +454,9 @@ if UPGRADE_INTERRUPTION=restore-fail upgrade --from "$WORK/unavailable.tar.gz"; 
 if upgrade --from "$WORK/unavailable.tar.gz" --no-restart; then fail "несуществующий архив принят"; fi
 previous_kit
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "сервис перезапущен после прерывания до первого перезапуска"
+for abandoned in "$TMPDIR"/mosdns-upgrade.*; do
+  [ ! -e "$abandoned" ] || fail "после восстановления остался рабочий каталог комплекта"
+done
 
 interrupt_upgrade restart
 [ "$(cat "$RESTART_COUNT")" = 1 ] || fail "не прерван первый перезапуск"
@@ -456,5 +470,42 @@ grep -Fq 'повторите команду без --no-restart' "$WORK/no-resta
 if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
 previous_kit
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "повторный запуск не перезапустил службу с восстановленными файлами"
+
+interrupt_upgrade stage
+kit_work="$MOSDNS_SBIN_DIR/.mosdns-upgrade.work"
+IFS= read -r abandoned_stage < "$kit_work/stage-path"
+[ -s "$abandoned_stage" ] || fail "не воспроизведён оставшийся файл подмены"
+unrelated="$MOSDNS_DIR/.mosdns-upgrade.manual"
+printf 'manual copy\n' > "$unrelated"
+upgrade --from "$ROOT" --dry-run >/dev/null
+[ -s "$abandoned_stage" ] || fail "dry-run убрал файл подмены"
+if upgrade --from "$WORK/unavailable.tar.gz" --no-restart; then fail "несуществующий архив принят"; fi
+previous_kit
+[ ! -e "$abandoned_stage" ] || fail "после восстановления остался файл подмены"
+grep -Fxq 'manual copy' "$unrelated" || fail "при уборке потеряна ручная копия"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "уборка временного файла перезапустила службу"
+
+# Необходимая для уборки публикационная блокировка удерживается и при
+# отдельной блокировке обслуживания. Символическая ссылка не очищается.
+mkdir "$kit_work"
+touch "$kit_work/keep"
+if [ ! -e "$WORK/bin/flock" ]; then
+  (
+    exec 6>>"$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending.flock"
+    flock -n 6
+    if MAINTENANCE_LOCK="$WORK/other.lock" upgrade --from "$ROOT" 6>&- > "$WORK/work-locked.log" 2>&1; then
+      fail "удалось начать обновление при занятой блокировке публикации"
+    fi
+  )
+  grep -Fq 'не удалось получить блокировку публикации комплекта' "$WORK/work-locked.log"
+  [ -f "$kit_work/keep" ] || fail "удалён рабочий каталог активного обновления"
+fi
+if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
+previous_kit
+if ln -s "$MOSDNS_DIR" "$kit_work" 2>/dev/null && [ -L "$kit_work" ]; then
+  if upgrade --from "$ROOT" > "$WORK/work-link.log" 2>&1; then fail "принята ссылка вместо рабочего каталога"; fi
+  grep -Fq 'не удалось убрать рабочий каталог' "$WORK/work-link.log"
+  [ -L "$kit_work" ] && [ -f "$unrelated" ] || fail "очистка прошла через ссылку"
+fi
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'
