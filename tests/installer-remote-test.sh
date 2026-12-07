@@ -712,6 +712,16 @@ plugins = [
     {"tag": "dns-main", "type": "udp_server", "args": {"listen": "10.10.10.53:15453"}},
     {"tag": "dns-tcp", "type": "tcp_server", "args": {"listen": "[::1]:15454"}},
 ]
+hosts = os.environ.get("MOCK_LOCAL_HOSTS")
+if hosts:
+    entries = ["dns.home.arpa 10.10.10.1"] if hosts == "1" else []
+    plugins.append(
+        {
+            "tag": "hosts_local",
+            "type": "hosts",
+            "args": {"entries": entries, "files": ["hosts-home.txt"]},
+        }
+    )
 config = {"plugins": plugins}
 if Path(source).name == "config.yaml":
     if layout == "included":
@@ -759,11 +769,29 @@ case " $* " in
     ;;
   *) exit 1 ;;
 esac
-case "$*" in
-  *probe.home.arpa*)
+case "$7" in
+  probe.home.arpa)
     cat <<'OUT'
 ;; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1
 OUT
+    ;;
+  dns.home.arpa)
+    case "${MOCK_LOCAL_DNS_REPLY:-ok}:$9" in
+      nxdomain:+tcp)
+        printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n'
+        exit 0
+        ;;
+    esac
+    cat <<'OUT'
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1
+;; ANSWER SECTION:
+unrelated.home.arpa. 60 IN A 10.10.10.53
+OUT
+    case "${MOCK_LOCAL_DNS_REPLY:-ok}" in
+      wrong) printf 'dns.home.arpa. 60 IN A 10.10.10.54\n' ;;
+      no-data) ;;
+      *) printf '%s\n' 'DNS.HOME.ARPA. 60 IN A 10.10.10.53' 'dns.home.arpa. 60 IN A 10.10.10.52' ;;
+    esac
     ;;
   *)
     cat <<'OUT'
@@ -821,6 +849,31 @@ printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fai
 verify_out=$(MOCK_DNS_LAYOUT=included verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify потерял UDP из include"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify потерял TCP из include"
+
+cat > "$MOSDNS_DIR/hosts-home.txt" <<'HOSTS'
+dns.home.arpa 10.10.10.2
+full:DNS.Home.Arpa. 10.10.10.53 ::1 10.10.10.52 # используется последняя точная запись
+HOSTS
+verify_out=$(MOCK_DNS_LAYOUT=included MOCK_LOCAL_HOSTS=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_name=dns.home.arpa' || fail "guest-verify не проверил dns.home.arpa"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_expected=10.10.10.52,10.10.10.53' || fail "guest-verify неверно прочитал hosts_local"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_answer=10.10.10.52,10.10.10.53' || fail "guest-verify потерял локальные A-записи по UDP"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_answer=10.10.10.52,10.10.10.53' || fail "guest-verify потерял локальные A-записи по TCP"
+
+verify_out=$(MOCK_LOCAL_HOSTS=1 MOCK_LOCAL_DNS_REPLY=nxdomain verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NOERROR' || fail "guest-verify потерял исправный локальный UDP"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_status=NXDOMAIN' || fail "guest-verify потерял NXDOMAIN по TCP"
+
+verify_out=$(MOCK_LOCAL_HOSTS=1 MOCK_LOCAL_DNS_REPLY=wrong verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_answer=10.10.10.54' || fail "guest-verify принял A-запись другого имени"
+verify_out=$(MOCK_LOCAL_HOSTS=1 MOCK_LOCAL_DNS_REPLY=no-data verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_answer=' || fail "guest-verify принял ответ без нужных A-записей"
+
+printf 'ha.home.arpa 10.10.10.3\n' > "$MOSDNS_DIR/hosts-home.txt"
+# Конфигурация со своей базой имён без точной записи совместима с прежней пробой.
+verify_out=$(MOCK_DNS_LAYOUT=included MOCK_LOCAL_HOSTS=empty verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_name=probe.home.arpa' || fail "guest-verify потерял прежнюю пробу"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_expected=' || fail "guest-verify ожидал незаданную A-запись"
 
 verify_out=$(MOCK_DNS_LAYOUT=missing verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=UNKNOWN' || fail "guest-verify принял отсутствующий include"

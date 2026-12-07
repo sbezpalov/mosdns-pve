@@ -7,19 +7,23 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
 MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
-LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
+LOCAL_PROBE=${LOCAL_PROBE:-}
 EXTERNAL_PROBE=${EXTERNAL_PROBE:-example.com}
 
 sanitize_val() {
   printf '%s' "$1" | tr '\r\n\t' '   ' | tr -cd 'A-Za-z0-9._:/ -'
 }
 
-read_dns_endpoints() (
+read_dns_plan() (
   common_lib=${MOSDNS_LIB:-${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}/common.sh}
   if [ -r "$common_lib" ]; then
     # The installed library is checked separately and can come from an older kit.
     # shellcheck source=/dev/null
     . "$common_lib"
+  fi
+  if [ -z "$LOCAL_PROBE" ] && command -v mosdns_dns_verification_plan >/dev/null 2>&1; then
+    mosdns_dns_verification_plan "$MOSDNS_DIR/config.yaml"
+    exit $?
   fi
   if command -v mosdns_dns_endpoints >/dev/null 2>&1; then
     mosdns_dns_endpoints "$MOSDNS_DIR/config.yaml"
@@ -116,11 +120,12 @@ probe_dig() {
   fi
 }
 
-parse_dig_answer() {
-  printf '%s\n' "$1" | awk '
+parse_dig_answers() {
+  printf '%s\n' "$1" | awk -v owner="${2:-}" '
     /^;; ANSWER SECTION:/ { show = 1; next }
     show && /^;;/ { exit }
-    show && $4 == "A" && $5 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $5; exit }
+    show && (owner == "" || tolower($1) == owner) && $3 == "IN" && $4 == "A" &&
+      $5 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $5 }
   '
 }
 
@@ -136,6 +141,7 @@ probe_transport() (
     set -- +notcp +ignore
   fi
   local_status=UNKNOWN
+  local_answer=
   ext_status=UNKNOWN
   ext_answer=
   probe_host=
@@ -145,29 +151,43 @@ probe_transport() (
     if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
     probe_dig "$LOCAL_PROBE" 5 "$@"
     local_status=$status
+    local_answer=
+    if [ -n "$local_expected" ] && [ "$local_status" = NOERROR ]; then
+      local_answer=$(parse_dig_answers "$reply" dns.home.arpa. | LC_ALL=C sort -u | paste -sd ',' -)
+    fi
     probe_dig "$EXTERNAL_PROBE" 10 "$@"
     ext_status=$status
     ext_answer=
-    if [ "$ext_status" = NOERROR ]; then ext_answer=$(parse_dig_answer "$reply"); fi
-    case "$local_status" in NOERROR|NXDOMAIN) ;; *) break ;; esac
+    if [ "$ext_status" = NOERROR ]; then ext_answer=$(parse_dig_answers "$reply" | head -n 1); fi
+    if [ -n "$local_expected" ]; then
+      [ "$local_status" = NOERROR ] && [ "$local_answer" = "$local_expected" ] || break
+    else
+      case "$local_status" in NOERROR|NXDOMAIN) ;; *) break ;; esac
+    fi
     [ "$ext_status" = NOERROR ] && [ -n "$ext_answer" ] || break
   done <<EOF
-$endpoints
+$dns_plan
 EOF
   printf 'probe%s_host=%s\n' "$suffix" "$(sanitize_val "$probe_host")"
   printf '%slocal_status=%s\n' "$prefix" "$local_status"
+  printf '%slocal_answer=%s\n' "$prefix" "$local_answer"
   printf '%sexternal_status=%s\n' "$prefix" "$ext_status"
   printf '%sexternal_answer=%s\n' "$prefix" "$ext_answer"
 )
 
-endpoints=
+dns_plan=
 udp_override=
 if command -v dig >/dev/null 2>&1 && [ -x "$MOSDNS_BIN" ]; then
-  endpoints=$(read_dns_endpoints 2>/dev/null) || endpoints=
-  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$endpoints" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
+  dns_plan=$(read_dns_plan 2>/dev/null) || dns_plan=
+  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$dns_plan" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
     udp_override=$CHECK_PORT
   fi
 fi
+local_expected=$(printf '%s\n' "$dns_plan" | awk '$1 == "local_a" {print $2; exit}')
+if [ -n "$local_expected" ]; then LOCAL_PROBE=dns.home.arpa; fi
+LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
+printf 'dns_local_name=%s\n' "$(sanitize_val "$LOCAL_PROBE")"
+printf 'dns_local_expected=%s\n' "$local_expected"
 probe_transport udp
 probe_transport tcp
 exit 0

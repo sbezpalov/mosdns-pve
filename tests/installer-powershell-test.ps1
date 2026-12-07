@@ -140,21 +140,55 @@ while ($timer.ElapsedMilliseconds -lt 4500) {
       $report = $Body.IndexOf('api_status=fail')
       if ($validator -lt 0 -or $report -le $validator) { throw 'Missing API validator in the SSH script' }
       return [pscustomobject]@{
-        Stdout = "mosdns_upgrade=yes`nservice=started`napi=$($case.Api)`ndns_local_status=NXDOMAIN`ndns_external_status=NOERROR`ndns_external_answer=192.0.2.1`ndns_tcp_local_status=$($case.Tcp)`ndns_tcp_external_status=NOERROR`ndns_tcp_external_answer=192.0.2.1`n"
+        Stdout = @(
+          'mosdns_upgrade=yes'
+          'service=started'
+          "api=$($case.Api)"
+          "dns_local_name=$($case['LocalName'])"
+          "dns_local_expected=$($case['LocalExpected'])"
+          "dns_local_status=$($case.Udp)"
+          "dns_local_answer=$($case['UdpAnswer'])"
+          'dns_external_status=NOERROR'
+          'dns_external_answer=192.0.2.1'
+          "dns_tcp_local_status=$($case.Tcp)"
+          "dns_tcp_local_answer=$($case['TcpAnswer'])"
+          'dns_tcp_external_status=NOERROR'
+          'dns_tcp_external_answer=192.0.2.1'
+        ) -join "`n"
       }
     }
     function Add-Check { }
     $script:RepoRoot = $repo
     $script:Cfg = @{ NoRestart = $false }
     foreach ($case in @(
-      @{ Api = 'ok'; Tcp = 'NXDOMAIN'; Expected = $true },
-      @{ Api = 'fail'; Tcp = 'NXDOMAIN'; Expected = $false },
-      @{ Api = 'ok'; Tcp = 'TIMEOUT'; Expected = $false }
+      @{ Api = 'ok'; Udp = 'NXDOMAIN'; Tcp = 'NXDOMAIN'; Expected = $true },
+      @{ Api = 'fail'; Udp = 'NXDOMAIN'; Tcp = 'NXDOMAIN'; Expected = $false },
+      @{ Api = 'ok'; Udp = 'NXDOMAIN'; Tcp = 'TIMEOUT'; Expected = $false },
+      @{
+        Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1,192.0.2.2'
+        Udp = 'NOERROR'; UdpAnswer = '192.0.2.1,192.0.2.2'
+        Tcp = 'NOERROR'; TcpAnswer = '192.0.2.1,192.0.2.2'; Expected = $true
+      },
+      @{
+        Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1'
+        Udp = 'NOERROR'; UdpAnswer = '192.0.2.1'; Tcp = 'NXDOMAIN'; Expected = $false
+      },
+      @{
+        Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1'
+        Udp = 'NOERROR'; UdpAnswer = '192.0.2.2'
+        Tcp = 'NOERROR'; TcpAnswer = '192.0.2.1'; Expected = $false
+      },
+      @{
+        Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1'
+        Udp = 'NOERROR'; Tcp = 'NOERROR'; TcpAnswer = '192.0.2.1'; Expected = $false
+      }
     )) {
       $accepted = $true
       try { Invoke-GuestVerify }
       catch { $accepted = $false }
-      if ($accepted -ne $case.Expected) { throw 'Unexpected API or TCP result during upgrade' }
+      if ($accepted -ne $case.Expected) {
+        throw "Unexpected upgrade result for API=$($case.Api), UDP=$($case.Udp) $($case['UdpAnswer']), TCP=$($case.Tcp) $($case['TcpAnswer'])"
+      }
     }
   }
 

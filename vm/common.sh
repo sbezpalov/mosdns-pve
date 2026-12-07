@@ -337,6 +337,7 @@ listener_config() (
     exit 1
   }
   python3 -B -X utf8 - "$mode" "$MOSDNS_BIN" "$parsed/config.json" "$directory" "$@" <<'PY'
+import ipaddress
 import json
 import re
 import subprocess
@@ -421,6 +422,26 @@ def dns_endpoints(servers):
         yield transport, host, int(port)
 
 
+def local_dns_ipv4(plugins, directory):
+    for plugin in plugins:
+        if plugin.get("tag") != "hosts_local" or plugin.get("type") != "hosts":
+            continue
+        args = plugin.get("args") or {}
+        rules = list(args.get("entries") or [])
+        for file in args.get("files") or []:
+            with (directory / file).open(encoding="utf-8") as stream:
+                rules.extend(line.partition("#")[0] for line in stream)
+        addresses = []
+        # mosdns assigns the last exact rule for a name, with files after inline entries.
+        for rule in rules:
+            fields = rule.split()
+            if fields and fields[0].removeprefix("full:").lower().removesuffix(".") == "dns.home.arpa":
+                addresses = fields[1:]
+        ips = map(ipaddress.ip_address, addresses)
+        return sorted({str(ip) for ip in ips if ip.version == 4})
+    return []
+
+
 def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file):
     if not all(0 < port <= 65535 for port in (dns_port, api_port)) or dns_port == api_port:
         raise ValueError("некорректные порты пробного запуска")
@@ -462,7 +483,11 @@ def main():
     if mode == "trial":
         dns, api, plan = arguments
         prepare_trial(config, plugins, servers, int(dns), int(api), plan)
-    elif mode == "endpoints":
+    elif mode in ("endpoints", "verify"):
+        if mode == "verify":
+            addresses = local_dns_ipv4(plugins, directory)
+            if addresses:
+                print("local_a", ",".join(addresses))
         for endpoint in endpoints:
             print(*endpoint)
     else:
@@ -568,6 +593,11 @@ dns_probe_target() {
 # mosdns_dns_endpoints CONFIG — протокол, адрес и порт обычных DNS-слушателей.
 mosdns_dns_endpoints() {
   listener_config "$1" "$MOSDNS_DIR" endpoints
+}
+
+# mosdns_dns_verification_plan CONFIG — DNS-слушатели и ожидаемые A-записи dns.home.arpa.
+mosdns_dns_verification_plan() {
+  listener_config "$1" "$MOSDNS_DIR" verify
 }
 
 # Успешный DNS-ответ в локальной зоне по указанному транспорту.

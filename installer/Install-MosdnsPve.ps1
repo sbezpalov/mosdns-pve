@@ -1700,16 +1700,27 @@ function Invoke-GuestVerify {
     $failed = $true
   }
 
+  $localName = [string]$facts['dns_local_name']
+  $localExpected = [string]$facts['dns_local_expected']
   foreach ($transport in @('UDP', 'TCP')) {
     $prefix = 'dns_'
     if ($transport -eq 'TCP') { $prefix = 'dns_tcp_' }
     $localSt = [string]$facts[($prefix + 'local_status')]
+    $localAns = [string]$facts[($prefix + 'local_answer')]
     $extSt = [string]$facts[($prefix + 'external_status')]
     $extAns = [string]$facts[($prefix + 'external_answer')]
     if (-not $localSt) { $localSt = 'UNKNOWN' }
     if (-not $extSt) { $extSt = 'UNKNOWN' }
+    $localOk = $localSt -cin @('NOERROR', 'NXDOMAIN')
+    $localValue = "$localName $localSt".Trim()
+    if ($localExpected) {
+      $localOk = $localSt -ceq 'NOERROR' -and $localAns -ceq $localExpected
+      $actual = $localAns
+      if (-not $actual) { $actual = 'нет A-записей' }
+      $localValue = "$localValue, $actual (ожидается $localExpected)"
+    }
     $rows = @(
-      @{ Name = "DNS $transport локально"; Value = $localSt; Ok = ($localSt -cin @('NOERROR', 'NXDOMAIN')) },
+      @{ Name = "DNS $transport локально"; Value = $localValue; Ok = $localOk },
       @{ Name = "DNS $transport внешний домен"; Value = "$extSt, $extAns"; Ok = ($extSt -ceq 'NOERROR' -and (Test-IPv4Address $extAns)) }
     )
     foreach ($row in $rows) {
