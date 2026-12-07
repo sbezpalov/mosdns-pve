@@ -174,6 +174,10 @@ extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-poli
   || fail "потеряна политика AAAA из --params"
 extract /usr/local/lib/mosdns/prepare-cache.py | cmp "$ROOT/vm/prepare-cache.py" - \
   || fail "в cloud-init нет скрипта подготовки DNS-кеша"
+extract /usr/local/sbin/mosdns-ctl | cmp "$ROOT/vm/mosdns-ctl.sh" - \
+  || fail "в cloud-init нет mosdns-ctl для запуска OpenRC"
+extract /etc/init.d/mosdns | cmp "$ROOT/vm/openrc-mosdns" - \
+  || fail "в cloud-init нет актуальной службы OpenRC"
 grep -Eq '^wb\.lan[[:space:]]' <<< "$(extract /etc/mosdns/hosts-home.txt)" || fail "не включена зона .lan из --params"
 
 printf 'custom.home.arpa 198.51.100.7\n' > "$WORK/custom-hosts"

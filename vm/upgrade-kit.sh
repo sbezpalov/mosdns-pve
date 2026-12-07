@@ -210,7 +210,8 @@ for req in \
   [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
 done
 cache_helper="$SRC/vm/prepare-cache.py"
-if [ ! -r "$cache_helper" ] && grep -Fq '/usr/local/lib/mosdns/prepare-cache.py' "$SRC/vm/openrc-mosdns"; then
+if [ ! -r "$cache_helper" ] && grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.py' \
+    -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
   die "в источнике отсутствует обязательный файл: $cache_helper"
 fi
 
@@ -318,9 +319,9 @@ fi
 plan_count=0
 skip_count=0
 keep_count=0
-mosdns_etc_changed=0
+mosdns_restart_needed=0
 
-add_plan() { # POLICY MODE SRC DEST SCOPE(etc|sys)
+add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
   policy=$1
   mode=$2
   src_file=$3
@@ -350,9 +351,7 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|sys)
   printf '%s' "$src_file" > "$PLAN_DIR/$plan_count.src"
   printf '%s' "$dest_file" > "$PLAN_DIR/$plan_count.dest"
   printf '%s' "$scope" > "$PLAN_DIR/$plan_count.scope"
-  if [ "$scope" = etc ]; then
-    mosdns_etc_changed=1
-  fi
+  case "$scope" in etc|service) mosdns_restart_needed=1 ;; esac
   if [ "$dry_run" -eq 1 ]; then
     case "$action" in
       ADD)    printf 'ДОБАВИТЬ   %s (%s)\n' "$dest_file" "$mode" ;;
@@ -362,19 +361,19 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|sys)
 }
 
 # Системные компоненты комплекта
-add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" sys
+add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" service
 if [ -r "$cache_helper" ]; then
-  add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" sys
+  add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys
 add_plan always 0644 "$SRC/vm/inco-enterprise-ca.pem"        "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" sys
 add_plan always 0755 "$SRC/vm/install-mosdns.sh"             "$MOSDNS_SBIN_DIR/mosdns-install" sys
-add_plan always 0755 "$SRC/vm/mosdns-ctl.sh"                 "$MOSDNS_SBIN_DIR/mosdns-ctl" sys
+add_plan always 0755 "$SRC/vm/mosdns-ctl.sh"                 "$MOSDNS_SBIN_DIR/mosdns-ctl" service
 add_plan always 0755 "$SRC/vm/firstboot.sh"                  "$MOSDNS_SBIN_DIR/mosdns-firstboot" sys
 add_plan always 0755 "$SRC/vm/upgrade-kit.sh"                "$MOSDNS_SBIN_DIR/mosdns-upgrade" sys
 add_plan always 0755 "$SRC/update-lists.sh"                  "$MOSDNS_SBIN_DIR/mosdns-update-lists" sys
-add_plan always 0755 "$SRC/vm/openrc-mosdns"                 "$INIT_DIR/mosdns" sys
+add_plan always 0755 "$SRC/vm/openrc-mosdns"                 "$INIT_DIR/mosdns" service
 add_plan always 0644 "$SRC/vm/sysctl-mosdns.conf"            "$SYSCTL_DIR/90-mosdns.conf" sys
 add_plan always 0644 "$SRC/vm/logrotate-mosdns"              "$LOGROTATE_DIR/mosdns" sys
 add_plan always 0755 "$SRC/vm/periodic-mosdns-update-lists"  "$PERIODIC_DIR/mosdns-update-lists" sys
@@ -515,7 +514,7 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ]; then
 fi
 
 should_restart=0
-if [ "$restart" -eq 1 ] && [ "$mosdns_etc_changed" -eq 1 ]; then
+if [ "$restart" -eq 1 ] && [ "$mosdns_restart_needed" -eq 1 ]; then
   if [ "$RESTART_CMD" != "rc-service $SERVICE restart" ]; then
     should_restart=1
   elif command -v rc-service >/dev/null 2>&1 && rc-service "$SERVICE" status >/dev/null 2>&1; then

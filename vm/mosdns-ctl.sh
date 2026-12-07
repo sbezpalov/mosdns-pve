@@ -3,6 +3,10 @@
 # Использование: mosdns-ctl {status|check|reload|gen-ptr|aaaa block|pass|lan on|off|querylog on|off|flush|test}
 set -eu
 
+openrc_runtime=/run/mosdns
+if [ "${1:-}" = openrc-run ]; then
+  MOSDNS_LIB=$openrc_runtime/common.sh
+fi
 # shellcheck source=vm/common.sh
 . "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
 
@@ -131,6 +135,67 @@ restart_checked() {
   wait_for_config_dns 10 || die "служба не подтвердила готовность после перезапуска"
 }
 
+publish_openrc_config() (
+  stage=$(mktemp -d "$openrc_runtime/.config.XXXXXX") || exit 1
+  trap 'rm -rf -- "$stage"' EXIT
+  cp "$MOSDNS_DIR/config.yaml" "$stage/config.yaml" || exit 1
+  mosdns_api_loopback "$stage/config.yaml" || die 'API mosdns должен слушать только 127.0.0.1:9099'
+  chown root:mosdns "$stage/config.yaml" && chmod 0640 "$stage/config.yaml" || exit 1
+  mv -fT "$stage/config.yaml" "$openrc_runtime/config.yaml"
+)
+
+prepare_openrc() (
+  stage=$(mktemp -d "$openrc_runtime/.launcher.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  # Откат комплекта может заменить установленные скрипты уже работающей службы.
+  cp /usr/local/sbin/mosdns-ctl /usr/local/lib/mosdns/common.sh "$stage/"
+  chmod 0700 "$stage/mosdns-ctl"
+  chmod 0600 "$stage/common.sh"
+  if [ -r /usr/local/lib/mosdns/prepare-cache.py ]; then
+    cp /usr/local/lib/mosdns/prepare-cache.py "$stage/"
+    chmod 0600 "$stage/prepare-cache.py"
+  fi
+  recover_binary_before_start
+  recover_kit_before_start
+  recover_lists_before_start
+  publish_openrc_config
+  for file in mosdns-ctl common.sh; do
+    mv -fT "$stage/$file" "$openrc_runtime/$file"
+  done
+  if [ -f "$stage/prepare-cache.py" ]; then
+    mv -fT "$stage/prepare-cache.py" "$openrc_runtime/prepare-cache.py"
+  else
+    rm -f -- "$openrc_runtime/prepare-cache.py"
+  fi
+)
+
+run_openrc() {
+  recover_binary_before_start
+  # Без отката комплекта сохраняем конфигурацию, принятую при штатном запуске.
+  recover_kit_before_start publish_openrc_config
+  recover_lists_before_start
+  if [ -r "$openrc_runtime/prepare-cache.py" ]; then
+    python3 -B "$openrc_runtime/prepare-cache.py" "$MOSDNS_DIR" "$openrc_runtime/config.yaml"
+  else
+    # Ранние версии mosdns-upgrade ещё не устанавливали помощник кеша.
+    rm -f -- "$MOSDNS_DIR/state/public-cache.dump" "$MOSDNS_DIR/state/cache-routes.sha256"
+  fi
+
+  # После подготовки OpenRC наблюдает тот же PID, уже без прав root.
+  exec python3 -B - "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml" <<'PY'
+import os
+import pwd
+import sys
+
+binary, directory, config = sys.argv[1:]
+account = pwd.getpwnam("mosdns")
+os.initgroups(account.pw_name, account.pw_gid)
+os.setgid(account.pw_gid)
+os.setuid(account.pw_uid)
+os.execv(binary, [binary, "start", "-c", config, "-d", directory])
+PY
+}
+
 # Снимок файлов, которые меняет переключатель (и производного PTR).
 apply_switch() (
   action=$1
@@ -214,6 +279,8 @@ case "$cmd" in
     ;;
   check) lock_maintenance "$MAINTENANCE_LOCK"; check_conf ;;
   gen-ptr) gen_ptr ;;
+  openrc-prepare) prepare_openrc ;;
+  openrc-run) run_openrc ;;
   reload) lock_maintenance "$MAINTENANCE_LOCK"; restart_checked ;;
   aaaa)
     case "${1:-}" in block|pass) ;; *) usage ;; esac

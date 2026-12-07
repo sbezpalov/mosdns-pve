@@ -8,10 +8,9 @@ description="mosdns DNS router"
 
 mosdns_dir=/etc/mosdns
 runtime_dir=/run/mosdns
-runtime_config=$runtime_dir/config.yaml
-command="/usr/local/bin/mosdns"
-command_args="start -c $runtime_config -d $mosdns_dir"
-command_user="mosdns:mosdns"
+command="$runtime_dir/mosdns-ctl"
+command_args="openrc-run"
+export MOSDNS_DIR=$mosdns_dir MOSDNS_BIN=/usr/local/bin/mosdns MOSDNS_SBIN_DIR=/usr/local/sbin
 
 supervisor="supervise-daemon"
 respawn_delay=3
@@ -28,38 +27,20 @@ depend() {
 
 stop_pre() (
 	[ "${RC_CMD:-}" = restart ] || exit 0
-	MOSDNS_BIN=$command
 	# shellcheck source=vm/common.sh
 	. /usr/local/lib/mosdns/common.sh
 	mosdns_api_loopback "$mosdns_dir/config.yaml" || die 'API mosdns должен слушать только 127.0.0.1:9099'
 )
 
-start_pre() (
-	MOSDNS_DIR=$mosdns_dir
-	MOSDNS_BIN=$command
-	MOSDNS_SBIN_DIR=/usr/local/sbin
-	# shellcheck source=vm/common.sh
-	. /usr/local/lib/mosdns/common.sh
-	recover_kit_before_start || exit 1
-	recover_binary_before_start || exit 1
-	recover_lists_before_start || exit 1
-
-	checkpath -d -m 0750 -o root:mosdns "$runtime_dir" || exit 1
-	stage=$(mktemp -d "$runtime_dir/.config.XXXXXX") || exit 1
-	trap 'rm -rf -- "$stage"' EXIT
-	cp "$mosdns_dir/config.yaml" "$stage/config.yaml" || exit 1
-	mosdns_api_loopback "$stage/config.yaml" || die 'API mosdns должен слушать только 127.0.0.1:9099'
-
-	checkpath -d -m 0750 -o mosdns:mosdns /var/lib/mosdns /var/log/mosdns || exit 1
-	checkpath -f -m 0640 -o mosdns:mosdns /var/log/mosdns/mosdns.log || exit 1
+start_pre() {
+	checkpath -d -m 0750 -o root:mosdns "$runtime_dir" || return 1
+	MOSDNS_LIB=/usr/local/lib/mosdns/common.sh /usr/local/sbin/mosdns-ctl openrc-prepare || return 1
+	checkpath -d -m 0750 -o mosdns:mosdns /var/lib/mosdns /var/log/mosdns || return 1
+	checkpath -f -m 0640 -o mosdns:mosdns /var/log/mosdns/mosdns.log || return 1
 	if [ ! -s "$mosdns_dir/generated/ptr-home.txt" ]; then
-		/usr/local/sbin/mosdns-ctl gen-ptr || exit 1
+		/usr/local/sbin/mosdns-ctl gen-ptr || return 1
 	fi
 	if [ ! -e "$mosdns_dir/state" ]; then
-		ln -sfn /var/lib/mosdns "$mosdns_dir/state" || exit 1
+		ln -sfn /var/lib/mosdns "$mosdns_dir/state" || return 1
 	fi
-	python3 -B /usr/local/lib/mosdns/prepare-cache.py "$mosdns_dir" "$stage/config.yaml" || exit 1
-	chown root:mosdns "$stage/config.yaml" && chmod 0640 "$stage/config.yaml" || exit 1
-	# Автоматический перезапуск OpenRC использует ту же проверенную копию.
-	mv -fT "$stage/config.yaml" "$runtime_config"
-)
+}

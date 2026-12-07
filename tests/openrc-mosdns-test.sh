@@ -37,6 +37,9 @@ cp "$config" /tmp/openrc-original.yaml
 rc-service -D mosdns start
 wait_for_service
 pid_before=$pid
+mosdns_uid=$(id -u mosdns)
+[ "$mosdns_uid" -ne 0 ]
+[ "$(awk '/^Uid:/ { print $2, $3, $4, $5 }' "/proc/$pid/status")" = "$mosdns_uid $mosdns_uid $mosdns_uid $mosdns_uid" ]
 cmp "$config" /run/mosdns/config.yaml
 [ "$(stat -c '%a %U:%G' /run/mosdns)" = '750 root:mosdns' ]
 [ "$(stat -c '%a %U:%G' /run/mosdns/config.yaml)" = '640 root:mosdns' ]
@@ -51,8 +54,31 @@ grep -F 'API mosdns должен слушать только 127.0.0.1:9099' /tm
 wait_for_service
 [ "$pid" = "$pid_before" ]
 
+# Активная публикация блокирует запуск. После освобождения блокировки идёт откат.
+lists=/etc/mosdns/lists
+exec 8>"$lists/.publish.flock"
+flock -n 8
+mkdir -m 0700 "$lists/.pending"
+cp -p "$lists"/*.txt "$lists/.pending/"
+cp "$lists/ru-domains.txt" /tmp/openrc-original-list.txt
+printf 'domain:partial-publish.test\n' > "$lists/ru-domains.txt"
 kill -TERM "$pid_before"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if grep -Fq 'нельзя запустить mosdns во время замены списков' /var/log/mosdns/mosdns.log; then
+    break
+  fi
+  sleep 1
+done
+grep -Fq 'нельзя запустить mosdns во время замены списков' /var/log/mosdns/mosdns.log
+if pgrep -x mosdns; then
+  exit 1
+fi
+[ -d "$lists/.pending" ]
+flock -u 8
+exec 8>&-
 wait_for_service "$pid_before"
+cmp /tmp/openrc-original-list.txt "$lists/ru-domains.txt"
+[ ! -e "$lists/.pending" ]
 cmp /tmp/openrc-original.yaml /run/mosdns/config.yaml
 rc-service -D mosdns stop
 if rc-service -D mosdns start; then
@@ -69,4 +95,55 @@ wait_for_service
 cmp "$config" /run/mosdns/config.yaml
 rc-service -D mosdns restart
 wait_for_service "$pid"
-printf 'OpenRC проверяет API до запуска и перезапуска и сохраняет конфигурацию при respawn\n'
+
+# Обновление разрешило проверочный перезапуск, но прервалось до подтверждения.
+kit_pending=/usr/local/sbin/.mosdns-upgrade.pending
+exec 6>"$kit_pending.flock"
+flock -n 6
+mkdir -m 0700 "$kit_pending"
+printf '4\n' > "$kit_pending/count"
+printf '%s' "$config" > "$kit_pending/path-1"
+cp -p "$config" "$kit_pending/orig-1"
+printf '%s' /usr/local/sbin/mosdns-ctl > "$kit_pending/path-2"
+printf '#!/bin/sh\nexit 43\n' > "$kit_pending/orig-2"
+chmod 0755 "$kit_pending/orig-2"
+printf '%s' /usr/local/lib/mosdns/common.sh > "$kit_pending/path-3"
+printf 'exit 43\n' > "$kit_pending/orig-3"
+printf '%s' /usr/local/lib/mosdns/prepare-cache.py > "$kit_pending/path-4"
+touch "$kit_pending/absent-4"
+cp "$config" /tmp/openrc-before-kit.yaml
+printf '\n# Новый комплект\n' >> "$config"
+touch "$kit_pending/.restart-ready"
+rc-service -D mosdns restart 6>&-
+wait_for_service "$pid"
+cmp "$config" /run/mosdns/config.yaml
+[ -d "$kit_pending" ]
+
+binary=/usr/local/bin/mosdns
+mkdir -m 0700 "$binary.pending"
+cp -p "$binary" "$binary.pending/previous"
+cp "$binary" /tmp/openrc-before-binary
+printf '#!/bin/sh\nexit 43\n' > /tmp/openrc-failed-binary
+chmod 0755 /tmp/openrc-failed-binary
+mv /tmp/openrc-failed-binary "$binary"
+flock -u 6
+exec 6>&-
+kill -TERM "$pid"
+wait_for_service "$pid"
+[ ! -e "$kit_pending" ]
+[ ! -e "$binary.pending" ]
+cmp /tmp/openrc-before-binary "$binary"
+cmp /tmp/openrc-before-kit.yaml "$config"
+cmp "$config" /run/mosdns/config.yaml
+kill -TERM "$pid"
+wait_for_service "$pid"
+
+# Старый установщик может обновить службу без отдельного помощника кеша.
+cp /run/mosdns/mosdns-ctl /usr/local/sbin/mosdns-ctl
+cp /run/mosdns/common.sh /usr/local/lib/mosdns/common.sh
+test ! -e /usr/local/lib/mosdns/prepare-cache.py
+test -e /var/lib/mosdns/cache-routes.sha256
+rc-service -D mosdns restart
+wait_for_service "$pid"
+test ! -e /var/lib/mosdns/cache-routes.sha256
+printf 'OpenRC восстанавливает списки, бинарник и конфигурацию перед повторным запуском\n'

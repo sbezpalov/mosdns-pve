@@ -174,6 +174,15 @@ grep -Fxq '42.10.10.10.in-addr.arpa. 300 IN PTR custom.home.arpa.' "$MOSDNS_DIR/
 upgrade --from "$ROOT"
 [ "$(cat "$RESTART_COUNT")" = 1 ] || fail "повторный запуск не должен вызывать перезапуск"
 
+# Изменения службы вступают в силу даже при неизменном дереве /etc/mosdns.
+printf '\n# предыдущая служба\n' >> "$INIT_DIR/mosdns"
+upgrade --from "$ROOT" --keep-config
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "обновлённая служба OpenRC не перезапущена"
+printf '\n# предыдущий mosdns-ctl\n' >> "$MOSDNS_SBIN_DIR/mosdns-ctl"
+upgrade --from "$ROOT" --keep-config --no-restart
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "--no-restart не установил mosdns-ctl"
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "--no-restart перезапустил службу OpenRC"
+
 # Кавычки у tag допустимы в YAML. Привязки UDP и TCP сохраняются отдельно.
 setup_vm
 sed -i -e 's/tag: udp_server/tag: "udp_server"/' \
@@ -227,7 +236,13 @@ if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missi
   fail "принят комплект со службой OpenRC без нужного ей скрипта"
 fi
 grep -Fq 'prepare-cache.py' "$WORK/missing-cache-helper.log" || fail "нет диагностики отсутствующего скрипта"
-sed '/python3 -B .*prepare-cache.py/d' "$ROOT/vm/openrc-mosdns" > "$staged_vm/openrc-mosdns"
+cat > "$staged_vm/openrc-mosdns" <<'OPENRC'
+#!/sbin/openrc-run
+command=/usr/local/bin/mosdns
+command_args="start -c /etc/mosdns/config.yaml -d /etc/mosdns"
+command_user=mosdns:mosdns
+supervisor=supervise-daemon
+OPENRC
 upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run >/dev/null
 cp "$ROOT/vm/openrc-mosdns" "$ROOT/vm/prepare-cache.py" "$staged_vm/"
 tar -czf "$WORK/kit.tar.gz" -C "$WORK/archive-stage" mosdns-pve-main

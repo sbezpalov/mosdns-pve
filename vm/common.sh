@@ -75,6 +75,7 @@ retire_pending_kit() (
 
 recover_kit_before_start() (
   [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
+  on_restore=${1:-:}
   lock_status=0
   try_lock_kit_publication || lock_status=$?
   case "$lock_status" in
@@ -87,7 +88,8 @@ recover_kit_before_start() (
     *) die "не удалось проверить блокировку публикации комплекта" ;;
   esac
   [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
-  if ! restore_pending_kit || ! retire_pending_kit; then
+  # Вызывающий может обновить рабочую конфигурацию до удаления снимка.
+  if ! restore_pending_kit || ! "$on_restore" || ! retire_pending_kit; then
     die "не удалось восстановить файлы комплекта из $kit_pending"
   fi
   log 'восстановлены файлы после прерванного обновления комплекта'
