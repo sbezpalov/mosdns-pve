@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+export PERL5LIB="$ROOT/tests/fixtures${PERL5LIB:+:$PERL5LIB}"
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 
@@ -79,7 +80,7 @@ cat > "$WORK/bin/pvesm" <<'SH'
 #!/bin/sh
 printf 'pvesm %s\n' "$*" >> "$MOCK_PVE_CALLS"
 case "$1" in
-  status) printf 'Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n' ;;
+  status) printf 'mock PVE: unrelated storage did not respond\n' >&2; exit 37 ;;
   path)
     [ "${MOCK_SNIPPET_PATH_FAILURE:-0}" = 0 ] || exit 23
     printf '%s/%s\n' "$MOCK_PVE_SNIPPETS" "${2##*/}" ;;
@@ -299,6 +300,19 @@ if deploy --mosdns-version v4.0.0; then fail "принята версия вне
 cmp "$WORK/expected.yaml" "$snippet" || fail "ошибка затронула существующий сниппет"
 
 : > "$MOCK_PVE_CALLS"
+for storage in remote-only offline unreachable vm-state-only; do
+  if MOCK_PVE_CALLS="$WORK/$storage.calls" deploy --target-storage "$storage" > "$WORK/$storage.log" 2>&1; then
+    fail "клонирование началось с недоступным или неподходящим хранилищем '$storage'"
+  fi
+  grep -Fq -- "$storage" "$WORK/$storage.log" || fail "ошибка не указала хранилище '$storage'"
+  if grep -Eq '^(qm clone|pvesm path) ' "$WORK/$storage.calls"; then
+    fail "скрипт дошёл до подготовки сниппета или клонирования после ошибки хранилища"
+  fi
+done
+MOCK_PVE_CALLS="$WORK/vm-volume-only.calls" deploy --vmid 156 --target-storage vm-volume-only
+grep -Fxq 'qm clone 9053 156 --name mosdns --full 1 --storage vm-volume-only' "$WORK/vm-volume-only.calls" \
+  || fail "скрипт не передал хранилище с типом vm-vol при клонировании"
+
 if MOCK_SNIPPET_PATH_FAILURE=1 deploy > "$WORK/path-failure.log" 2>&1; then
   fail "развёртывание прошло без пути к сниппету"
 fi

@@ -48,19 +48,21 @@ PARENT_NIC=${PARENT_NIC-}
 [[ $MOSDNS_VERSION == latest || $MOSDNS_VERSION =~ ^v5\.[0-9]+\.[0-9]+$ ]] || fail "версия mosdns"
 [ -d "$KIT_DIR" ] || fail "нет каталога комплекта"
 [ -r "$SSH_PUBKEY_FILE" ] || fail "нет публичного ключа"
+# shellcheck source=lib/pve-storage.sh
+source "$KIT_DIR/lib/pve-storage.sh"
 
 command -v pct >/dev/null 2>&1 || fail "не найдена команда pct"
 command -v pveam >/dev/null 2>&1 || fail "не найдена команда pveam"
-command -v pvesm >/dev/null 2>&1 || fail "не найдена команда pvesm"
+command -v perl >/dev/null 2>&1 || fail "не найдена команда perl"
 command -v ip >/dev/null 2>&1 || fail "не найдена команда ip"
 
 if pct status "$CTID" >/dev/null 2>&1 || qm status "$CTID" >/dev/null 2>&1; then
   fail "идентификатор $CTID уже занят (контейнером или VM). Удаление автоматически не выполняется."
 fi
 
-pvesm status --content rootdir 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$STORAGE" \
-  || fail "в активном хранилище '$STORAGE' нет типа rootdir для корневого тома LXC"
-pvesm status --content vztmpl 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fxq -- "$VZTMPL_STORAGE" \
+pve_storage_active "$STORAGE" rootdir \
+  || fail "в активном хранилище '$STORAGE' нет типа rootdir или ct-vol для корневого тома LXC"
+pve_storage_active "$VZTMPL_STORAGE" vztmpl \
   || fail "в активном хранилище '$VZTMPL_STORAGE' нет типа vztmpl (туда pveam кладёт шаблон Alpine)"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-lxc.XXXXXXXX")

@@ -64,17 +64,19 @@ is_vmid "$TEMPLATE_ID" || fail "VMID шаблона должен быть чис
 
 if [ "$DRY_RUN" != 1 ]; then
   [ "$(id -u)" -eq 0 ] || fail "запускайте от root на хосте PVE"
-  need qm pvesm
+  need qm pvesm perl
+  # shellcheck source=lib/pve-storage.sh
+  source "$ROOT/lib/pve-storage.sh"
   qm config "$TEMPLATE_ID" 2>/dev/null | grep -Fx 'template: 1' >/dev/null \
     || fail "VMID $TEMPLATE_ID не является шаблоном (сначала ./build-template.sh)"
   if qm status "$NEW_VMID" >/dev/null 2>&1; then
     fail "VMID $NEW_VMID уже существует"
   fi
   if [ -n "$TARGET_STORAGE" ]; then
-    pvesm status --content images 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fx -- "$TARGET_STORAGE" >/dev/null \
-      || fail "активное хранилище '$TARGET_STORAGE' с типом 'images' не найдено"
+    pve_storage_active "$TARGET_STORAGE" images \
+      || fail "активное хранилище '$TARGET_STORAGE' для дисков VM не найдено (тип images или vm-vol)"
   fi
-  pvesm status --content snippets 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fx -- "$SNIPPET_STORAGE" >/dev/null \
+  pve_storage_active "$SNIPPET_STORAGE" snippets \
     || fail "в активном хранилище '$SNIPPET_STORAGE' не включён тип содержимого 'snippets'"
 fi
 

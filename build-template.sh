@@ -57,13 +57,15 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   [ "$(id -u)" -eq 0 ] || fail "запускайте от root на хосте PVE"
   need qm pvesm curl sha512sum stat sort qemu-img numfmt perl
+  # shellcheck source=lib/pve-storage.sh
+  source "$ROOT/lib/pve-storage.sh"
   perl -MJSON::PP -e 1 >/dev/null 2>&1 || fail "Perl-модуль JSON::PP нужен для чтения размера образа из qemu-img"
   if qm status "$VMID" >/dev/null 2>&1; then
     fail "VMID $VMID уже существует. Выберите другой (--vmid) или удалите VM вручную."
   fi
-  pvesm status --content images 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fx -- "$STORAGE" >/dev/null \
-    || fail "активное хранилище '$STORAGE' с типом 'images' не найдено (pvesm status)"
-  pvesm status --content snippets 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1}' | grep -Fx -- "$SNIPPET_STORAGE" >/dev/null \
+  pve_storage_active "$STORAGE" images \
+    || fail "активное хранилище '$STORAGE' для дисков VM не найдено (тип images или vm-vol)"
+  pve_storage_active "$SNIPPET_STORAGE" snippets \
     || fail "в активном хранилище '$SNIPPET_STORAGE' не включён тип содержимого 'snippets'.
 Включите: Datacenter -> Storage -> $SNIPPET_STORAGE -> Edit -> Content -> Snippets
 (или: pvesm set $SNIPPET_STORAGE --content iso,vztmpl,backup,snippets — перечислите все нужные типы)"

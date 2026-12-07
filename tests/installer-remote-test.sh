@@ -197,6 +197,7 @@ SH
 # --- lxc-deploy.sh: тип хранилища для корневого тома ---------------------------
 lxc_kit=$WORK/lxc-kit
 mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
+cp "$ROOT/lib/pve-storage.sh" "$lxc_kit/lib/"
 touch "$lxc_kit/vm-admin.pub"
 cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
 #!/bin/bash
@@ -216,6 +217,7 @@ chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh
 # Удалённый Bash вызывает функции даже после добавления системных каталогов в PATH.
 # shellcheck disable=SC2329
 lxc_storage_plan() (
+  export PERL5LIB="$ROOT/tests/fixtures${PERL5LIB:+:$PERL5LIB}"
   export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
   export lxc_network_case="${3:-veth}"
   export lxc_events="$lxc_kit/events-$lxc_network_case"
@@ -288,13 +290,8 @@ lxc_storage_plan() (
     return 99
   }
   pvesm() {
-    printf 'Name Type Status Total Used Available\n'
-    case "$*" in
-      'status --content rootdir') printf 'ct-only dir active 1024 0 1024\n' ;;
-      'status --content images') printf 'vm-only dir active 1024 0 1024\n' ;;
-      'status --content vztmpl') printf 'local dir active 1024 0 1024\n' ;;
-      *) return 99 ;;
-    esac
+    printf 'mock PVE: unrelated storage did not respond\n' >&2
+    return 37
   }
   export -f pct qm pveam ip pvesm
   KIT_DIR="$lxc_kit" CTID=153 STORAGE="$1" VZTMPL_STORAGE=local BRIDGE=vmbr0 \
@@ -307,6 +304,9 @@ lxc_storage_plan() (
 lxc_status=0
 lxc_out=$(lxc_storage_plan ct-only 2>&1) || lxc_status=$?
 [ "$lxc_status" -eq 42 ] || fail "lxc-deploy отверг хранилище с типом rootdir: $lxc_out"
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-volume-only 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 42 ] || fail "lxc-deploy отверг хранилище с типом ct-vol: $lxc_out"
 lxc_status=0
 lxc_out=$(lxc_storage_plan vm-only 2>&1) || lxc_status=$?
 [ "$lxc_status" -eq 1 ] || fail "lxc-deploy не отклонил хранилище только для дисков VM: $lxc_out"
