@@ -559,7 +559,7 @@ func (s *Service) lockMaintenance(ctx context.Context) (context.Context, func(),
 	if _, err := os.Lstat(filepath.Join(s.PendingSnapshot, ".switch")); err == nil {
 		return ctx, nil, fmt.Errorf("прервано изменение конфигурации; запустите mosdns-ctl recover для восстановления")
 	}
-	return ctx, nil, fmt.Errorf("прервано обновление комплекта; запустите mosdns-upgrade для восстановления")
+	return ctx, nil, fmt.Errorf("прервано обновление комплекта; запустите mosdns-ctl recover или mosdns-upgrade для восстановления")
 }
 
 func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runtime.Change) (ChangeResult, error) {
@@ -620,9 +620,17 @@ func (s *Service) rollbackPending(ctx context.Context, pending *runtime.Pending,
 	}
 	if reload {
 		pending.AllowStartup()
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
-		defer cancel()
-		if err := s.reloadVerified(ctx); err != nil {
+		baseCtx := context.WithoutCancel(ctx)
+		reloadCtx, reloadCancel := context.WithTimeout(baseCtx, 60*time.Second)
+		err := s.Reloader.Reload(reloadCtx)
+		reloadCancel()
+		if err != nil {
+			return true, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %w", cause, err)
+		}
+		readyCtx, readyCancel := context.WithTimeout(baseCtx, 30*time.Second)
+		err = s.API.Ready(readyCtx)
+		readyCancel()
+		if err != nil {
 			return true, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %w", cause, err)
 		}
 		return true, errors.Join(fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", cause), pending.Finish())

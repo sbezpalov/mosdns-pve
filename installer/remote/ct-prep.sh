@@ -24,7 +24,8 @@ apk add --no-cache \
 if [ -f /etc/ssh/sshd_config ]; then
   if grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
     mkdir -p /etc/ssh/sshd_config.d
-    cat > /etc/ssh/sshd_config.d/99-mosdns-pve.conf <<'EOF'
+    rm -f /etc/ssh/sshd_config.d/99-mosdns-pve.conf
+    cat > /etc/ssh/sshd_config.d/00-mosdns-pve.conf <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
@@ -51,6 +52,13 @@ EOF
     # В чистом Alpine ключи узла ещё не созданы. -A сохраняет существующие ключи.
     ssh-keygen -A
     sshd -t
+    effective=$(sshd -T)
+    printf '%s\n' "$effective" | grep -Fixq 'passwordauthentication no' \
+      || { echo "ОШИБКА: sshd не отключил PasswordAuthentication" >&2; exit 1; }
+    printf '%s\n' "$effective" | grep -Fixq 'kbdinteractiveauthentication no' \
+      || { echo "ОШИБКА: sshd не отключил KbdInteractiveAuthentication" >&2; exit 1; }
+    printf '%s\n' "$effective" | grep -Eiq '^permitrootlogin (without-password|prohibit-password)$' \
+      || { echo "ОШИБКА: sshd не ограничил PermitRootLogin" >&2; exit 1; }
   fi
 fi
 

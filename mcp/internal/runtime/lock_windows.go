@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 )
 
-func lockDir(dir string) (func(), error) {
-	root, releaseMem, err := acquireInProcessLock(dir)
+func lockDir(ctx context.Context, dir string) (func(), error) {
+	root, releaseMem, err := acquireInProcessLock(ctx, dir)
 	if err != nil {
 		return nil, err
 	}

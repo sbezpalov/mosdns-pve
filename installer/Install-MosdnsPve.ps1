@@ -64,6 +64,7 @@ $script:Stage = ''
 $script:UploadPath = ''
 $script:RemoteFinal = ''
 $script:RemotePromoted = $false
+$script:UploadCreated = $false
 $script:Transport = ''
 $script:OpenSshAsksPassword = $false
 $script:Cfg = @{}
@@ -214,8 +215,9 @@ function Read-ExampleDefault {
     ENABLE_LAN_ZONE = 'no'
     HOSTS_FILE      = ''
     ALPINE_BRANCH   = 'latest-stable'
-    ALPINE_ARCH     = 'x86_64'
-    WORKDIR         = '/var/tmp/mosdns-pve'
+    ALPINE_ARCH          = 'x86_64'
+    WORKDIR              = '/var/tmp/mosdns-pve'
+    INSTALL_ZABBIX_AGENT = 'no'
   }
   $path = Join-Path $script:RepoRoot 'params.env.example'
   if (-not (Test-Path -LiteralPath $path)) { return $fallback }
@@ -540,6 +542,13 @@ function Resolve-InstallerSetting {
   if ([string]::IsNullOrWhiteSpace($diskGb)) {
     throw "DISK_SIZE в params.env.example должен быть в гигабайтах, например 2G."
   }
+  $installZabbix = 'no'
+  if ($defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -and -not [string]::IsNullOrWhiteSpace([string]$defaults['INSTALL_ZABBIX_AGENT'])) {
+    $installZabbix = [string]$defaults['INSTALL_ZABBIX_AGENT']
+  }
+  if ($installZabbix -notin @('yes', 'no')) {
+    throw 'INSTALL_ZABBIX_AGENT в params.env.example должен быть yes или no.'
+  }
   $script:Cfg = @{
     Mode          = $modeValue
     PveHost       = $hostValue
@@ -576,6 +585,7 @@ function Resolve-InstallerSetting {
     AlpineBranch  = [string]$defaults['ALPINE_BRANCH']
     AlpineArch    = [string]$defaults['ALPINE_ARCH']
     Workdir       = [string]$defaults['WORKDIR']
+    InstallZabbix = $installZabbix
   }
   if ($script:Cfg['Hostname'] -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
     throw 'VM_HOSTNAME в params.env.example недопустим.'
@@ -783,25 +793,53 @@ function Invoke-OpenSshProcess {
     [void]$proc.Start()
     $started = $true
     $errTask = $null
-    if ($psi.RedirectStandardError) { $errTask = $proc.StandardError.ReadToEndAsync() }
     $outTask = $null
     $stdout = ''
+    $stderr = ''
     if ($Live) {
       $outLines = New-Object System.Collections.Generic.List[string]
-      while ($true) {
-        $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+      $errLines = New-Object System.Collections.Generic.List[string]
+      $outLineTask = $proc.StandardOutput.ReadLineAsync()
+      $errLineTask = $null
+      if ($psi.RedirectStandardError) { $errLineTask = $proc.StandardError.ReadLineAsync() }
+      while ($null -ne $outLineTask -or $null -ne $errLineTask) {
+        $pending = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
+        if ($null -ne $outLineTask) { [void]$pending.Add($outLineTask) }
+        if ($null -ne $errLineTask) { [void]$pending.Add($errLineTask) }
+        $remaining = [int]($timeoutMs - $timer.ElapsedMilliseconds)
         if ($remaining -le 0) { throw [TimeoutException]::new($timeoutMessage) }
-        $lineTask = $proc.StandardOutput.ReadLineAsync()
-        if (-not $lineTask.Wait([int]$remaining)) { throw [TimeoutException]::new($timeoutMessage) }
-        $line = $lineTask.Result
-        if ($null -eq $line) { break }
-        [void]$outLines.Add($line)
-        Write-InstallerLine $line
+        if ([System.Threading.Tasks.Task]::WaitAny($pending.ToArray(), $remaining) -lt 0) {
+          throw [TimeoutException]::new($timeoutMessage)
+        }
+        if ($null -ne $outLineTask -and $outLineTask.IsCompleted) {
+          $line = $outLineTask.Result
+          if ($null -eq $line) {
+            $outLineTask = $null
+          }
+          else {
+            [void]$outLines.Add($line)
+            Write-InstallerLine $line
+            $outLineTask = $proc.StandardOutput.ReadLineAsync()
+          }
+        }
+        if ($null -ne $errLineTask -and $errLineTask.IsCompleted) {
+          $line = $errLineTask.Result
+          if ($null -eq $line) {
+            $errLineTask = $null
+          }
+          else {
+            [void]$errLines.Add($line)
+            Write-InstallerLine $line
+            $errLineTask = $proc.StandardError.ReadLineAsync()
+          }
+        }
       }
       $stdout = ($outLines -join "`n")
+      $stderr = ($errLines -join "`n")
     }
     else {
       $outTask = $proc.StandardOutput.ReadToEndAsync()
+      if ($psi.RedirectStandardError) { $errTask = $proc.StandardError.ReadToEndAsync() }
     }
 
     $remaining = $timeoutMs - $timer.ElapsedMilliseconds
@@ -809,14 +847,17 @@ function Invoke-OpenSshProcess {
       throw [TimeoutException]::new($timeoutMessage)
     }
     $readTasks = @($outTask, $errTask).Where({ $null -ne $_ })
-    $remaining = $timeoutMs - $timer.ElapsedMilliseconds
-    if ($remaining -le 0 -or ($readTasks.Count -gt 0 -and
-        -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$readTasks, [int]$remaining))) {
-      throw [TimeoutException]::new($timeoutMessage)
+    if ($readTasks.Count -gt 0) {
+      $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+      if ($remaining -le 0 -or
+          -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$readTasks, [int]$remaining)) {
+        throw [TimeoutException]::new($timeoutMessage)
+      }
     }
-    if ($null -ne $outTask) { $stdout = $outTask.Result }
-    $stderr = ''
-    if ($null -ne $errTask) { $stderr = $errTask.Result }
+    if (-not $Live) {
+      if ($null -ne $outTask) { $stdout = $outTask.Result }
+      if ($null -ne $errTask) { $stderr = $errTask.Result }
+    }
     $text = $stdout
     if (-not [string]::IsNullOrWhiteSpace($stderr)) {
       if ([string]::IsNullOrWhiteSpace($text)) { $text = $stderr } else { $text = $text + "`n" + $stderr }
@@ -1041,6 +1082,12 @@ function Get-KitRelativePath {
   foreach ($file in @(Get-ChildItem -LiteralPath $remote -File -Filter '*.sh')) {
     [void]$rels.Add('installer/remote/' + $file.Name)
   }
+  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf')) {
+    $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+    if (Test-Path -LiteralPath $optFull -PathType Leaf) {
+      [void]$rels.Add($opt)
+    }
+  }
   return $rels
 }
 
@@ -1077,7 +1124,8 @@ function Write-ParamsFile {
     (Format-EnvLine 'HOSTS_FILE' $cfg['HostsFile']),
     (Format-EnvLine 'ALPINE_BRANCH' $cfg['AlpineBranch']),
     (Format-EnvLine 'ALPINE_ARCH' $cfg['AlpineArch']),
-    (Format-EnvLine 'WORKDIR' $cfg['Workdir'])
+    (Format-EnvLine 'WORKDIR' $cfg['Workdir']),
+    (Format-EnvLine 'INSTALL_ZABBIX_AGENT' $cfg['InstallZabbix'])
   )
   $utf8 = New-Object System.Text.UTF8Encoding $false
   $text = ($lines -join "`n") + "`n"
@@ -1090,6 +1138,7 @@ function Initialize-StageDirectory {
   $leaf = "mosdns-pve-install-$stamp-$runId"
   $script:RemoteFinal = "/root/$leaf"
   $script:RemotePromoted = $false
+  $script:UploadCreated = $false
   if ($script:UseSudo) {
     $created = (Invoke-NodeCommand -Body 'mktemp -d /tmp/mosdns-pve-upload.XXXXXXXXXX' -TimeoutSec 30 -AsUser).Stdout.Trim()
     if ($created -notmatch '^/tmp/mosdns-pve-upload\.[A-Za-z0-9._-]+$') {
@@ -1122,12 +1171,13 @@ function Copy-KitToStage {
 }
 
 function Send-StageToNode {
-  $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote') |
+  $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote', 'zabbix/libexec', 'zabbix/zabbix_agent2.d') |
     ForEach-Object { "'$($script:UploadPath)/$_'" }
   $reserve = ''
   if (-not $script:UseSudo) { $reserve = "mkdir -m 700 -- '$($script:UploadPath)' && " }
   $prepareDirs = $reserve + "mkdir -p -- '$($script:UploadPath)' $($subDirs -join ' ') && chmod 700 -- '$($script:UploadPath)'"
   Invoke-NodeCommand -Body $prepareDirs -TimeoutSec 30 -AsUser | Out-Null
+  $script:UploadCreated = $true
   if ($script:Transport -eq 'posh') {
     $common = Get-PoshBound
     $common['OperationTimeout'] = 600
@@ -1460,9 +1510,10 @@ function Invoke-LxcProvision {
     SEARCH_DOMAIN    = $cfg['SearchDomain']
     SSH_PUBKEY_FILE  = ($script:RemoteFinal + '/vm-admin.pub')
     MOSDNS_VERSION   = $cfg['Version']
-    CORES            = $cfg['Cores']
-    MEMORY           = $cfg['Memory']
-    DISK_GB          = $cfg['DiskGb']
+    CORES                = $cfg['Cores']
+    MEMORY               = $cfg['Memory']
+    DISK_GB              = $cfg['DiskGb']
+    INSTALL_ZABBIX_AGENT = $cfg['InstallZabbix']
   }
   Write-InstallerLine 'Запуск LXC: шаблон Alpine, pct create, установка mosdns. Это может занять несколько минут.'
   $raw = Invoke-NodeCommand -Body ($exports + "`nbash ./remote/lxc-deploy.sh") -WorkingDirectory $script:RemoteFinal -TimeoutSec 2400 -Live
@@ -1500,7 +1551,7 @@ function Get-UpgradeKitRelativePath {
       [void]$rels.Add($unixRel)
     }
   }
-  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh')) {
+  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf')) {
     $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     if (Test-Path -LiteralPath $optFull -PathType Leaf) {
       [void]$rels.Add($opt)
@@ -1532,8 +1583,14 @@ function New-UpgradeKitArchive {
   }
 
   # Предпочитаем штатный bsdtar Windows: GNU tar из Git/MSYS в PATH трактует «C:\...» как удалённый хост.
-  $tarSource = Join-Path $env:SystemRoot 'System32\tar.exe'
-  if (-not (Test-Path -LiteralPath $tarSource -PathType Leaf)) {
+  $tarSource = ''
+  if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+    $winTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $winTar -PathType Leaf) {
+      $tarSource = $winTar
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($tarSource)) {
     $tar = Get-Command tar -ErrorAction SilentlyContinue
     if ($null -eq $tar) {
       throw 'Для упаковки комплекта требуется утилита tar (Windows tar.exe) либо укажите готовый архив через -KitArchive.'
@@ -1544,8 +1601,18 @@ function New-UpgradeKitArchive {
   if (Test-Path -LiteralPath (Join-Path $kitDir 'zabbix') -PathType Container) {
     $entries += 'zabbix'
   }
-  $tarOutput = & $tarSource --format ustar -czf $archiveDest -C $kitDir @entries 2>&1
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $archiveDest -PathType Leaf)) {
+  $prevEap = $ErrorActionPreference
+  Push-Location -LiteralPath $stageDir
+  try {
+    $ErrorActionPreference = 'Continue'
+    $tarOutput = & $tarSource --format ustar -czf 'mosdns-pve-kit.tar.gz' -C 'kit' @entries 2>&1
+    $tarExit = $LASTEXITCODE
+  }
+  finally {
+    $ErrorActionPreference = $prevEap
+    Pop-Location
+  }
+  if ($tarExit -ne 0 -or -not (Test-Path -LiteralPath $archiveDest -PathType Leaf)) {
     throw "Не удалось упаковать комплект в tar.gz.`n$(Get-TailText (($tarOutput | Out-String)))"
   }
   $archiveInfo = Get-Item -LiteralPath $archiveDest
@@ -1596,7 +1663,7 @@ function Assert-GuestReady {
   }
 
   $missing = @()
-  foreach ($tool in @('tar', 'sha256sum', 'awk', 'dig', 'curl')) {
+  foreach ($tool in @('tar', 'sha256sum', 'awk', 'dig', 'curl', 'python3', 'flock')) {
     if (-not $facts.ContainsKey($tool) -or [string]$facts[$tool] -ne 'yes') {
       $missing += $tool
     }
@@ -1830,7 +1897,9 @@ catch {
 }
 finally {
   if (-not $script:RemotePromoted -and -not [string]::IsNullOrWhiteSpace($script:UploadPath)) {
-    if ($script:UploadPath -match '^/tmp/mosdns-pve-(upload|upgrade)\.[A-Za-z0-9._-]+$' -and ($script:UseSudo -or $script:Cfg['Mode'] -eq 'Upgrade')) {
+    $cleanSudoTmp = ($script:UploadPath -match '^/tmp/mosdns-pve-(upload|upgrade)\.[A-Za-z0-9._-]+$' -and ($script:UseSudo -or $script:Cfg['Mode'] -eq 'Upgrade'))
+    $cleanRootTmp = ($script:UploadCreated -and -not $script:UseSudo -and $script:UploadPath -match '^/root/mosdns-pve-install-[0-9]{14}-[0-9a-f]{32}$')
+    if ($cleanSudoTmp -or $cleanRootTmp) {
       try { Invoke-NodeCommand -Body "rm -rf -- '$($script:UploadPath)'" -TimeoutSec 15 -AsUser -AllowFail | Out-Null }
       catch { Write-Verbose 'Не удалось удалить временный каталог загрузки на узле.' }
     }

@@ -213,6 +213,11 @@ set -e
 mkdir -p "$2/etc/mosdns"
 printf 'api: {}\n' > "$2/etc/mosdns/config.yaml"
 printf '0644 /etc/mosdns/config.yaml\n' > "$3"
+if [ "${MOCK_LXC_ZABBIX:-0}" = 1 ]; then
+  mkdir -p "$2/usr/local/sbin"
+  printf '#!/bin/sh\nexit 0\n' > "$2/usr/local/sbin/mosdns-zabbix-install"
+  printf '0755 /usr/local/sbin/mosdns-zabbix-install\n' >> "$3"
+fi
 SH
 chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh"
 
@@ -242,7 +247,7 @@ lxc_storage_plan() (
   if [ "$lxc_network_case" != veth ]; then
     PARENT_NIC=lan0
   fi
-  export PARENT_NIC
+  export PARENT_NIC MOCK_LXC_ZABBIX="${MOCK_LXC_ZABBIX:-0}"
   pct() {
     if [ "$1" = create ]; then printf 'create %s\n' "$3" >> "$lxc_template_calls"; fi
     if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
@@ -267,6 +272,7 @@ lxc_storage_plan() (
             *' ifup eth0') printf 'start interface\n' >> "$lxc_events" ;;
             *' ip -4 addr show dev eth0') printf 'inet 192.0.2.53/24\n' ;;
             *' /usr/local/sbin/mosdns-firstboot v5.3.4') printf 'firstboot\n' >> "$lxc_events" ;;
+            *' -- /usr/local/sbin/mosdns-zabbix-install') printf 'zabbix\n' >> "$lxc_events" ;;
           esac
           return 0 ;;
       esac
@@ -326,7 +332,7 @@ lxc_storage_plan() (
   export -f pct qm pveam ip pvesm
   KIT_DIR="$lxc_kit" CTID=153 STORAGE="$1" VZTMPL_STORAGE=local BRIDGE=vmbr0 \
     VM_IP=192.0.2.53 VM_CIDR=24 GATEWAY=192.0.2.1 VM_HOSTNAME=mosdns \
-    VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN=home.arpa SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
+    VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN="${MOCK_SEARCH_DOMAIN-home.arpa}" SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
     bash "$lxc_script"
 )
@@ -407,6 +413,14 @@ lxc_out=$(lxc_storage_plan ct-only 2 macvlan 2>&1) || fail "не прошла с
 printf '%s\n' "$lxc_out" | grep -Fx 'result_net=macvlan' >/dev/null || fail "установщик не выбрал macvlan"
 printf 'persist interfaces\nregister network boot\nstart interface\nfirstboot\n' \
   | cmp - "$lxc_kit/events-macvlan" || fail "нарушен порядок настройки macvlan"
+
+lxc_out=$(MOCK_SEARCH_DOMAIN="" MOCK_LXC_ZABBIX=1 lxc_storage_plan ct-only 2 macvlan 2>&1) \
+  || fail "lxc-deploy отверг пустой SEARCH_DOMAIN или INSTALL_ZABBIX_AGENT: $lxc_out"
+if grep -Fxq -- '--searchdomain' "$lxc_kit/pct-create"; then
+  fail "пустой SEARCH_DOMAIN не должен передавать --searchdomain в pct create"
+fi
+printf 'persist interfaces\nregister network boot\nstart interface\nfirstboot\nzabbix\n' \
+  | cmp - "$lxc_kit/events-macvlan" || fail "lxc-deploy не запустил mosdns-zabbix-install после firstboot"
 
 if lxc_out=$(lxc_storage_plan ct-only 2 boot-failure 2>&1); then
   fail "установщик продолжил развёртывание после ошибки rc-update networking: $lxc_out"
@@ -679,6 +693,8 @@ printf '%s\n' "$probe_out" | grep -Fxq 'sudo=no' || fail "probe-guest: не оп
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_dir=yes' || fail "probe-guest: не нашёл MOSDNS_DIR/config.yaml"
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_bin=yes' || fail "probe-guest: не нашёл MOSDNS_BIN"
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_upgrade=no' || fail "probe-guest: неверный статус mosdns_upgrade"
+printf '%s\n' "$probe_out" | grep -Eq '^python3=(yes|no)$' || fail "probe-guest: нет статуса python3"
+printf '%s\n' "$probe_out" | grep -Eq '^flock=(yes|no)$' || fail "probe-guest: нет статуса flock"
 printf '%s\n' "$probe_out" | grep -Fxq 'service_status=started' || fail "probe-guest: не определил service_status=started"
 
 probe_missing=$(MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" probe_guest)
@@ -686,12 +702,13 @@ printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest:
 
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
 kit_stage=$WORK/kit-src
-mkdir -p "$kit_stage/zabbix/libexec"
+mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d"
 cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
 cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
 cat "$ROOT/tests/fixtures/mock-trial-mosdns.sh" >> "$kit_stage/vm/common.sh"
 cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
 cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
+cp "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$kit_stage/zabbix/zabbix_agent2.d/"
 
 kit_tgz=$WORK/mosdns-pve-kit.tar.gz
 tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix
@@ -728,6 +745,35 @@ bad_trav_sha=${bad_trav_sha%% *}
 if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-traversal.tar.gz" --sha256 "$bad_trav_sha" 2>/dev/null; then
   fail "guest-upgrade принял архив с path traversal"
 fi
+python3 -B - "$WORK/bad-sym.tar.gz" "$WORK/bad-lnk.tar.gz" <<'PY'
+import io
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("mosdns/ad-zones.txt")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/hosts"
+    tf.addfile(info)
+
+with tarfile.open(sys.argv[2], "w:gz") as tf:
+    cfg = tarfile.TarInfo("config.yaml")
+    data = b"log: {level: info}\n"
+    cfg.size = len(data)
+    tf.addfile(cfg, io.BytesIO(data))
+    hl = tarfile.TarInfo("mosdns/ad-zones.txt")
+    hl.type = tarfile.LNKTYPE
+    hl.linkname = "config.yaml"
+    tf.addfile(hl)
+PY
+bad_sym_sha=$(sha256sum "$WORK/bad-sym.tar.gz"); bad_sym_sha=${bad_sym_sha%% *}
+bad_lnk_sha=$(sha256sum "$WORK/bad-lnk.tar.gz"); bad_lnk_sha=${bad_lnk_sha%% *}
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-sym.tar.gz" --sha256 "$bad_sym_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с символической ссылкой"
+fi
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-lnk.tar.gz" --sha256 "$bad_lnk_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с жёсткой ссылкой"
+fi
 
 setup_fake_guest() {
   rm -rf -- "$WORK/g"
@@ -740,6 +786,7 @@ setup_fake_guest() {
   export LOGROTATE_DIR="$WORK/g/etc/logrotate.d"
   export PERIODIC_DIR="$WORK/g/etc/periodic/daily"
   export ZABBIX_LIBEXEC_DIR="$WORK/g/usr/local/libexec"
+  export ZABBIX_CONFD_DIR="$WORK/g/etc/zabbix/zabbix_agent2.d"
   export MOSDNS_BIN="$WORK/g/no-mosdns"
   export MAINTENANCE_LOCK="$WORK/g-upgrade.lock"
   mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
@@ -758,12 +805,19 @@ archive_plan() (
   export HASH_PATH="$WORK/archive-hashed" TAR_PATHS="$WORK/archive-reads"
   : > "$TAR_PATHS"
   sha256sum() { printf '%s\n' "$1" > "$HASH_PATH"; command sha256sum "$@"; }
-  tar() { printf '%s\n' "$2" >> "$TAR_PATHS"; command tar "$@"; }
-  export -f sha256sum tar
+  python3() {
+    for arg in "$@"; do
+      case "$arg" in
+        *.tar.gz) printf '%s\n' "$arg" >> "$TAR_PATHS" ;;
+      esac
+    done
+    command python3 "$@"
+  }
+  export -f sha256sum python3
   plan=$(PATH="$guest_bin:$PATH" bash "$1" "$2" "$kit_tgz" --sha256 "$kit_sha" --dry-run) || fail "не удалось построить план для $1"
   snapshot=$(cat "$HASH_PATH")
   [ -n "$snapshot" ] && [ "$snapshot" != "$kit_tgz" ] || fail "SHA-256 должен проверять приватную копию архива"
-  printf '%s\n' "$snapshot" "$snapshot" | cmp -s - "$TAR_PATHS" || fail "список и распаковка должны читать проверенную копию архива"
+  printf '%s\n' "$snapshot" | cmp -s - "$TAR_PATHS" || fail "распаковка должна читать проверенную копию архива"
   printf '%s\n' "$plan"
 )
 
@@ -781,6 +835,7 @@ PATH="$guest_bin:$PATH" MOSDNS_BIN="$guest_bin/mosdns" RESTART_CMD="$guest_bin/r
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "guest-upgrade не установил mosdns-upgrade"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "guest-upgrade не установил inco-enterprise-ca.pem"
 cmp -s "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" || fail "guest-upgrade --with-zabbix не обновил mosdns-metrics.sh"
+cmp -s "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "guest-upgrade --with-zabbix не установил mosdns.conf"
 [ "$(grep -c 'listen: "10.10.10.53:53"' "$MOSDNS_DIR/config.yaml")" = 2 ] || fail "guest-upgrade не сохранил listen"
 grep -Fq 'http: "127.0.0.1:9099"' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade потерял api.http"
 grep -Fxq 'custom.home.arpa 10.10.10.42' "$MOSDNS_DIR/hosts-home.txt" || fail "guest-upgrade перезаписал hosts-home.txt"

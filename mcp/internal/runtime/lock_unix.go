@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-func lockDir(dir string) (func(), error) {
-	root, releaseMem, err := acquireInProcessLock(dir)
+func lockDir(ctx context.Context, dir string) (func(), error) {
+	root, releaseMem, err := acquireInProcessLock(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +22,7 @@ func lockDir(dir string) (func(), error) {
 		releaseMem()
 		return nil, err
 	}
-	releaseFile, err := lockFile(filepath.Join(backup, "lock"), syscall.LOCK_EX)
+	releaseFile, err := lockFileCtx(ctx, filepath.Join(backup, "lock"))
 	if err != nil {
 		releaseMem()
 		return nil, err
@@ -44,12 +44,40 @@ func tryMaintenanceLock(path string) (func(), error) {
 	return func() { _ = file.Close() }, nil
 }
 
-func lockFile(path string, operation int) (func(), error) {
-	file, err := flockFile(path, operation)
+func lockFileCtx(ctx context.Context, path string) (func(), error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("блокировка %s: %w", path, err)
 	}
-	return func() { _ = file.Close() }, nil
+	var ticker *time.Ticker
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}
+	defer stopTicker()
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = file.Close() }, nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = file.Close()
+			return nil, fmt.Errorf("блокировка %s: %w", path, err)
+		}
+		if ticker == nil {
+			ticker = time.NewTicker(25 * time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			_ = file.Close()
+			return nil, fmt.Errorf("блокировка %s: %w", path, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func tryPublicationLock(path string) (*os.File, error) {

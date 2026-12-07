@@ -10,6 +10,7 @@ description="MCP server for mosdns"
 command="/usr/local/bin/mosdns-mcp"
 command_args="serve"
 supervisor="supervise-daemon"
+retry="SIGTERM/30/SIGKILL/5"
 output_log="/var/log/mosdns-mcp/mosdns-mcp.log"
 error_log="/var/log/mosdns-mcp/mosdns-mcp.log"
 
@@ -29,6 +30,6 @@ start_pre() {
 			export "${var}=$val"
 		fi
 	done
-	checkpath -d -m 0750 -o root:root /var/log/mosdns-mcp
-	checkpath -f -m 0640 -o root:root /var/log/mosdns-mcp/mosdns-mcp.log
+	checkpath -d -m 0750 -o root:root /var/log/mosdns-mcp || return 1
+	checkpath -f -m 0640 -o root:root /var/log/mosdns-mcp/mosdns-mcp.log || return 1
 }

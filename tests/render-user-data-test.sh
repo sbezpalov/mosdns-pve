@@ -295,6 +295,18 @@ host_entries=$(extract /etc/mosdns/hosts-home.txt)
 [ "$host_entries" = 'dns.home.arpa 192.0.2.53 2001:db8::53 # DNS' ] \
   || fail "служебная запись должна получить новый IPv4 и сохранить дополнительные данные"
 
+printf 'dns.home.arpa 10.10.10.XX # placeholder\nfull:DNS.Home.Arpa. 10.10.10.1 10.10.10.2 fd00::53 # dup\n' > "$WORK/placeholder-hosts"
+deploy --hosts-file "$WORK/placeholder-hosts" --ip 192.0.2.53
+host_entries=$(extract /etc/mosdns/hosts-home.txt)
+[ "$host_entries" = 'dns.home.arpa 192.0.2.53 # placeholder' ] \
+  || fail "плейсхолдер 10.10.10.XX и дубль dns.home.arpa не очищены: $host_entries"
+
+printf 'full:DNS.Home.Arpa. 10.10.10.1 10.10.10.2 fd00::53 # dual\ndns.home.arpa 10.10.10.99\n' > "$WORK/multi-v4-hosts"
+deploy --hosts-file "$WORK/multi-v4-hosts" --ip 192.0.2.53
+host_entries=$(extract /etc/mosdns/hosts-home.txt)
+[ "$host_entries" = 'dns.home.arpa 192.0.2.53 fd00::53 # dual' ] \
+  || fail "старые IPv4 или дубль dns.home.arpa остались в hosts-home.txt: $host_entries"
+
 cp "$snippet" "$WORK/expected.yaml"
 if deploy --mosdns-version v4.0.0; then fail "принята версия вне ветки v5"; fi
 cmp "$WORK/expected.yaml" "$snippet" || fail "ошибка затронула существующий сниппет"

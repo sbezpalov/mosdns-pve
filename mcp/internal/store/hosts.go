@@ -59,21 +59,17 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 	}
 
 	lines := splitLines(content)
-	found := -1
+	var matches []int
 	for i, line := range lines {
 		parsed, ok := parseHostLine(line)
-		if !ok {
-			continue
-		}
-		if strings.EqualFold(parsed.name, checkedName) {
-			found = i
-			break
+		if ok && strings.EqualFold(parsed.name, checkedName) {
+			matches = append(matches, i)
 		}
 	}
 
 	switch action {
 	case "add":
-		if found >= 0 {
+		if len(matches) > 0 {
 			return "", fmt.Errorf("имя %s уже есть; для замены адреса используйте update", checkedName)
 		}
 		comment := ""
@@ -83,16 +79,32 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 		fresh := formatHostLine(checkedName, []string{checkedIP}, disabled, comment)
 		lines = insertHost(lines, fresh)
 	case "update":
-		if found < 0 {
+		if len(matches) == 0 {
 			return "", fmt.Errorf("имя %s не найдено", checkedName)
 		}
-		parsed, _ := parseHostLine(lines[found])
-		lines[found] = formatHostLine(parsed.name, []string{checkedIP}, parsed.disabled, parsed.comment)
+		chosen := matches[0]
+		for _, idx := range matches {
+			if p, ok := parseHostLine(lines[idx]); ok && !p.disabled {
+				chosen = idx
+				break
+			}
+		}
+		parsed, _ := parseHostLine(lines[chosen])
+		lines[chosen] = formatHostLine(parsed.name, []string{checkedIP}, parsed.disabled, parsed.comment)
+		if len(matches) > 1 {
+			drop := make([]int, 0, len(matches)-1)
+			for _, idx := range matches {
+				if idx != chosen {
+					drop = append(drop, idx)
+				}
+			}
+			lines = filterOutLines(lines, drop)
+		}
 	case "delete":
-		if found < 0 {
+		if len(matches) == 0 {
 			return "", fmt.Errorf("имя %s не найдено", checkedName)
 		}
-		lines = append(lines[:found], lines[found+1:]...)
+		lines = filterOutLines(lines, matches)
 	}
 	return joinLines(lines), nil
 }

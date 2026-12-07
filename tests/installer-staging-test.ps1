@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $root 'installer/Install-MosdnsPve.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
-$functions = @('Initialize-StageDirectory', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
+$functions = @('Read-ExampleDefault', 'Format-EnvLine', 'Write-ParamsFile', 'Initialize-StageDirectory', 'Copy-TextUnix', 'Get-TailText', 'Get-KitRelativePath', 'Get-UpgradeKitRelativePath', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
 foreach ($name in $functions) {
   $definition = $ast.Find({
     param($node)
@@ -41,6 +41,58 @@ try {
   if (-not (Test-Path -LiteralPath (Join-Path $firstInstall 'marker') -PathType Leaf)) {
     throw 'A second installation removed the first staging directory'
   }
+
+  $script:RepoRoot = $root
+  $defaults = Read-ExampleDefault
+  if (-not $defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -or $defaults['INSTALL_ZABBIX_AGENT'] -ne 'no') {
+    throw 'Read-ExampleDefault missing INSTALL_ZABBIX_AGENT default'
+  }
+  $paramsOut = Join-Path $fixture 'params.env'
+  $script:RemoteFinal = '/root/mosdns-pve-install-test'
+  $script:Cfg = @{
+    Mode = 'Lxc'; Vmid = '154'; TemplateVmid = '9053'; TemplateName = 'mosdns-alpine-tpl'
+    Storage = 'local-lvm'; Snippet = 'local'; Bridge = 'vmbr0'; Vlan = ''; CpuType = 'host'
+    Cores = '1'; Memory = '512'; DiskSize = '2G'; Ip = '10.10.10.53'; Cidr = '24'
+    Gateway = '10.10.10.1'; Hostname = 'mosdns'; Nameserver = '77.88.8.8'; SearchDomain = 'home.arpa'
+    Version = 'latest'; LocalDns = '77.88.8.8 77.88.8.1'; PtrNets = '10.10.10.0/24'
+    BlockAaaa = 'no'; EnableLan = 'no'; HostsFile = ''; AlpineBranch = 'latest-stable'
+    AlpineArch = 'x86_64'; Workdir = '/var/tmp/mosdns-pve'; InstallZabbix = 'yes'
+  }
+  Write-ParamsFile -Destination $paramsOut
+  $paramsLines = Get-Content -LiteralPath $paramsOut
+  if ($paramsLines -notcontains 'INSTALL_ZABBIX_AGENT=yes') {
+    throw 'Write-ParamsFile did not emit INSTALL_ZABBIX_AGENT=yes'
+  }
+  $pveRels = @(Get-KitRelativePath)
+  foreach ($zFile in @('zabbix/zabbix_agent2.d/mosdns.conf', 'zabbix/install-agent.sh', 'zabbix/libexec/mosdns-metrics.sh')) {
+    if ($pveRels -notcontains $zFile) {
+      throw "Get-KitRelativePath missing $zFile"
+    }
+  }
+  $kitRels = @(Get-UpgradeKitRelativePath)
+  if ($kitRels -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf') {
+    throw 'Get-UpgradeKitRelativePath missing zabbix/zabbix_agent2.d/mosdns.conf'
+  }
+
+  $script:Cfg = @{ KitArchive = ''; KitSha256 = '' }
+  $builtArchive = New-UpgradeKitArchive
+  if (-not (Test-Path -LiteralPath $builtArchive.Path -PathType Leaf)) {
+    throw 'New-UpgradeKitArchive did not create archive'
+  }
+  $builtHash = (Get-FileHash -LiteralPath $builtArchive.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($builtArchive.Sha256 -notmatch '^[0-9a-f]{64}$' -or $builtArchive.Sha256 -ne $builtHash) {
+    throw 'New-UpgradeKitArchive SHA-256 mismatch'
+  }
+  $tarExe = 'tar'
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+    $winTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $winTar -PathType Leaf) { $tarExe = $winTar }
+  }
+  $tarList = & $tarExe -tzf $builtArchive.Path
+  if ($LASTEXITCODE -ne 0 -or ($tarList -notcontains 'config.yaml') -or ($tarList -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf')) {
+    throw 'New-UpgradeKitArchive archive missing expected kit entries'
+  }
+  Clear-StageDirectory
 
   $sourceArchive = Join-Path $fixture 'source.tar.gz'
   Set-Content -LiteralPath $sourceArchive -Value 'offline fixture'

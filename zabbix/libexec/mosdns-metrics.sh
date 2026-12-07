@@ -211,6 +211,14 @@ conf_url_enabled() {
   ' "$conf"
 }
 
+file_mtime() {
+  m=$(stat -c %Y "$1" 2>/dev/null) || m=$(stat -f %m "$1" 2>/dev/null) || return 1
+  case $m in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s' "$m"
+}
+
 emit_list_json() {
   json_key=$1
   file_base=$2
@@ -232,12 +240,12 @@ emit_list_json() {
   if [ -f "$path" ] && [ -r "$path" ]; then
     present=1
     rules=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$path")
-    mtime=$(stat -c %Y "$age_path" 2>/dev/null || printf '%s' "$now")
-    case $mtime in
-      ''|*[!0-9]*) mtime=$now ;;
-    esac
-    age=$((now - mtime))
-    [ "$age" -ge 0 ] || age=0
+    if mtime=$(file_mtime "$age_path") || { [ "$age_path" != "$path" ] && mtime=$(file_mtime "$path"); }; then
+      age=$((now - mtime))
+      [ "$age" -ge 0 ] || age=0
+    else
+      age=null
+    fi
   fi
 
   printf '"%s":{"present":%s,"enabled":%s,"rules":%s,"age_sec":%s}' \

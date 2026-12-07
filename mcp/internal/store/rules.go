@@ -76,27 +76,45 @@ func MutateRule(content, action, domain string) (string, error) {
 		return "", err
 	}
 	lines := splitLines(content)
-	found := -1
-	for i, line := range lines {
-		token, ok := ruleToken(line)
-		if ok && strings.EqualFold(token, checked) {
-			found = i
-			break
-		}
-	}
+	matches := findRuleMatches(lines, checked)
 	switch action {
 	case "add":
-		if found >= 0 {
+		if len(matches) > 0 {
 			return joinLines(lines), nil
 		}
 		lines = append(lines, checked)
 	case "remove":
-		if found < 0 {
+		if len(matches) == 0 {
 			return "", fmt.Errorf("домен %s в списке не найден", checked)
 		}
-		lines = append(lines[:found], lines[found+1:]...)
+		lines = filterOutLines(lines, matches)
 	}
 	return joinLines(lines), nil
+}
+
+func findRuleMatches(lines []string, target string) []int {
+	var matches []int
+	for i, line := range lines {
+		token, ok := ruleToken(line)
+		if ok && strings.EqualFold(token, target) {
+			matches = append(matches, i)
+		}
+	}
+	return matches
+}
+
+func filterOutLines(lines []string, indices []int) []string {
+	drop := make(map[int]struct{}, len(indices))
+	for _, idx := range indices {
+		drop[idx] = struct{}{}
+	}
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if _, skip := drop[i]; !skip {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func ruleToken(line string) (string, bool) {

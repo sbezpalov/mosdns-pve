@@ -76,6 +76,8 @@ have sha256sum sha256sum
 have awk awk
 have dig dig
 have curl curl
+have python3 python3
+have flock flock
 have rc-service rc_service
 
 service_status=unknown

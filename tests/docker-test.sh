@@ -343,16 +343,16 @@ MOSDNS_REPO=$ROOT MOSDNS_DEST=$bad/config MOSDNS_LISTS_DIR=$bad/lists \
 #!/bin/sh
 case "$1" in
   info) exit 0 ;;
-  compose) printf '%s\n' "$*" >> "$DOCKER_UP_CALLS"; exit 23 ;;
+  compose) printf '%s\n' "$*" >> "$DOCKER_UP_CALLS"; exit "${DOCKER_UP_EXIT:-0}" ;;
 esac
 exit 1
 SH
   chmod +x "$WORK/up-mock/docker"
   startup_up() {
-    local status=0
+    local status=0 expected=${DOCKER_UP_EXIT:-0}
     PATH="$WORK/up-mock:$PATH" DOCKER_UP_CALLS="$WORK/up-calls" MOSDNS_DOCKER_DATA=$startup \
       "$ROOT/docker/mosdns-docker.sh" up --bridge --params "$startup_params" "$@" || status=$?
-    [ "$status" -eq 23 ] || fail "up не передал управление подставному Compose"
+    [ "$status" -eq "$expected" ] || fail "up вернул $status вместо $expected"
   }
   startup_apply() {
     local mode=$1
@@ -363,10 +363,13 @@ SH
       BLOCK_AAAA=yes ENABLE_LAN_ZONE=yes "$ROOT/docker/apply-params.sh" "$@"
   }
 
-  startup_up
   request=$startup/cache/.params-request
   applied=$startup/cache/.params-applied
   receipt=$startup/cache/.params-request-applied
+  DOCKER_UP_EXIT=23 startup_up
+  [ ! -e "$request" ] || fail "ошибка первого up оставила .params-request"
+
+  startup_up
   [ ! -e "$startup/config/config.yaml" ] && [ ! -e "$applied" ] || fail "up изменил конфигурацию до запуска"
   read -r first_id kind < "$request"
   [ "$kind" = hosts ] || fail "up не передал пользовательский hosts"
@@ -413,8 +416,65 @@ SH
   tail -n 1 "$WORK/up-calls" | grep -q ' up .* --force-recreate$' || fail "up --force не запросил повторное создание"
   cmp "$WORK/startup-hosts-before" "$startup/config/hosts-home.txt"
   cmp "$WORK/startup-marker-before" "$applied"
+  DOCKER_UP_EXIT=23 startup_up --force
+  read -r rolled_back_id kind < "$request"
+  [ "$rolled_back_id" = "$forced_id" ] || fail "ошибка up --force не восстановила прежний .params-request"
 )
 ok "up передаёт запрос настроек контейнеру для подтверждения после запуска"
+
+# При остановке контейнера mosdns-restart прерывается сразу, не ожидая нового PID.
+(
+  rst=$WORK/restart-stop
+  mkdir -p "$rst"
+  cp "$ROOT/config.yaml" "$rst/config.yaml"
+  sleep 30 &
+  dummy_pid=$!
+  trap 'kill "$dummy_pid" 2>/dev/null || true; wait "$dummy_pid" 2>/dev/null || true' EXIT
+  printf '%s\n' "$dummy_pid" > "$rst/mosdns.pid"
+  : > "$rst/mosdns.pid.stopping"
+  cat > "$rst/mock-lib.sh" <<SH
+. "$ROOT/vm/common.sh"
+mosdns_api_loopback() { return 0; }
+SH
+  start_ts=$(date +%s)
+  if MOSDNS_DIR="$rst" MOSDNS_LIB="$rst/mock-lib.sh" MOSDNS_PIDFILE="$rst/mosdns.pid" \
+    sh "$ROOT/docker/mosdns-restart.sh" 2>"$rst/err.log"; then
+    fail "mosdns-restart должен отклонять перезапуск при наличии .stopping"
+  fi
+  elapsed=$(( $(date +%s) - start_ts ))
+  [ "$elapsed" -lt 3 ] || fail "mosdns-restart ждал слишком долго ($elapsed с) при остановке"
+  kill -0 "$dummy_pid" 2>/dev/null || fail "mosdns-restart убил процесс при .stopping"
+  grep -Fq 'контейнер останавливается' "$rst/err.log"
+)
+ok "mosdns-restart прекращает работу при остановке контейнера"
+
+# restore_pending_kit не подменяет неизменённые файлы (например, single-file bind mount).
+(
+  rpk=$WORK/restore-unchanged
+  mkdir -p "$rpk/bin" "$rpk/etc" "$rpk/pending"
+  printf 'same content\n' > "$rpk/etc/config.yaml"
+  chmod 0644 "$rpk/etc/config.yaml"
+  cp -p "$rpk/etc/config.yaml" "$rpk/pending/orig-1"
+  printf '%s' "$rpk/etc/config.yaml" > "$rpk/pending/path-1"
+  printf '1\n' > "$rpk/pending/count"
+  cat > "$rpk/bin/mv" <<SH
+#!/bin/sh
+: > "$rpk/mv-called"
+exit 1
+SH
+  chmod +x "$rpk/bin/mv"
+  if ! command -v flock >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexit 0\n' > "$rpk/bin/flock"
+    chmod +x "$rpk/bin/flock"
+  fi
+  MOSDNS_DIR="$rpk/etc" MOSDNS_PENDING_ROOT="$rpk" PATH="$rpk/bin:$PATH" sh -eu -c '
+    . "$1"
+    kit_pending=$2
+    restore_pending_kit
+  ' _ "$ROOT/vm/common.sh" "$rpk/pending"
+  [ ! -e "$rpk/mv-called" ] || fail "restore_pending_kit вызвал mv для неизменённого файла"
+)
+ok "restore_pending_kit пропускает неизменённые файлы"
 
 # --- docker compose config ----------------------------------------------------
 compose_bin=$WORK/compose-bin

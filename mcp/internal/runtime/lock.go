@@ -1,16 +1,20 @@
 package runtime
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 )
 
 var dirLocks struct {
 	mu sync.Mutex
-	m  map[string]*sync.Mutex
+	m  map[string]chan struct{}
 }
 
-func acquireInProcessLock(dir string) (string, func(), error) {
+func acquireInProcessLock(ctx context.Context, dir string) (string, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", nil, err
@@ -18,14 +22,18 @@ func acquireInProcessLock(dir string) (string, func(), error) {
 	key := filepath.Clean(abs)
 	dirLocks.mu.Lock()
 	if dirLocks.m == nil {
-		dirLocks.m = make(map[string]*sync.Mutex)
+		dirLocks.m = make(map[string]chan struct{})
 	}
-	lk, ok := dirLocks.m[key]
+	sem, ok := dirLocks.m[key]
 	if !ok {
-		lk = &sync.Mutex{}
-		dirLocks.m[key] = lk
+		sem = make(chan struct{}, 1)
+		dirLocks.m[key] = sem
 	}
 	dirLocks.mu.Unlock()
-	lk.Lock()
-	return key, lk.Unlock, nil
+	select {
+	case sem <- struct{}{}:
+		return key, func() { <-sem }, nil
+	case <-ctx.Done():
+		return "", nil, ctx.Err()
+	}
 }

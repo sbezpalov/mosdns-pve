@@ -67,6 +67,7 @@ SYSCTL_DIR=${SYSCTL_DIR:-/etc/sysctl.d}
 LOGROTATE_DIR=${LOGROTATE_DIR:-/etc/logrotate.d}
 PERIODIC_DIR=${PERIODIC_DIR:-/etc/periodic/daily}
 ZABBIX_LIBEXEC_DIR=${ZABBIX_LIBEXEC_DIR:-/usr/local/libexec}
+ZABBIX_CONFD_DIR=${ZABBIX_CONFD_DIR:-/etc/zabbix/zabbix_agent2.d}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 
@@ -118,7 +119,7 @@ trap 'exit 143' TERM
 # та же блокировка обслуживания, которую используют остальные операции.
 if [ "$dry_run" -eq 0 ]; then
   lock_maintenance "$MAINTENANCE_LOCK" upgrade
-  mkdir -p -- "$pending_root"
+  (umask 022; mkdir -p -- "$pending_root")
   physical_pending_root=$(cd -- "$pending_root" && pwd -P)
   work_path=${physical_pending_root%/}/.mosdns-upgrade.work
   try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
@@ -147,7 +148,7 @@ if [ -d "$from" ]; then
   [ -z "$sha256_want" ] || die "--sha256 применим только к архиву, не к каталогу"
   SRC=$(cd -- "$from" && pwd)
 elif [ -f "$from" ]; then
-  need_cmd tar sha256sum cp
+  need_cmd python3 sha256sum cp
   snapshot=$WORK/kit.tar.gz
   cp -- "$from" "$snapshot" || die "не удалось скопировать архив: $from"
   if [ -n "$sha256_want" ]; then
@@ -156,20 +157,69 @@ elif [ -f "$from" ]; then
     [ "$have" = "$sha256_want" ] || die "SHA-256 архива не совпадает: ожидалось $sha256_want, получено $have"
     log "SHA-256 архива совпадает ($have)"
   fi
-  if ! tar -tzf "$snapshot" > "$WORK/tar.list"; then
-    die "не удалось прочитать архив: $from"
-  fi
-  if awk '
-    { sub(/^\.\//, "") }
-    /^\// || /(^|\/)\.\.(\/|$)/ { bad = 1 }
-    END { exit bad }
-  ' "$WORK/tar.list"; then
-    :
-  else
-    die "архив содержит небезопасные пути (/ или ..): $from"
-  fi
   mkdir -p "$WORK/extract"
-  tar -xzf "$snapshot" -C "$WORK/extract" || die "ошибка распаковки архива $from"
+  python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
+from pathlib import Path, PurePosixPath
+import sys
+import tarfile
+
+archive_path = Path(sys.argv[1])
+extract_root = Path(sys.argv[2]).resolve()
+max_members = 5000
+max_bytes = 64 * 1024 * 1024
+chunk_size = 64 * 1024
+
+try:
+    with tarfile.open(archive_path, "r|gz") as archive:
+        member_count = 0
+        total_bytes = 0
+        while True:
+            member = archive.next()
+            if member is None:
+                break
+            member_count += 1
+            if member_count > max_members:
+                print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
+                sys.exit(1)
+            if not (member.isfile() or member.isdir()):
+                print(f"ОШИБКА: архив содержит недопустимые типы записей: {member.name}", file=sys.stderr)
+                sys.exit(1)
+            name = member.name
+            if not name or "\x00" in name or "\\" in name or name.startswith("/"):
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            parts = PurePosixPath(name).parts
+            if (parts and ":" in parts[0]) or any(part == ".." for part in parts):
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            if member.size < 0:
+                print(f"ОШИБКА: некорректный размер записи в архиве: {name}", file=sys.stderr)
+                sys.exit(1)
+            if total_bytes + member.size > max_bytes:
+                print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
+                sys.exit(1)
+            dest = (extract_root / Path(*parts)).resolve()
+            if dest != extract_root and extract_root not in dest.parents:
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, dest.open("wb") as dst:
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
+                            sys.exit(1)
+                        dst.write(chunk)
+except (tarfile.TarError, EOFError, OSError) as error:
+    print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
   if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/update-lists.sh" ]; then
     SRC=$WORK/extract
   else
@@ -211,15 +261,16 @@ for req in \
   "$SRC/mosdns/conf.d/aaaa-policy.block.yaml" \
   "$SRC/mosdns/lists/threat-domains.txt" \
   "$SRC/mosdns/lists/threat-ips.txt"; do
-  [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
+  [ -f "$req" ] && [ ! -L "$req" ] && [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
 done
 cache_helper="$SRC/vm/prepare-cache.py"
-if [ ! -r "$cache_helper" ] && grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.py' \
-    -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
+if { [ ! -f "$cache_helper" ] || [ -L "$cache_helper" ] || [ ! -r "$cache_helper" ]; } &&
+  grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.py' -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
   die "в источнике отсутствует обязательный файл: $cache_helper"
 fi
 startup_helper="$SRC/vm/start-mosdns.py"
-if [ ! -r "$startup_helper" ] && grep -Fq 'start-mosdns.py' "$SRC/vm/mosdns-ctl.sh"; then
+if { [ ! -f "$startup_helper" ] || [ -L "$startup_helper" ] || [ ! -r "$startup_helper" ]; } &&
+  grep -Fq 'start-mosdns.py' "$SRC/vm/mosdns-ctl.sh"; then
   die "нет помощника запуска start-mosdns.py в комплекте"
 fi
 
@@ -334,6 +385,9 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
   dest_file=$4
   scope=$5
 
+  [ -f "$src_file" ] && [ ! -L "$src_file" ] && [ -r "$src_file" ] \
+    || die "некорректный файл источника: $src_file"
+
   action=
   if [ ! -e "$dest_file" ] && [ ! -L "$dest_file" ]; then
     action=ADD
@@ -368,10 +422,10 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
 
 # Системные компоненты комплекта
 add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" service
-if [ -r "$cache_helper" ]; then
+if [ -e "$cache_helper" ] || [ -L "$cache_helper" ]; then
   add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
-if [ -r "$startup_helper" ]; then
+if [ -e "$startup_helper" ] || [ -L "$startup_helper" ]; then
   add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
@@ -387,13 +441,16 @@ add_plan always 0644 "$SRC/vm/sysctl-mosdns.conf"            "$SYSCTL_DIR/90-mos
 add_plan always 0644 "$SRC/vm/logrotate-mosdns"              "$LOGROTATE_DIR/mosdns" sys
 add_plan always 0755 "$SRC/vm/periodic-mosdns-update-lists"  "$PERIODIC_DIR/mosdns-update-lists" sys
 
-# Необязательные хелперы Zabbix (конфиг zabbix_agent2.d/mosdns.conf не трогаем)
+# Необязательные хелперы Zabbix (существующий zabbix_agent2.d/mosdns.conf не перезаписываем)
 if [ "$with_zabbix" -eq 1 ] || [ -e "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || [ -e "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" ]; then
-  if [ -r "$SRC/zabbix/libexec/mosdns-metrics.sh" ]; then
+  if [ -e "$SRC/zabbix/libexec/mosdns-metrics.sh" ] || [ -L "$SRC/zabbix/libexec/mosdns-metrics.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" sys
   fi
-  if [ -r "$SRC/zabbix/install-agent.sh" ]; then
+  if [ -e "$SRC/zabbix/install-agent.sh" ] || [ -L "$SRC/zabbix/install-agent.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" sys
+  fi
+  if [ -e "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ] || [ -L "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ]; then
+    add_plan missing 0644 "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" sys
   fi
 fi
 
@@ -427,12 +484,12 @@ add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$fore
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
 for f in allow-domains bogus-ips extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
-  if [ -r "$SRC/mosdns/$f.txt" ]; then
+  if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
 done
 for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
-  if [ -r "$SRC/mosdns/lists/$f.txt" ]; then
+  if [ -e "$SRC/mosdns/lists/$f.txt" ] || [ -L "$SRC/mosdns/lists/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/lists/$f.txt" "$MOSDNS_DIR/lists/$f.txt" etc
   fi
 done
@@ -503,7 +560,7 @@ while [ "$idx" -le "$plan_count" ]; do
   dest_file=$(cat "$PLAN_DIR/$idx.dest")
   mode=$(cat "$PLAN_DIR/$idx.mode")
   dest_dir=$(dirname -- "$dest_file")
-  mkdir -p "$dest_dir"
+  (umask 022; mkdir -p -- "$dest_dir")
   dest_dir=$(cd -- "$dest_dir" && pwd -P)
   stage_tmp=$(mktemp "${dest_dir%/}/.mosdns-upgrade.XXXXXX")
   # Записываем путь до копирования. Если подмена прервётся, повтор удалит

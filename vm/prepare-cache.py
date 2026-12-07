@@ -61,11 +61,15 @@ def hash_config_tree(digest, binary, config_dir, config_file, work, parents=()):
 
 
 def exec_reference(rule):
-    command, _, argument = rule.get("exec", "").strip().partition(" ")
+    parts = rule.get("exec", "").split(None, 1)
+    if not parts:
+        return "", ""
+    command = parts[0]
+    argument = parts[1].strip() if len(parts) > 1 else ""
     if command.startswith("$"):
         return "call", command[1:]
     if command in {"jump", "goto"}:
-        return command, argument.strip()
+        return command, argument
     return "", ""
 
 
@@ -79,15 +83,19 @@ def routing_files(config_dir, plugins):
     calls = {tag: [exec_reference(rule) for rule in rules] for tag, rules in sequences.items()}
     pending = [tag for tag, edges in calls.items() if any(op == "call" and target in caches for op, target in edges)]
     jump_callers = {}
+    goto_callers = {}
     for caller, edges in calls.items():
         for op, target in edges:
             if op == "jump":
                 jump_callers.setdefault(target, set()).add(caller)
+            elif op == "goto":
+                goto_callers.setdefault(target, set()).add(caller)
     visited = set()
     files = set()
     # The cache wraps the rest of its sequence. Follow the branches that can
     # produce its response. A jump can return into the caller while a cache
-    # fill is still running; a direct plugin call has its own sequence walker.
+    # fill is still running; a goto chain transfers execution into the cached
+    # sequence after evaluating earlier matchers or marks.
     while pending:
         tag = pending.pop()
         if tag in visited or tag not in plugins:
@@ -99,9 +107,14 @@ def routing_files(config_dir, plugins):
         if kind == "sequence":
             pending.extend(target for _, target in calls[tag] if target)
             pending.extend(jump_callers.get(tag, ()))
+            pending.extend(goto_callers.get(tag, ()))
             for rule in sequences[tag]:
                 for match in strings(rule.get("matches")):
-                    matcher, _, value = match.strip().removeprefix("!").lstrip().partition(" ")
+                    parts = match.strip().removeprefix("!").lstrip().split(None, 1)
+                    if not parts:
+                        continue
+                    matcher = parts[0]
+                    value = parts[1] if len(parts) > 1 else ""
                     if matcher.startswith("$"):
                         pending.append(matcher[1:])
                     elif matcher in FILE_MATCHERS:

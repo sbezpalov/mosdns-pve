@@ -78,13 +78,14 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 - Проверки из корня репозитория. Все команды синхронизированы с `.github/workflows/checks.yml`:
   ```sh
   shellcheck -x build-template.sh deploy-clone.sh update-lists.sh lib/*.sh vm/*.sh \
-    vm/openrc-mosdns vm/periodic-mosdns-update-lists tests/*.sh \
+    vm/openrc-mosdns vm/periodic-mosdns-update-lists tests/*.sh tests/fixtures/*.sh \
     installer/remote/*.sh \
     mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
     zabbix/libexec/mosdns-metrics.sh zabbix/install-agent.sh \
     docker/mosdns-docker.sh docker/apply-params.sh docker/entrypoint.sh \
     docker/mosdns-healthcheck.sh docker/mosdns-restart.sh docker/stock-config.sh
-  for script in update-lists.sh vm/*.sh vm/openrc-mosdns vm/periodic-mosdns-update-lists \
+  for script in update-lists.sh lib/pve-guest.sh vm/*.sh vm/openrc-mosdns \
+    vm/periodic-mosdns-update-lists tests/openrc-mosdns-test.sh \
     installer/remote/api-check.sh installer/remote/ct-prep.sh installer/remote/dns-check.sh \
     installer/remote/guest-upgrade.sh installer/remote/guest-verify.sh \
     installer/remote/lxc-query.sh installer/remote/probe-guest.sh \
@@ -95,7 +96,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
     docker/mosdns-restart.sh docker/stock-config.sh; do
     sh -n "$script"
   done
-  yamllint -c .yamllint.yaml config.yaml mosdns/conf.d/*.yaml tests/*.yaml \
+  yamllint -c .yamllint.yaml config.yaml mosdns/conf.d/*.yaml tests/*.yaml tests/fixtures/*.yaml \
     zabbix/templates/*.yaml docker/docker-compose*.yml \
     .github/workflows/*.yml .github/dependabot.yml .github/ISSUE_TEMPLATE/*.yml \
     .pre-commit-config.yaml .yamllint.yaml

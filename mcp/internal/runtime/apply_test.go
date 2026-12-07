@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type checkFunc func(context.Context, string) error
@@ -322,5 +323,21 @@ func TestLastGoodRestoresLegacySnapshot(t *testing.T) {
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "hosts-home.txt")); err != nil || string(body) != previous {
 		t.Fatalf("содержимое из прежнего формата снимка: %q %v", body, err)
+	}
+}
+
+func TestLockRespectsContextCancel(t *testing.T) {
+	dir := t.TempDir()
+	_, unlock, err := Lock(context.Background(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, _, err = Lock(ctx, dir, "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Lock не прервался по контексту: %v", err)
 	}
 }

@@ -124,6 +124,7 @@ setup_vm() {
   export LOGROTATE_DIR="$WORK/vm/etc/logrotate.d"
   export PERIODIC_DIR="$WORK/vm/etc/periodic/daily"
   export ZABBIX_LIBEXEC_DIR="$WORK/vm/usr/local/libexec"
+  export ZABBIX_CONFD_DIR="$WORK/vm/etc/zabbix/zabbix_agent2.d"
   mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated" \
     "$MOSDNS_LIB_DIR" "$MOSDNS_SBIN_DIR" "$INIT_DIR" "$CONFD_DIR" "$SYSCTL_DIR" \
     "$LOGROTATE_DIR" "$PERIODIC_DIR" "$ZABBIX_LIBEXEC_DIR" \
@@ -328,12 +329,48 @@ if upgrade --from "$WORK/kit.tar.gz" --sha256 0000000000000000000000000000000000
 fi
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "ошибка SHA-256 изменила файлы"
 
-# Архив с .. в пути отклоняется до распаковки
+# Архив с .. в пути, симлинками и хардлинками отклоняется до распаковки
 mkdir -p "$WORK/sub"
 printf 'pwn\n' > "$WORK/evil.txt"
 tar -Pczf "$WORK/bad-traversal.tar.gz" -C "$WORK/sub" ../evil.txt
 if upgrade --from "$WORK/bad-traversal.tar.gz" 2>/dev/null; then
   fail "принят архив с path traversal"
+fi
+python3 -B - "$WORK/bad-symlink.tar.gz" "$WORK/bad-hardlink.tar.gz" <<'PY'
+import io
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("mosdns-pve-main/mosdns/ad-zones.txt")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/hosts"
+    tf.addfile(info)
+
+with tarfile.open(sys.argv[2], "w:gz") as tf:
+    cfg = tarfile.TarInfo("mosdns-pve-main/config.yaml")
+    data = b"log: {level: info}\n"
+    cfg.size = len(data)
+    tf.addfile(cfg, io.BytesIO(data))
+    hl = tarfile.TarInfo("mosdns-pve-main/mosdns/ad-zones.txt")
+    hl.type = tarfile.LNKTYPE
+    hl.linkname = "mosdns-pve-main/config.yaml"
+    tf.addfile(hl)
+PY
+if upgrade --from "$WORK/bad-symlink.tar.gz" 2>/dev/null; then
+  fail "принят архив с символической ссылкой"
+fi
+if upgrade --from "$WORK/bad-hardlink.tar.gz" 2>/dev/null; then
+  fail "принят архив с жёсткой ссылкой"
+fi
+if ln -s /etc/hosts "$WORK/evil-link" 2>/dev/null && [ -L "$WORK/evil-link" ]; then
+  rm -rf -- "$WORK/bad-dir"
+  cp -R "$WORK/archive-stage/mosdns-pve-main" "$WORK/bad-dir"
+  rm -f -- "$WORK/bad-dir/vm/firstboot.sh"
+  ln -s /etc/hosts "$WORK/bad-dir/vm/firstboot.sh"
+  if upgrade --from "$WORK/bad-dir" 2>/dev/null; then
+    fail "принят каталог комплекта с символической ссылкой"
+  fi
 fi
 
 upgrade --from "$WORK/kit.tar.gz" --sha256 "$good_sha"
@@ -591,5 +628,26 @@ if ln -s "$MOSDNS_DIR" "$kit_work" 2>/dev/null && [ -L "$kit_work" ]; then
   grep -Fq 'не удалось убрать рабочий каталог' "$WORK/work-link.log"
   [ -L "$kit_work" ] && [ -f "$unrelated" ] || fail "очистка прошла через ссылку"
 fi
+
+# Создание нового каталога под umask 077 сохраняет права 0755 для mosdns/zabbix
+setup_vm
+rm -rf -- "$ZABBIX_LIBEXEC_DIR"
+(umask 077; upgrade --from "$ROOT" --with-zabbix)
+[ -x "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || fail "не установлен mosdns-metrics.sh под umask 077"
+case "$(uname -s)" in
+  MSYS*|MINGW*|CYGWIN*) ;;
+  *) [ "$(stat -c %a "$ZABBIX_LIBEXEC_DIR")" = 755 ] || fail "неверные права $ZABBIX_LIBEXEC_DIR под umask 077" ;;
+esac
+
+# --with-zabbix ставит отсутствующий mosdns.conf, но сохраняет пользовательский конфиг
+setup_vm
+rm -f -- "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" "$ZABBIX_CONFD_DIR/mosdns.conf"
+upgrade --from "$ROOT" --with-zabbix --no-restart
+[ -x "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || fail "--with-zabbix не установил mosdns-metrics.sh"
+[ -x "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" ] || fail "--with-zabbix не установил mosdns-zabbix-install"
+cmp -s "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix не установил mosdns.conf"
+printf 'Server=10.10.10.250\n' > "$ZABBIX_CONFD_DIR/mosdns.conf"
+upgrade --from "$ROOT" --with-zabbix --no-restart
+grep -Fxq 'Server=10.10.10.250' "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix перезаписал настроенный mosdns.conf"
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

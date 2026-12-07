@@ -55,6 +55,15 @@ func TestUpstreamAndListen(t *testing.T) {
 	if _, err := UpstreamAddr("dot", "tls://dns.quad9.net:853"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := UpstreamAddr("dot", "tls://1.1.1.1:853"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("dot", "tls://[::1]"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpstreamAddr("dot", "tls://[::1]:853"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ group, addr string }{
 		{"local", "https://example/dns-query"},
 		{"doh", "http://example/dns-query"},
@@ -64,6 +73,13 @@ func TestUpstreamAndListen(t *testing.T) {
 		{"dot", "tls://user@dns.quad9.net"},
 		{"dot", "tls://dns.quad9.net\n"},
 		{"dot", "tls://dns.quad9.net:99999"},
+		{"dot", "tls://dns.quad9.net:+853"},
+		{"dot", "tls://999.999.999.999"},
+		{"dot", "tls://::1"},
+		{"dot", "tls://[1.1.1.1]"},
+		{"dot", "tls://[1.1.1.1]:853"},
+		{"dot", "tls://dns.quad9.net]"},
+		{"dot", "tls://domain:dns.quad9.net"},
 		{"ad", "https://example.com/dns-query"},
 		{"other", "10.0.0.1"},
 	} {

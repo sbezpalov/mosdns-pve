@@ -348,4 +348,126 @@ port_collision during
 if TRIAL_PORT=65535 ctl check > "$WORK/trial-port.log" 2>&1; then exit 1; fi
 grep -Fq 'TRIAL_PORT должен быть целым числом' "$WORK/trial-port.log"
 
+# wait_for_config_dns прекращает ожидание сразу при завершении watch_pid
+(
+  # shellcheck source=vm/common.sh
+  . "$MOSDNS_LIB"
+  "$REAL_SLEEP" 0 &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  start_ts=$(date +%s)
+  if wait_for_config_dns 10 "$WORK/custom-listen.yaml" "$dead_pid" 2>"$WORK/dead-watch.log"; then
+    fail "wait_for_config_dns должен завершиться ошибкой при смерти процесса"
+  fi
+  elapsed=$(( $(date +%s) - start_ts ))
+  [ "$elapsed" -lt 3 ] || fail "wait_for_config_dns ждал слишком долго ($elapsed с) после смерти процесса"
+  grep -Fq "процесс mosdns ($dead_pid) завершился" "$WORK/dead-watch.log"
+)
+
+# prepare_openrc публикует откаченные скрипты v1 вместо прерванного v2,
+# а для старого комплекта без openrc-run сохраняет запасную копию запускателя.
+(
+  prep=$WORK/openrc-prep
+  mkdir -p "$prep/bin" "$prep/sbin" "$prep/lib" "$prep/run" "$prep/etc"
+  cat > "$prep/bin/chown" <<'SH'
+#!/bin/sh
+exit 0
+SH
+  chmod +x "$prep/bin/chown"
+  cp "$ROOT/config.yaml" "$prep/etc/config.yaml"
+
+  setup_prep_kit() {
+    local kind=$1
+    rm -rf -- "$prep/run/.mosdns"* "$prep/sbin/.mosdns-upgrade.pending"*
+    rm -f -- "$prep/run/mosdns-ctl" "$prep/run/common.sh" "$prep/run/start-mosdns.py" "$prep/run/prepare-cache.py" "$prep/run/config.yaml"
+    cp "$ROOT/vm/mosdns-ctl.sh" "$prep/sbin/mosdns-ctl"
+    printf '\n# v2 marker\n' >> "$prep/sbin/mosdns-ctl"
+    chmod +x "$prep/sbin/mosdns-ctl"
+    cp "$ROOT/vm/common.sh" "$prep/lib/common.sh"
+    printf '\n# v2 marker\n' >> "$prep/lib/common.sh"
+    printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/start-mosdns.py"
+    printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/prepare-cache.py"
+
+    local snap="$prep/sbin/.mosdns-upgrade.pending"
+    mkdir -p "$snap"
+    printf '5\n' > "$snap/count"
+    printf '%s' "$prep/sbin/mosdns-ctl" > "$snap/path-1"
+    cp "$ROOT/vm/mosdns-ctl.sh" "$snap/orig-1"
+    if [ "$kind" = legacy ]; then
+      sed 's/openrc-run/legacy-run/g' "$snap/orig-1" > "$snap/orig-1.tmp" && mv -f "$snap/orig-1.tmp" "$snap/orig-1"
+    fi
+    printf '\n# v1 marker\n' >> "$snap/orig-1"
+    printf '%s' "$prep/lib/common.sh" > "$snap/path-2"
+    cp "$ROOT/vm/common.sh" "$snap/orig-2"
+    printf '\n# v1 marker\n' >> "$snap/orig-2"
+    printf '%s' "$prep/lib/start-mosdns.py" > "$snap/path-3"
+    printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-3"
+    printf '%s' "$prep/lib/prepare-cache.py" > "$snap/path-4"
+    printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-4"
+    printf '%s' "$prep/etc/config.yaml" > "$snap/path-5"
+    cp "$ROOT/config.yaml" "$snap/orig-5"
+  }
+
+  setup_prep_kit modern
+  PATH="$prep/bin:$WORK/bin:$PATH" MOSDNS_DIR="$prep/etc" MOSDNS_SBIN_DIR="$prep/sbin" \
+    MOSDNS_LIB_DIR="$prep/lib" MOSDNS_PENDING_ROOT="$prep/sbin" OPENRC_RUNTIME="$prep/run" \
+    MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
+  grep -Fq '# v1 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc опубликовал неподтверждённый v2 mosdns-ctl"
+  grep -Fq '# v1 marker' "$prep/run/common.sh" || fail "prepare_openrc опубликовал неподтверждённый v2 common.sh"
+  grep -Fq '# v1 marker' "$prep/run/start-mosdns.py" || fail "prepare_openrc опубликовал неподтверждённый v2 start-mosdns.py"
+  grep -Fq '# v1 marker' "$prep/run/prepare-cache.py" || fail "prepare_openrc опубликовал неподтверждённый v2 prepare-cache.py"
+
+  setup_prep_kit legacy
+  PATH="$prep/bin:$WORK/bin:$PATH" MOSDNS_DIR="$prep/etc" MOSDNS_SBIN_DIR="$prep/sbin" \
+    MOSDNS_LIB_DIR="$prep/lib" MOSDNS_PENDING_ROOT="$prep/sbin" OPENRC_RUNTIME="$prep/run" \
+    MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
+  grep -Fq '# v2 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc не сохранил запасной запускатель для старого комплекта"
+)
+
+# hold_lock в start-mosdns.py не убивает здоровый mosdns, если ready_file не удалось создать
+python3 -B - "$ROOT/vm/start-mosdns.py" <<'PY'
+import importlib.util
+import io
+import os
+import signal
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+sys.modules.setdefault("pwd", types.ModuleType("pwd"))
+spec = importlib.util.spec_from_file_location("start_mosdns", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+mod.wait_for_load = lambda pidfd, fifo: True
+killed = []
+signal.pidfd_send_signal = lambda pidfd, sig: killed.append((pidfd, sig))
+
+def fake_exit(code):
+    raise SystemExit(code)
+
+os._exit = fake_exit
+
+with tempfile.TemporaryDirectory() as td:
+    stage = Path(td) / "stage"
+    stage.mkdir()
+    missing_ready = Path(td) / "gone" / "loaded"
+    stderr = io.StringIO()
+    old_err = sys.stderr
+    real_close = os.close
+    sys.stderr = stderr
+    os.close = lambda fd: None
+    try:
+        try:
+            mod.hold_lock(-1, Path(td) / "fifo", stage, missing_ready)
+        except SystemExit as exc:
+            assert exc.code == 0, exc.code
+    finally:
+        os.close = real_close
+        sys.stderr = old_err
+    assert not killed, f"unexpected SIGKILL: {killed}"
+    assert "ПРЕДУПРЕЖДЕНИЕ" in stderr.getvalue(), stderr.getvalue()
+PY
+
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

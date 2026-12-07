@@ -45,7 +45,7 @@ try {
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on mismatched -KitSha256' }
 
   & {
-    foreach ($name in @('ConvertTo-CommandLine', 'Invoke-OpenSshProcess')) {
+    foreach ($name in @('Initialize-Transport', 'ConvertTo-CommandLine', 'Invoke-OpenSshProcess')) {
       $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -53,9 +53,19 @@ try {
       if ($null -eq $definition) { throw "Missing installer function $name" }
       . ([scriptblock]::Create($definition.Extent.Text))
     }
-    $script:OpenSshAsksPassword = $false
+    $scriptText = Get-Content -LiteralPath $installer -Raw
+    if ($scriptText -notmatch '\$script:OpenSshAsksPassword\s*=\s*\$false') {
+      throw 'Install-MosdnsPve.ps1 must initialize $script:OpenSshAsksPassword'
+    }
     $liveLines = New-Object System.Collections.Generic.List[string]
     function Write-InstallerLine { param([string]$Message) $liveLines.Add($Message) }
+    function Test-PoshSshAvailable { return $false }
+    $script:Transport = ''
+    $script:Cfg = @{ KeyFile = $publicKey }
+    Remove-Variable -Scope Script -Name OpenSshAsksPassword -ErrorAction SilentlyContinue
+    $script:OpenSshAsksPassword = $false
+    Initialize-Transport
+    if ($script:Transport -ne 'openssh') { throw 'Initialize-Transport did not select openssh without Posh-SSH' }
     $executable = (Get-Process -Id $PID).Path
     $quick = @'
 [Console]::WriteLine('stdout fixture')
@@ -64,9 +74,13 @@ exit 7
 '@
     $quickArgs = @('-NoProfile', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($quick)))
     foreach ($live in @($false, $true)) {
+      $liveLines.Clear()
       $result = Invoke-OpenSshProcess -FileName $executable -ArgumentList $quickArgs -TimeoutSec 10 -Live:$live
       if ($result.ExitCode -ne 7 -or $result.Stdout.Trim() -ne 'stdout fixture' -or $result.Stderr.Trim() -ne 'stderr fixture') {
         throw "Failed to capture output and exit status (Live=$live)"
+      }
+      if ($live -and (($liveLines -notcontains 'stdout fixture') -or ($liveLines -notcontains 'stderr fixture'))) {
+        throw 'Live OpenSSH mode did not forward both stdout and stderr lines'
       }
     }
     $liveLines.Clear()

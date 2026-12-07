@@ -33,35 +33,41 @@ func MutatePTRNet(content, action, cidr string) (string, error) {
 		return "", err
 	}
 	lines := splitLines(content)
-	found := -1
+	var matches []int
 	for i, line := range lines {
 		trim := strings.TrimSpace(line)
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
-		if strings.EqualFold(strings.Fields(trim)[0], checked) {
-			found = i
-			break
+		tok := strings.Fields(trim)[0]
+		if canon, err := validate.CIDRv4(tok); err == nil {
+			tok = canon
+		}
+		if strings.EqualFold(tok, checked) {
+			matches = append(matches, i)
 		}
 	}
 	switch action {
 	case "add":
-		if found >= 0 {
+		if len(matches) > 0 {
 			return "", fmt.Errorf("сеть %s уже есть в ptr-nets.txt", checked)
 		}
 		lines = append(lines, checked)
 	case "delete":
-		if found < 0 {
+		if len(matches) == 0 {
 			return "", fmt.Errorf("сеть %s не найдена в ptr-nets.txt", checked)
 		}
-		if len(ListPTRNets(joinLines(removeLine(lines, found)))) == 0 {
+		remaining := filterOutLines(lines, matches)
+		validRemaining := 0
+		for _, tok := range ListPTRNets(joinLines(remaining)) {
+			if _, err := validate.CIDRv4(tok); err == nil {
+				validRemaining++
+			}
+		}
+		if validRemaining == 0 {
 			return "", fmt.Errorf("нельзя удалить последнюю сеть PTR")
 		}
-		lines = removeLine(lines, found)
+		lines = remaining
 	}
 	return joinLines(lines), nil
-}
-
-func removeLine(lines []string, index int) []string {
-	return append(append([]string{}, lines[:index]...), lines[index+1:]...)
 }

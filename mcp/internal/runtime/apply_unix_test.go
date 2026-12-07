@@ -47,3 +47,17 @@ func TestApplyKeepsConfigDirectoriesTraversableUnderRestrictedUmask(t *testing.T
 		}
 	}
 }
+
+func TestSaveLastGoodRejectsSymlinkConfig(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "hosts-home.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLastGood(dir); err == nil {
+		t.Fatal("SaveLastGood принял символическую ссылку")
+	}
+}

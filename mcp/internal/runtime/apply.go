@@ -33,7 +33,7 @@ type Reloader interface {
 // Apply записывает файлы атомарно, затем вызывает проверку.
 // При ошибке проверки или записи уже изменённые файлы возвращаются из копий.
 func Apply(ctx context.Context, dir string, check Checker, changes []Change) (map[string]string, error) {
-	unlock, err := lockDir(dir)
+	unlock, err := lockDir(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func Lock(ctx context.Context, dir, maintenance string) (context.Context, func()
 	if err := ctx.Err(); err != nil {
 		return ctx, nil, err
 	}
-	releaseDir, err := lockDir(dir)
+	releaseDir, err := lockDir(ctx, dir)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -151,6 +151,10 @@ func Lock(ctx context.Context, dir, maintenance string) (context.Context, func()
 	if path := filepath.Clean(maintenance); path == ctlLock || path == filepath.Join(backupDir, "lock") {
 		releaseDir()
 		return ctx, nil, fmt.Errorf("общая блокировка обслуживания должна отличаться от внутренних блокировок MCP")
+	}
+	if err := ctx.Err(); err != nil {
+		releaseDir()
+		return ctx, nil, err
 	}
 	releaseMaintenance, err := tryMaintenanceLock(maintenance)
 	if err != nil {

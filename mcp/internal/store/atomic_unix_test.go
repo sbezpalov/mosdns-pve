@@ -108,3 +108,47 @@ func TestAtomicWriteBackupAndRestorePreserveOwnership(t *testing.T) {
 		t.Fatalf("после отката содержимое %q, ошибка %v", data, err)
 	}
 }
+
+func TestAtomicRejectsSymlinksAndFIFOs(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(target, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(dir, "dangling.txt")
+	if err := os.Symlink(filepath.Join(dir, "missing.txt"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{link, dangling, fifo} {
+		if _, err := Backup(dir, path); err == nil {
+			t.Fatalf("Backup принял %s", path)
+		}
+		if err := WriteAtomic(path, []byte("x\n"), 0o644); err == nil {
+			t.Fatalf("WriteAtomic принял %s", path)
+		}
+		if err := CopyAtomic(filepath.Join(dir, "copy.txt"), path); err == nil {
+			t.Fatalf("CopyAtomic принял %s", path)
+		}
+		if err := CopyAtomic(path, target); err == nil {
+			t.Fatalf("CopyAtomic перезаписал %s", path)
+		}
+		if err := Restore(filepath.Join(dir, "restored.txt"), path); err == nil {
+			t.Fatalf("Restore принял копию %s", path)
+		}
+		if err := Restore(path, target); err == nil {
+			t.Fatalf("Restore перезаписал %s", path)
+		}
+	}
+	if _, err := os.Lstat(dangling); err != nil {
+		t.Fatalf("битая ссылка повреждена: %v", err)
+	}
+}

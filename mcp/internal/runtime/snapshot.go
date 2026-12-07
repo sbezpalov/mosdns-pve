@@ -60,13 +60,16 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 		if err != nil {
 			return err
 		}
-		info, err := os.Stat(src)
+		info, err := os.Lstat(src)
 		if os.IsNotExist(err) {
 			manifest[rel] = snapshotAbsent
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s не должен быть символической ссылкой", src)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s должен быть обычным файлом", src)

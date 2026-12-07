@@ -6,6 +6,57 @@
 
 ### Исправлено
 
+- Устранены замечания пост-аудит ревью (краевые случаи):
+  - `installer/Install-MosdnsPve.ps1`: восстановлена инициализация `$script:Transport` / `$script:OpenSshAsksPassword` (strict mode при `-KeyFile` и OpenSSH), поддержан ключ `INSTALL_ZABBIX_AGENT` в `Read-ExampleDefault`, исключён ложный таймаут `$readTasks` в режиме `-Live`.
+  - `mcp/`: выбор активной записи при `update` дублей в `hosts-home.txt` (без случайного отключения через `#lan:`), публикация Unix-сокета через `os.Link` с проверкой `os.SameFile` при `Close()`, проверка типа/лимита чтения TLS-сертификата и целостности путей в `CopyAtomic`/`Restore`, потоковая проверка лимитов и прав в `gen-self-signed-cert.sh` и `MutatePTRNet` / `parsePort` / `checkDoTHost`.
+  - `config.yaml`: порог `public_resolve` поднят до `7500` мс (выше 7-секундного бюджета `ru_resolve`/`recheck_ru`); в `vm/upgrade-kit.sh` и `installer/remote/guest-upgrade.sh` распаковка переведена на потоковый `tarfile` (`r|gz`) с проверкой симлинков в `add_plan()` и `umask 022` при создании каталогов запуска/ожидания.
+  - Docker (`docker/mosdns-docker.sh`, `docker/entrypoint.sh`, `vm/common.sh`): изоляция `umask 077` в `write_env`, безопасный `sudo mktemp` и чтение `.params-request` через `sudo`, проверка кода возврата `readlink` в `restore_pending_kit`, обход каталогов `! -user root -group root ! -perm -0050` под `cap_drop: [ALL]` и отказ от устаревшей `GZIP=-n` в `.github/workflows/release.yml`.
+
+- В установщике PVE, LXC и CI:
+  - `installer/Install-MosdnsPve.ps1` и `installer/remote/lxc-deploy.sh` включают файлы Zabbix в staging на узле PVE, передают `INSTALL_ZABBIX_AGENT`, устанавливают агент в LXC при включении и допускают пустой `SEARCH_DOMAIN` без ошибки.
+  - `Install-MosdnsPve.ps1` безопасно пакует архив обновления при отсутствующем `SystemRoot` и на Windows PowerShell 5.1 при выводе `tar` в `stderr`, проверяет наличие `python3`/`flock` на госте, очищает временный root-каталог загрузки при прерванной отправке и стримит `stderr` в режиме `-Live`.
+  - `installer/remote/ct-prep.sh` публикует drop-in OpenSSH как `00-mosdns-pve.conf` (приоритет «первое совпадение») и проверяет итоговые параметры через `sshd -T`.
+  - `lib/render-user-data.sh` перезаписывает все прежние IPv4-адреса и плейсхолдеры у `dns.home.arpa` (и убирает дубли строки) при сохранении IPv6 и комментариев.
+  - `tests/dig-shim.py` поддерживает флаг `+answer` в паре с `+comments`, `tests/local-test.sh` сбрасывает дисковый кеш перед проверкой отказа локального резолвера, а `tests/lib-python.sh` требует Python 3.9+.
+  - В `.github/workflows/release.yml` добавлены `.dockerignore`, детерминированные параметры `tar` и `--prerelease` для предрелизных тегов; `.github/workflows/checks.yml` и `AGENTS.md` синхронизированы для проверки фикстур и `lib/pve-guest.sh`.
+
+- В MCP-сервере (`mcp/`):
+  - Unix-сокет создаётся во временном каталоге `0700` (или под `umask 0077`) с `chmod` до переименования, а проверка режима и чтение TLS-ключа разделяют один открытый дескриптор.
+  - Блокировка каталога (`lockDir`) поддерживает отмену и таймаут по `ctx.Done()`.
+  - Запись, копирование, резервное копирование и снимки `last-good` проверяют тип цели через `os.Lstat` и отклоняют символические ссылки, каталоги и FIFO.
+  - Мутации `hosts-home.txt`, списков правил, зон пересылки и `ptr-nets.txt` удаляют все дублирующиеся строки (с канонизацией CIDR в `ptr-nets.txt`).
+  - Ужесточены валидация DoT-адресов (`validate.UpstreamAddr`), проверка канонических путей и ведущих нулей IPv4 в `gen-self-signed-cert.sh`, контроль `checkpath`/`retry` в `mcp/openrc/mosdns-mcp` и раздельный таймаут `Reload`/`API.Ready` при откате.
+
+- В шаблоне Zabbix (`zabbix/templates/mosdns-pve.yaml`, `7.0-3`) на целочисленных метриках Prometheus (`UNSIGNED`) добавлен шаг `MULTIPLIER: 1` после `PROMETHEUS_PATTERN` для корректного разбора научной записи (`1e+06`), а элементам и правилу LLD UserParameter выставлен `timeout: 10s` (выше `Timeout=8` агента и `TIMEOUT=5` скрипта).
+
+- `zabbix/libexec/mosdns-metrics.sh` поддерживает fallback на BSD `stat -f %m` и при недоступности mtime возвращает `"age_sec":null` вместо ложного `0` без записи в stderr.
+
+- `mosdns-upgrade --with-zabbix` (`vm/upgrade-kit.sh`) и упаковщик архива обновления (`installer/Install-MosdnsPve.ps1`) включают drop-in `zabbix/zabbix_agent2.d/mosdns.conf` и устанавливают его, только если файл ещё отсутствует.
+
+- Остановка Docker-контейнера (`docker stop`) больше не упирается в deadlock с `mosdns-update-lists` и `mosdns-restart`: перед ожиданием загрузчика `entrypoint.sh` выставляет маркер остановки, по которому `mosdns-restart` завершается сразу без ожидания нового PID.
+
+- Подготовка томов в `docker/entrypoint.sh` переносит владение каталогами `0700` посторонних UID хоста без `CAP_DAC_READ_SEARCH`, не падая в `find` с `EACCES`.
+
+- Восстановление комплекта (`restore_pending_kit`) пропускает файлы, содержимое и права которых не изменились, предотвращая цикл сбоев отката (`EBUSY`) при single-file bind mount в Docker.
+
+- `docker/mosdns-docker.sh up` и `up --force` очищают или восстанавливают прежний `.params-request` при ошибке Docker Compose и поддерживают запись через `sudo`, когда каталог тома уже принадлежит UID контейнера.
+
+- При откате комплекта на старте OpenRC (`prepare_openrc`) служба публикует в `/run/mosdns` восстановленные скрипты предыдущей версии вместо неподтверждённой прерванной версии (сохраняя запасной запускатель лишь для старых комплектов без `openrc-run`).
+
+- `run_openrc` запускает фоновое подтверждение восстановления через двойной fork, чтобы процесс `mosdns` не наследовал зомби-процесс `<defunct>`.
+
+- `vm/start-mosdns.py` больше не отправляет `SIGKILL` загрузившемуся `mosdns`, если создание отметки готовности восстановления `ready_file` завершилось ошибкой `OSError` после чтения конфигурации.
+
+- `wait_for_config_dns` в цикле проверки восстановления проверяет живость процесса `mosdns`, чтобы при его падении или остановке эксклюзивные блокировки публикации освобождались без 20-секундной задержки.
+
+- При создании новых каталогов в `vm/upgrade-kit.sh`, `vm/mosdns-ctl.sh` (`gen-ptr`) и `update-lists.sh` (`lists/`) под `umask 077` принудительно выставляются права `0755`, чтобы непривилегированные процессы `mosdns` и `zabbix` не теряли доступ; сообщение об откате комплекта в `vm/common.sh` указывает на `mosdns-ctl recover`.
+
+- Итоговый `SERVFAIL` при отказе всех внешних резолверов кешируется в отдельном кратковременном кеше (`cache_servfail`) и больше не перезаписывает валидные записи в `cache_main` при фоновом обновлении `lazy_cache_ttl`, а также не обрывает перепроверку `geoip_ru` общим 5-секундным порогом.
+
+- Обратные PTR-запросы для зон из `ad-zones.txt` при недоступности AD DNS возвращают `SERVFAIL`, как и прямые AD-запросы, вместо ложного `NXDOMAIN`.
+
+- Отслеживание кеша маршрутизации (`vm/prepare-cache.py`) также учитывает списки и условия из цепочек, переходящих к кеширующей последовательности через `goto`.
+
 - Docker обновляет штатные `config.yaml` и `conf.d/forward-foreign.yaml` в существующем томе после пересборки образа. Пользовательские пары сохраняются, а при сбое проверки запуска восстанавливаются прежние файлы.
 
 - Ошибка резервного DoT больше не завершает запрос, пока DoH ещё может дать корректный ответ. Итоговый `SERVFAIL` после отказа всех ветвей кешируется на 5 секунд. Обновление VM/LXC применяет исправление к прежним штатным шаблонам по SHA-256.
@@ -211,6 +262,8 @@
 - Документация, конфиги по умолчанию и тесты обезличены перед открытой публикацией: сегмент по умолчанию переведён на нейтральный `10.10.10.0/24`, примеры AD-зоны и тестовых стендов — на `corp.example` и `172.16.50.0/24`, удалены имена конкретных домашних узлов и упоминания закрытого статуса репозитория.
 
 ### Безопасность
+
+- `vm/upgrade-kit.sh` и `installer/remote/guest-upgrade.sh` проверяют и распаковывают `.tar.gz` архивы комплекта через `tarfile` с отказом от симлинков, хардлинков, FIFO/устройств, небезопасных путей, невосстановлением чужих UID/GID/setuid-битов и ограничением числа записей и суммарного размера (до 64 МиБ), а `vm/upgrade-kit.sh` дополнительно отклоняет симлинки и спецфайлы в обязательных файлах каталога-источника.
 
 - MCP-сервер (`mcp/`): обязательный bearer-токен на всех TCP HTTP-слушателях (включая loopback) по ADR 0001; проверка регулярного файла и прав `0600` для файла токена и закрытого TLS-ключа; отказ от IPv4-mapped IPv6 в ACL и проверка локального адреса сокета; изоляция окружения дочерних команд (удаление `MOSDNS_MCP_*`); отключение редиректов и прокси на HTTP-клиенте API `9099`.
 - `update-lists.sh`, `vm/install-mosdns.sh`, `vm/mosdns-ctl.sh`, `lib/host-common.sh`, `lib/render-user-data.sh`: запрет небезопасных протоколов/прокси в `curl`/`wget`, строгий `umask 077`, проверка путей и отказ от симлинков в установщике и удалённых скриптах `installer/remote/prepare-kit.sh` и `decode-user-data.sh`.

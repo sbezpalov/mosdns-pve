@@ -140,25 +140,52 @@ func UpstreamAddr(group, raw string) (string, error) {
 		if target == "" || strings.ContainsAny(target, " \t\r\n/?#@") {
 			return "", fmt.Errorf("недопустимый адрес DoT %q", raw)
 		}
-		host := target
 		if h, port, err := net.SplitHostPort(target); err == nil {
 			if _, err := parsePort(port); err != nil {
 				return "", fmt.Errorf("недопустимый порт DoT в %q: %w", raw, err)
 			}
-			host = h
-		} else if strings.Count(target, ":") == 1 || (strings.HasPrefix(target, "[") && !strings.HasSuffix(target, "]")) {
-			return "", fmt.Errorf("недопустимый адрес DoT %q", raw)
-		}
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-		if net.ParseIP(host) == nil {
-			if _, err := Domain(host); err != nil || strings.Contains(host, ":") {
-				return "", fmt.Errorf("недопустимый хост DoT %q", raw)
+			if err := checkDoTHost(h, strings.HasPrefix(target, "["), raw); err != nil {
+				return "", err
 			}
+			return addr, nil
+		}
+		if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
+			inner := target[1 : len(target)-1]
+			if err := checkDoTHost(inner, true, raw); err != nil {
+				return "", err
+			}
+			return addr, nil
+		}
+		if err := checkDoTHost(target, false, raw); err != nil {
+			return "", err
 		}
 		return addr, nil
 	default:
 		return "", fmt.Errorf("неизвестная группа upstream %q", group)
 	}
+}
+
+func checkDoTHost(host string, bracketed bool, raw string) error {
+	if bracketed {
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() != nil || !strings.Contains(host, ":") {
+			return fmt.Errorf("недопустимый IPv6 хост DoT %q", raw)
+		}
+		return nil
+	}
+	if strings.ContainsAny(host, "[]:") {
+		return fmt.Errorf("недопустимый хост DoT %q", raw)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return nil
+	}
+	if strings.Trim(host, "0123456789.") == "" {
+		return fmt.Errorf("недопустимый IPv4 хост DoT %q", raw)
+	}
+	if _, err := Domain(host); err != nil {
+		return fmt.Errorf("недопустимый хост DoT %q", raw)
+	}
+	return nil
 }
 
 func localUpstream(addr string) (string, error) {
@@ -224,6 +251,14 @@ func LoopbackHostPort(raw string) bool {
 }
 
 func parsePort(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("недопустимый порт %q", raw)
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, fmt.Errorf("недопустимый порт %q", raw)
+		}
+	}
 	port, err := strconv.Atoi(raw)
 	if err != nil || port < 1 || port > 65535 {
 		return 0, fmt.Errorf("недопустимый порт %q", raw)

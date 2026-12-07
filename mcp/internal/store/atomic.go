@@ -43,9 +43,24 @@ func EnsureConfigDir(path string) error {
 	return nil
 }
 
+// checkRegularFile убеждается по Lstat, что существующий путь не ссылка и является обычным файлом.
+func checkRegularPath(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s не должен быть символической ссылкой", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s должен быть обычным файлом", path)
+	}
+	return info, nil
+}
+
 // WriteAtomic публикует файл через rename и сохраняет владельца существующего файла на Unix.
 func WriteAtomic(path string, data []byte, mode os.FileMode) error {
-	info, err := os.Stat(path)
+	info, err := checkRegularPath(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -95,6 +110,12 @@ func writeAtomic(path string, data []byte, mode os.FileMode, source os.FileInfo)
 
 // CopyAtomic копирует содержимое, режим доступа, владельца и группу файла на Unix.
 func CopyAtomic(path, source string) error {
+	if _, err := checkRegularPath(source); err != nil {
+		return err
+	}
+	if _, err := checkRegularPath(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	f, err := os.Open(source)
 	if err != nil {
 		return err
@@ -108,6 +129,9 @@ func copyOpenFile(path string, source *os.File) error {
 	if err != nil {
 		return err
 	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s должен быть обычным файлом", source.Name())
+	}
 	data, err := io.ReadAll(source)
 	if err != nil {
 		return err
@@ -118,6 +142,12 @@ func copyOpenFile(path string, source *os.File) error {
 // Backup копирует файл в dir/.mcp-backup с исходным режимом доступа.
 // Если файла нет, путь копии пустой.
 func Backup(dir, path string) (string, error) {
+	if _, err := checkRegularPath(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -146,6 +176,12 @@ func Restore(path, backup string) error {
 		}
 		return nil
 	}
+	if _, err := checkRegularPath(backup); err != nil {
+		return fmt.Errorf("копия %s: %w", backup, err)
+	}
+	if _, err := checkRegularPath(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	f, err := os.Open(backup)
 	if err != nil {
 		return fmt.Errorf("чтение копии %s: %w", backup, err)
@@ -159,8 +195,8 @@ func Restore(path, backup string) error {
 
 // FileMode сохраняет текущий режим или 0644 для нового файла.
 func FileMode(path string) os.FileMode {
-	info, err := os.Stat(path)
-	if err != nil {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return 0o644
 	}
 	return info.Mode().Perm()

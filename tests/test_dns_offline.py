@@ -301,9 +301,15 @@ class RoutingTest(unittest.TestCase):
             (tree / "state").mkdir()
             yield tree
 
-    def cache_hits(self, api):
+    def cache_hits(self, api, tag="cache_main"):
         metrics = api_get(api, "/metrics").decode("ascii")
-        counter = re.search(r'^mosdns_cache_hit_total\{tag="cache_main"\} (\d+)$', metrics, re.MULTILINE)
+        counter = re.search(rf'^mosdns_cache_hit_total\{{tag="{re.escape(tag)}"\}} (\d+)$', metrics, re.MULTILINE)
+        self.assertIsNotNone(counter)
+        return int(counter[1])
+
+    def lazy_cache_hits(self, api, tag="cache_main"):
+        metrics = api_get(api, "/metrics").decode("ascii")
+        counter = re.search(rf'^mosdns_cache_lazy_hit_total\{{tag="{re.escape(tag)}"\}} (\d+)$', metrics, re.MULTILINE)
         self.assertIsNotNone(counter)
         return int(counter[1])
 
@@ -331,6 +337,21 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "98.10.10.10.in-addr.arpa", 12), (0, ["ad98.ad.test"]))
         # обратная ad-зона вне ptr-nets (частная сеть) тоже уходит на AD DNS
         self.assertEqual(query(self.port, "1.55.16.172.in-addr.arpa", 12), (0, ["ad55.ad.test"]))
+
+    def test_ad_ptr_unreachable_returns_servfail(self):
+        with socket.socket(type=socket.SOCK_DGRAM) as closed_udp:
+            closed_udp.bind(("127.0.0.1", 0))
+            dead_port = closed_udp.getsockname()[1]
+        with self.restart_fixture() as tree:
+            (tree / "conf.d/forward-ad.yaml").write_text(
+                "plugins:\n  - tag: forward_ad\n    type: forward\n    args:\n"
+                f'      upstreams:\n        - addr: "127.0.0.1:{dead_port}"\n',
+                encoding="ascii",
+            )
+            with router(self.binary, tree) as (port, _):
+                self.assertEqual(query(port, "98.10.10.10.in-addr.arpa", 12, timeout=8), (2, []))
+                self.assertEqual(query(port, "1.55.16.172.in-addr.arpa", 12, timeout=8), (2, []))
+                self.assertEqual(query(port, "99.10.10.10.in-addr.arpa", 12, timeout=3), (3, []))
 
     def test_threat_feeds(self):
         self.assertEqual(query(self.port, "malware.test"), (3, []))
@@ -421,7 +442,7 @@ class RoutingTest(unittest.TestCase):
         default = (ROOT / "config.yaml").read_text(encoding="utf-8")
         custom_domains = default.replace(
             "        - extra-ru.txt\n", "      sets: [extra_local_domains]\n",
-        ).replace("seq_public_resolve", "custom_public_resolver")
+        ).replace("seq_public_cached", "custom_public_cached").replace("seq_public_resolve", "custom_public_resolver")
         custom_geoip = default.replace("        - lists/geoip-ru.txt\n", '        - "geo custom.txt"\n')
         inline_geoip = default.replace("resp_ip $geoip_ru", "resp_ip &extra-geo.txt")
         jump_config = re.sub(
@@ -434,6 +455,19 @@ class RoutingTest(unittest.TestCase):
             "      - matches: qname &jump-domains.txt\n        exec: $forward_local\n"
             '      - matches: "!has_resp"\n        exec: $forward_foreign\n',
         )
+        goto_config = re.sub(
+            r"(  - tag: seq_public_resolve\n    type: sequence\n    args:\n).*?(\n  # ---------- главная цепочка)",
+            r"\g<1>      - exec: $cache_main\n      - matches: has_resp\n"
+            r"        exec: accept\n"
+            r"      - matches: mark 1\n        exec: $forward_local\n"
+            r'      - matches: "!has_resp"\n        exec: $forward_foreign\n'
+            r"  - tag: seq_goto_entry\n    type: sequence\n    args:\n"
+            r"      - matches: qname &goto-domains.txt\n        exec: mark 1\n"
+            r"      - exec: goto seq_public_resolve\n\g<2>", default, flags=re.DOTALL,
+        ).replace(
+            "      - exec: $seq_public_resolve\n",
+            "      - exec: $seq_goto_entry\n",
+        )
 
         for config, relative, name, rule, before, after in (
             (custom_domains, "local domains.txt", "change-route.test", "change-route.test\n",
@@ -441,6 +475,8 @@ class RoutingTest(unittest.TestCase):
             (custom_geoip, "geo custom.txt", "geo.test", "198.18.0.0/15\n", "198.18.0.20", "192.0.2.30"),
             (inline_geoip, "extra-geo.txt", "geo.test", "198.18.0.0/15\n", "198.18.0.20", "192.0.2.30"),
             (jump_config, "jump-domains.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+            (goto_config, "goto-domains.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
         ):
             with self.subTest(file=relative), self.restart_fixture() as tree:
@@ -526,16 +562,39 @@ class RoutingTest(unittest.TestCase):
                 recovery_deadline = time.monotonic() + 5.05
                 doh_answers[failure] = "192.0.2.97"
                 self.assertEqual(query(port, failure, timeout=3), (2, []))
-                self.assertEqual(self.cache_hits(api), 1)
+                self.assertEqual(self.cache_hits(api, "cache_servfail"), 1)
+                self.assertEqual(self.cache_hits(api), 0)
                 self.assertEqual(query(port, absent, timeout=3), (3, []))
                 self.assertEqual(query(port, empty, 28, timeout=3), (0, []))
                 self.assertEqual(query(port, slow_local, timeout=3), (0, ["192.0.2.98"]))
                 self.assertEqual(query(port, name, timeout=4), (0, ["192.0.2.95"]))
                 self.assertEqual(query(port, name, timeout=3), (0, ["192.0.2.95"]))
-                self.assertEqual(self.cache_hits(api), 2)
+                self.assertEqual(self.cache_hits(api), 1)
                 time.sleep(max(0, recovery_deadline - time.monotonic()))
                 self.assertEqual(query(port, failure, timeout=3), (0, ["192.0.2.97"]))
-                self.assertEqual(self.cache_hits(api), 2)
+                self.assertEqual(self.cache_hits(api, "cache_servfail"), 1)
+
+    def test_lazy_cache_survives_upstream_outage(self):
+        doh_answers = {"lazy.test": "192.0.2.88"}
+        dot_answers = {"lazy.test": "192.0.2.88"}
+        config = (ROOT / "config.yaml").read_text(encoding="utf-8").replace("ttl 60-86400", "ttl 1-1")
+        with self.restart_fixture() as tree, contextlib.ExitStack() as stack:
+            doh = stack.enter_context(upstream(doh_answers))
+            dot = stack.enter_context(upstream(dot_answers))
+            write_foreign_upstreams(tree, doh, dot)
+            with router(self.binary, tree, config=config) as (port, api):
+                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
+                time.sleep(1.2)
+                doh_answers["lazy.test"] = 2
+                dot_answers["lazy.test"] = 2
+                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
+                time.sleep(0.5)
+                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
+                self.assertGreaterEqual(self.lazy_cache_hits(api), 2)
+                doh_answers["lazy.test"] = "192.0.2.89"
+                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
+                time.sleep(0.5)
+                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.89"]))
 
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {

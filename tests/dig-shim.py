@@ -2,7 +2,7 @@
 """Минимальная замена dig для проверок на машине без bind-tools (использует dnspython).
 
 Поддерживает только то, что нужно скриптам комплекта и tests/local-test.sh:
-  dig [+short] [+noall] [+comments] [+time=N] [+tries=N] [+tcp|+notcp] [+ignore] [-p PORT] [@SERVER] NAME [TYPE]
+  dig [+short] [+noall] [+comments] [+answer] [+time=N] [+tries=N] [+tcp|+notcp] [+ignore] [-p PORT] [@SERVER] NAME [TYPE]
   dig -x ADDRESS ...
 На VM используется настоящий dig из пакета bind-tools; этот файл в архив комплекта
 попадает только как тестовый инструмент.
@@ -19,6 +19,7 @@ import dns.reversename
 def main(argv):
     short = False
     comments = False
+    answer = False
     timeout = 5.0
     tries = 3
     tcp = False
@@ -46,7 +47,9 @@ def main(argv):
             tcp = False
         elif a == "+ignore":
             ignore_truncation = True
-        elif a in ("+noall", "+nocomments", "+answer", "+nostats", "+noedns"):
+        elif a == "+answer":
+            answer = True
+        elif a in ("+noall", "+nocomments", "+nostats", "+noedns"):
             pass
         elif a == "-p":
             if i + 1 >= len(args):
@@ -96,6 +99,14 @@ def main(argv):
     if comments:
         print(";; ->>HEADER<<- opcode: QUERY, status: %s, id: %d" % (dns.rcode.to_text(resp.rcode()), resp.id))
         print(f";; flags: {dns.flags.to_text(resp.flags).lower()};")
+        if answer and resp.answer:
+            print(";; ANSWER SECTION:")
+            for rrset in resp.answer:
+                print(rrset.to_text())
+        return 0
+    if answer:
+        for rrset in resp.answer:
+            print(rrset.to_text())
         return 0
     print(resp.to_text())
     return 0

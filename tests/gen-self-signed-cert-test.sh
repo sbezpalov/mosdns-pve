@@ -42,18 +42,33 @@ if sh "$SCRIPT" "$WORK/c3.pem" "$WORK/k3.pem" 'bad_name.home.arpa' >/dev/null 2>
   fail "имя с подчёркиванием принято за FQDN"
 fi
 
-# 4. Некорректный IPv4 — код 1.
+# 4. Некорректный IPv4 (в т.ч. ведущий ноль в октете) — код 1.
 if sh "$SCRIPT" "$WORK/c4.pem" "$WORK/k4.pem" dns1.home.arpa 999.1.1.1 >/dev/null 2>&1; then
   fail "октет > 255 принят"
 fi
 if sh "$SCRIPT" "$WORK/c4.pem" "$WORK/k4.pem" dns1.home.arpa 192.0.2 >/dev/null 2>&1; then
   fail "три октета приняты за IPv4"
 fi
+if sh "$SCRIPT" "$WORK/c4.pem" "$WORK/k4.pem" dns1.home.arpa 010.0.0.1 >/dev/null 2>&1; then
+  fail "IPv4 с ведущим нулём в октете принят"
+fi
 [ ! -e "$WORK/c4.pem" ] || fail "после ошибки валидации остался cert.pem"
 
-# 5. Существующие файлы не перезаписываются.
+# 5. Существующие файлы не перезаписываются; канонически совпадающий путь отвергается.
 if sh "$SCRIPT" "$WORK/cert.pem" "$WORK/key.pem" dns1.home.arpa >/dev/null 2>&1; then
   fail "перезапись существующего сертификата не отвергнута"
 fi
+if (cd "$WORK" && sh "$SCRIPT" ./same.pem same.pem dns1.home.arpa >/dev/null 2>&1); then
+  fail "совпадающие канонические пути cert/key не отвергнуты"
+fi
+[ ! -e "$WORK/same.pem" ] || fail "после ошибки совпадающих путей остался same.pem"
+if sh "$SCRIPT" "$WORK/newdir/same.pem" "$WORK/newdir/./same.pem" dns1.home.arpa >/dev/null 2>&1; then
+  fail "совпадающие пути в новом каталоге не отвергнуты"
+fi
+[ ! -e "$WORK/newdir" ] || fail "после отказа в несуществующем каталоге остался пустой каталог newdir"
+if sh "$SCRIPT" "$WORK/trail/." "$WORK/k5.pem" dns1.home.arpa >/dev/null 2>&1; then
+  fail "путь, оканчивающийся на /., принят"
+fi
+[ ! -e "$WORK/trail" ] && [ ! -e "$WORK/k5.pem" ] || fail "остался след после отказа пути /."
 
 printf 'Проверка генерации сертификата пройдена.\n'

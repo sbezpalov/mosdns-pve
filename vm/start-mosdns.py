@@ -41,8 +41,7 @@ def wait_for_load(pidfd, fifo):
 
 def hold_lock(pidfd, fifo, stage, ready_file):
     try:
-        if wait_for_load(pidfd, fifo) and ready_file is not None:
-            ready_file.touch(exist_ok=False)
+        loaded = wait_for_load(pidfd, fifo)
     except OSError as error:
         print(f"ОШИБКА: {error}", file=sys.stderr)
         # Если чтение не завершилось, освобождаем блокировку только после остановки процесса.
@@ -55,6 +54,12 @@ def hold_lock(pidfd, fifo, stage, ready_file):
         process = select.poll()
         process.register(pidfd, select.POLLIN)
         process.poll()
+    else:
+        if loaded and ready_file is not None:
+            try:
+                ready_file.touch(exist_ok=False)
+            except OSError as error:
+                print(f"ПРЕДУПРЕЖДЕНИЕ: не удалось отметить готовность восстановления: {error}", file=sys.stderr)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
         os.close(STARTUP_FD)

@@ -51,7 +51,7 @@ lock_maintenance() {
     if [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] && [ -f "$kit_pending/.switch" ]; then
       die "прервано переключение конфигурации; запустите mosdns-ctl recover для восстановления"
     fi
-    die "прервано обновление комплекта; запустите mosdns-upgrade для восстановления"
+    die "прервано обновление комплекта; запустите mosdns-ctl recover для восстановления"
   fi
 }
 
@@ -63,7 +63,7 @@ try_lock_kit_publication() {
 # Блокировка чтения конфигурации остаётся у стартующего mosdns до загрузки входных файлов.
 lock_startup() {
   startup_dir=${1:-$MOSDNS_DIR}
-  mkdir -p -- "$startup_dir" || return 1
+  (umask 022; mkdir -p -- "$startup_dir") || return 1
   if [ ! "$startup_dir/.startup.flock" -ef /proc/self/fd/5 ]; then
     exec 5>>"$startup_dir/.startup.flock" || return 1
   fi
@@ -113,7 +113,24 @@ restore_pending_kit() (
     target=${target%.}
     [ -n "$target" ] || { restored=0; continue; }
     original=$kit_pending/orig-$idx
-    if [ -f "$original" ] || [ -L "$original" ]; then
+    if [ -L "$original" ]; then
+      if [ -L "$target" ] &&
+        orig_link=$(readlink -- "$original" && printf '.') &&
+        target_link=$(readlink -- "$target" && printf '.') &&
+        [ "$orig_link" = "$target_link" ]; then
+        continue
+      fi
+      stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
+      cp -fpP "$original" "$stage/item" && mv -fT "$stage/item" "$target" || restored=0
+      rm -rf -- "$stage"
+    elif [ -f "$original" ]; then
+      if [ -f "$target" ] && [ ! -L "$target" ] && cmp -s "$original" "$target"; then
+        orig_mode=$(stat -c '%a' "$original" 2>/dev/null || true)
+        target_mode=$(stat -c '%a' "$target" 2>/dev/null || true)
+        if [ -n "$orig_mode" ] && [ "$orig_mode" = "$target_mode" ]; then
+          continue
+        fi
+      fi
       stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
       cp -fpP "$original" "$stage/item" && mv -fT "$stage/item" "$target" || restored=0
       rm -rf -- "$stage"
@@ -359,7 +376,7 @@ confirm_startup_recovery() (
     log 'запуск не подтверждён, снимки восстановления сохранены'
     exit 1
   fi
-  if ! wait_for_config_dns 10 "$3" || ! kill -0 "$1" 2>/dev/null; then
+  if ! wait_for_config_dns 10 "$3" "$1" || ! kill -0 "$1" 2>/dev/null; then
     log 'DNS не подтвердил восстановление, снимки сохранены'
     exit 1
   fi
@@ -740,18 +757,27 @@ EOF
 
 wait_for_config_dns() (
   attempts=$1
+  watch_pid=${3:-}
   [ "$attempts" -gt 0 ] || exit 1
   plan=$(mosdns_listener_verification_plan "${2:-$MOSDNS_DIR/config.yaml}") || {
     log "не удалось подготовить проверку DNS"
     exit 1
   }
   while [ "$attempts" -gt 0 ]; do
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
+      exit 1
+    fi
     if startup_read_lock "$MOSDNS_DIR"; then
       if failed=$(probe_dns_plan "$plan"); then exit 0; fi
     else
       failed="mosdns ещё загружает конфигурацию"
     fi
     unlock_startup
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
+      exit 1
+    fi
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done
