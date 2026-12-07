@@ -172,6 +172,35 @@ class ThreatFeedsHelperTest(unittest.TestCase):
                 0,
             )
 
+    def test_byte_limit_applies_to_all_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            first = tmp_dir / "first.txt"
+            second = tmp_dir / "second.txt"
+            out = tmp_dir / "normalized.txt"
+            first.write_bytes(b"first.example\n")
+            second.write_bytes(b"second.example\n")
+            limit = first.stat().st_size + second.stat().st_size
+            exact = run_helper("normalize-domains", "--out", str(out), "--max-bytes", str(limit), str(first), str(second))
+            self.assertEqual(exact.returncode, 0, exact.stderr)
+            self.assertEqual(out.read_text(encoding="utf-8"), "domain:first.example\ndomain:second.example\n")
+
+            over = run_helper("normalize-domains", "--out", str(out), "--max-bytes", str(limit - 1), str(first), str(second))
+            self.assertNotEqual(over.returncode, 0)
+            self.assertIn(f"лимит {limit - 1} байт", over.stderr)
+            self.assertEqual(out.read_text(encoding="utf-8"), "domain:first.example\ndomain:second.example\n")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX named pipe")
+    def test_named_pipe_is_rejected_without_a_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "pipe"
+            out = Path(tmp) / "normalized.txt"
+            os.mkfifo(src)
+            result = run_helper("normalize-domains", "--out", str(out), str(src))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("не является обычным файлом", result.stderr)
+            self.assertFalse(out.exists())
+
     def test_normalize_ips(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

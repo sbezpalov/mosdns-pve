@@ -237,13 +237,33 @@ def cmd_build_ca_bundle(args: argparse.Namespace) -> None:
 
 
 def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
-    total = 0
+    remaining = max_bytes
+    limit_error = f"размер загруженных TI-фидов превысил лимит {max_bytes} байт"
+    if remaining < 0:
+        _fail(limit_error)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     contents: list[tuple[str, str]] = []
     for path in paths:
-        data = Path(path).read_bytes()
-        total += len(data)
-        if total > max_bytes:
-            _fail(f"размер загруженных TI-фидов превысил лимит {max_bytes} байт")
+        data = bytearray()
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                _fail(f"TI-фид {path} не является обычным файлом")
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if not stat.S_ISREG(opened.st_mode):
+                    _fail(f"TI-фид {path} не является обычным файлом")
+                if opened.st_size > remaining:
+                    _fail(limit_error)
+                while True:
+                    chunk = stream.read(min(65536, remaining + 1))
+                    if not chunk:
+                        break
+                    if len(chunk) > remaining:
+                        _fail(limit_error)
+                    data.extend(chunk)
+                    remaining -= len(chunk)
+        except OSError as exc:
+            _fail(f"не удалось прочитать TI-фид {path}: {exc}")
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
