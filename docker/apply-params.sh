@@ -13,6 +13,19 @@ DEST=${MOSDNS_DEST:-${MOSDNS_DIR:-/etc/mosdns}}
 LISTS=${MOSDNS_LISTS_DIR:-$DEST/lists}
 STATE=${MOSDNS_STATE_DIR:-/var/lib/mosdns}
 MODE=${MOSDNS_APPLY_PARAMS:-once}
+params_pending=$DEST/.mosdns-params.pending
+platform=$(uname -s)
+config_stage=
+conf_stage=
+state_stage=
+params_owned=0
+
+recover_only=0
+case "${1:-}" in
+  --recover) recover_only=1 ;;
+  '') ;;
+  *) die "неизвестный аргумент: $1" ;;
+esac
 
 is_ipv4() {
   printf '%s\n' "$1" | awk -F. '
@@ -56,6 +69,98 @@ publish_params_file() { # SRC DEST
   esac
 }
 
+# Файлы снимка привязаны к именам, а не к абсолютным путям хоста или контейнера.
+each_params_file() {
+  action=$1
+  for name in hosts-home.txt local-zones.txt ptr-nets.txt; do
+    "$action" "$name" "$DEST/$name" "$config_stage" || return 1
+  done
+  for name in forward-local.yaml aaaa-policy.yaml; do
+    "$action" "$name" "$DEST/conf.d/$name" "$conf_stage" || return 1
+  done
+  "$action" .params-applied "$STATE/.params-applied" "$state_stage"
+}
+
+check_params_target() {
+  if [ -e "$2" ] && [ ! -L "$2" ] && [ ! -f "$2" ]; then
+    die "ожидался обычный файл $2"
+  fi
+}
+
+save_params_file() {
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    cp -pP -- "$2" "$params_pending/$1"
+  else
+    : > "$params_pending/absent-$1"
+  fi
+}
+
+check_params_backup() {
+  [ -f "$params_pending/$1" ] || [ -L "$params_pending/$1" ] || [ -f "$params_pending/absent-$1" ]
+}
+
+params_file_metadata() {
+  case "$platform" in
+    Darwin) stat -f '%Lp:%u:%g:%m' "$1" ;;
+    *) stat -c '%a:%u:%g:%Y' "$1" ;;
+  esac
+}
+
+restore_params_file() (
+  if [ -f "$params_pending/absent-$1" ]; then
+    rm -f -- "$2"
+    exit $?
+  fi
+  original=$params_pending/$1
+  # Не трогаем неизменившийся путь, который мог быть недоступен для записи.
+  if [ -L "$original" ]; then
+    if [ -L "$2" ] && old_link=$(readlink "$original" && printf '.') &&
+      current_link=$(readlink "$2" && printf '.') && [ "$old_link" = "$current_link" ]; then
+      exit 0
+    fi
+  elif [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$original" "$2" &&
+    old_metadata=$(params_file_metadata "$original") && current_metadata=$(params_file_metadata "$2") &&
+    [ "$old_metadata" = "$current_metadata" ]; then
+    exit 0
+  fi
+  restored=$(mktemp -d "$(dirname -- "$2")/.mosdns-params-restore.XXXXXX") || exit 1
+  trap 'rm -rf -- "$restored"' EXIT
+  cp -pP -- "$original" "$restored/file" && publish_params_file "$restored/file" "$2"
+)
+
+retire_params_snapshot() (
+  retired=$(mktemp -d "$DEST/.mosdns-params-retired.XXXXXX") || exit 1
+  trap 'rm -rf -- "$retired"' EXIT
+  publish_params_file "$params_pending" "$retired/snapshot"
+)
+
+restore_pending_params() {
+  [ -e "$params_pending" ] || [ -L "$params_pending" ] || return 0
+  [ -d "$params_pending" ] && [ ! -L "$params_pending" ] &&
+    [ -r "$params_pending" ] && [ -x "$params_pending" ] || return 1
+  if [ "$params_locked" -eq 0 ]; then
+    IFS= read -r owner < "$params_pending/owner" || return 1
+    case "$owner" in ''|0*|*[!0-9]*) return 1 ;; esac
+    if [ "$owner" -ne "$$" ] && kill -0 "$owner" 2>/dev/null; then
+      printf '%s\n' 'параметры Docker применяет другой процесс' >&2
+      return 1
+    fi
+  fi
+  if [ -e "$params_pending/ready" ] || [ -L "$params_pending/ready" ]; then
+    [ -f "$params_pending/ready" ] && [ ! -L "$params_pending/ready" ] || return 1
+    each_params_file check_params_backup || return 1
+    each_params_file restore_params_file || return 1
+    retire_params_snapshot || return 1
+    log 'восстановлены файлы до применения параметров Docker'
+  else
+    retire_params_snapshot || return 1
+  fi
+}
+
+publish_staged_param() {
+  publish_params_file "$3/$1" "$2" || die "не удалось применить параметры к $2"
+}
+
 if [ -n "${MOSDNS_REPO:-}" ]; then
   # shellcheck source=vm/common.sh
   . "$MOSDNS_REPO/vm/common.sh"
@@ -71,6 +176,15 @@ elif [ -n "${MOSDNS_SEED:-}" ]; then
 else
   die "не задан MOSDNS_SEED или MOSDNS_REPO"
 fi
+
+if [ "$recover_only" -eq 1 ] && [ ! -e "$params_pending" ] && [ ! -L "$params_pending" ]; then exit 0; fi
+params_locked=0
+if [ -z "${MOSDNS_REPO:-}" ] || { [ "$platform" = Linux ] && command -v flock >/dev/null 2>&1; }; then
+  lock_startup "$DEST" || die "не удалось получить блокировку применения параметров"
+  params_locked=1
+fi
+restore_pending_params || die "не удалось восстановить параметры из $params_pending"
+[ "$recover_only" -eq 0 ] || exit 0
 
 mkdir -p "$DEST/conf.d" "$DEST/generated" "$LISTS" "$STATE"
 copy_if_missing "$cfg_src" "$DEST/config.yaml"
@@ -138,28 +252,36 @@ if [ -z "${HOSTS_FILE:-}" ] && [ ! -f "$hosts_src" ]; then
 fi
 [ -f "$DEST/local-zones.txt" ] || die "нет $DEST/local-zones.txt"
 
-for target in "$DEST/hosts-home.txt" "$DEST/local-zones.txt" "$DEST/ptr-nets.txt" \
-  "$DEST/conf.d/forward-local.yaml" "$DEST/conf.d/aaaa-policy.yaml" "$STATE/.params-applied"; do
-  if [ -e "$target" ] && [ ! -L "$target" ] && [ ! -f "$target" ]; then
-    die "ожидался обычный файл $target"
-  fi
-done
+each_params_file check_params_target
 
-platform=$(uname -s)
 # Готовим всю конфигурацию до подмены. Временные файлы лежат на томах назначения.
 config_stage=$(mktemp -d "$DEST/.mosdns-params.XXXXXX")
-conf_stage=
-state_stage=
 cleanup() {
+  status=$?
+  trap '' INT TERM
+  if [ "$params_owned" -eq 1 ]; then
+    restore_pending_params || printf 'ОШИБКА: копия для повторного восстановления в %s\n' "$params_pending" >&2
+  fi
   rm -rf -- "$config_stage"
   if [ -n "$conf_stage" ]; then rm -rf -- "$conf_stage"; fi
   if [ -n "$state_stage" ]; then rm -rf -- "$state_stage"; fi
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 conf_stage=$(mktemp -d "$DEST/conf.d/.mosdns-params.XXXXXX")
 state_stage=$(mktemp -d "$STATE/.mosdns-params.XXXXXX")
+
+# Занимаем имя снимка до чтения файлов. Готовый снимок отмечается перед первой подменой.
+backup=$config_stage/.mosdns-params.pending
+mkdir "$backup"
+printf '%s\n' "$$" > "$backup/owner"
+if [ -e "$params_pending" ] || [ -L "$params_pending" ]; then
+  die "ожидает восстановления снимок $params_pending"
+fi
+mv -- "$backup" "$DEST/" || die "не удалось опубликовать снимок параметров"
+params_owned=1
 
 sed -E \
   -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
@@ -214,10 +336,8 @@ chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"
 } > "$state_stage/.params-applied"
 
-for name in hosts-home.txt local-zones.txt ptr-nets.txt; do
-  publish_params_file "$config_stage/$name" "$DEST/$name"
-done
-for name in forward-local.yaml aaaa-policy.yaml; do
-  publish_params_file "$conf_stage/$name" "$DEST/conf.d/$name"
-done
-publish_params_file "$state_stage/.params-applied" "$STATE/.params-applied"
+each_params_file save_params_file || die "не удалось создать снимок перед применением параметров"
+: > "$params_pending/ready"
+each_params_file publish_staged_param
+retire_params_snapshot || die "не удалось подтвердить применение параметров"
+params_owned=0

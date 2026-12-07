@@ -125,6 +125,7 @@ printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 while :; do
   lock_startup || die "не удалось получить блокировку запуска"
   recover_kit_before_start
+  /usr/local/sbin/mosdns-apply-params --recover
   recover_lists_before_start
   cp "$MOSDNS_DIR/config.yaml" "$runtime_config"
   mosdns_api_loopback "$runtime_config" || die 'API mosdns должен слушать только 127.0.0.1:9099'

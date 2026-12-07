@@ -170,6 +170,71 @@ if MOSDNS_REPO=$ROOT MOSDNS_DEST=$edited/config MOSDNS_LISTS_DIR=$edited/lists \
 fi
 ok "once, always и откат .lan"
 
+(
+  transaction=$WORK/transaction
+  cp -R "$edited" "$transaction"
+  snapshot=$transaction/config/.mosdns-params.pending
+  export REAL_MV
+  REAL_MV=$(command -v mv)
+  mkdir "$WORK/params-mv"
+  cat > "$WORK/params-mv/mv" <<'SH'
+#!/bin/sh
+case "${PARAMS_FAULT:-}:${3:-}:${4:-}" in
+  publish:*/.mosdns-params.*/forward-local.yaml:*/forward-local.yaml|publish:*/.mosdns-params-restore.*/file:*/forward-local.yaml)
+    exit 1 ;;
+  interrupt:*/.mosdns-params.*/hosts-home.txt:*/hosts-home.txt)
+    "$REAL_MV" "$@" || exit 1
+    kill -KILL "$PPID"
+    exit 0 ;;
+  restore:*/.mosdns-params-restore.*/file:*/hosts-home.txt) exit 1 ;;
+esac
+exec "$REAL_MV" "$@"
+SH
+  chmod +x "$WORK/params-mv/mv"
+
+  transaction_apply() {
+    local mode=$1
+    shift
+    MOSDNS_REPO=$ROOT MOSDNS_DEST=$transaction/config MOSDNS_LISTS_DIR=$transaction/lists \
+      MOSDNS_STATE_DIR=$transaction/cache MOSDNS_APPLY_PARAMS=$mode \
+      VM_IP=10.1.2.54 GATEWAY=10.1.2.254 LOCAL_DNS=192.0.2.90 PTR_NETS=10.1.3.0/24 \
+      BLOCK_AAAA=yes ENABLE_LAN_ZONE=yes "$ROOT/docker/apply-params.sh" "$@"
+  }
+
+  assert_params_restored() {
+    for path in config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt \
+      config/conf.d/forward-local.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied; do
+      cmp "$edited/$path" "$transaction/$path"
+    done
+    [ ! -e "$snapshot" ] || fail "после восстановления остался снимок параметров"
+  }
+
+  if PARAMS_FAULT=publish PATH="$WORK/params-mv:$PATH" transaction_apply always > "$WORK/publish-error.log" 2>&1; then
+    fail "отказ подмены маршрута вернул успех"
+  fi
+  grep -Fq 'не удалось применить параметры к' "$WORK/publish-error.log"
+  assert_params_restored
+
+  if [ "$(uname -s)" = Linux ]; then
+    if PARAMS_FAULT=interrupt PATH="$WORK/params-mv:$PATH" transaction_apply always > "$WORK/interrupted-params.log" 2>&1; then
+      fail "прерванная подмена вернула успех"
+    fi
+    [ -d "$snapshot" ] || fail "после прерывания потерян снимок параметров"
+    grep -q '^dns.home.arpa[[:space:]]*10.1.2.54$' "$transaction/config/hosts-home.txt"
+    cmp "$edited/cache/.params-applied" "$transaction/cache/.params-applied"
+    if PARAMS_FAULT=restore PATH="$WORK/params-mv:$PATH" transaction_apply never --recover > "$WORK/restore-params.log" 2>&1; then
+      fail "отказ восстановления маршрута вернул успех"
+    fi
+    [ -d "$snapshot" ] || fail "после отказа восстановления потерян снимок параметров"
+    mv "$transaction" "$WORK/transaction relocated"
+    transaction="$WORK/transaction relocated"
+    transaction_apply once
+    snapshot=$transaction/config/.mosdns-params.pending
+    assert_params_restored
+  fi
+)
+ok "откат при сбое публикации и восстановление прерванной подмены Docker-файлов"
+
 if ln -s "$edited/config/hosts-home.txt" "$WORK/check-link" 2>/dev/null && [ -L "$WORK/check-link" ]; then
   (
     linked=$WORK/linked
