@@ -50,18 +50,19 @@ fi
 out=$(MOSDNS_METRICS_URL='http://127.0.0.1:999999999999/metrics' "$SCRIPT" up)
 [ "$out" = 0 ] || fail "сверхдлинный порт должен отвергаться, получено: $out"
 
-# Фикстура на loopback.
-python3 - <<'PY' "$FIXTURE" "$WORK/port" &
+# Фикстура на loopback. Тело можно менять между запросами.
+cp "$FIXTURE" "$WORK/metrics.prom"
+python3 - <<'PY' "$WORK/metrics.prom" "$WORK/port" &
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-body = open(sys.argv[1], "rb").read()
+from pathlib import Path
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/metrics":
             self.send_error(404)
             return
+        body = Path(sys.argv[1]).read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
         self.send_header("Content-Length", str(len(body)))
@@ -154,6 +155,29 @@ expect = [
 if pairs != expect:
     raise SystemExit(f"LLD {pairs!r} != {expect!r}")
 PY
+
+for invalid_row in \
+  'mosdns_status temporarily unavailable' \
+  'mosdns_forward_query_total{tag="forward_local",upstream="local_1"}' \
+  'mosdns_forward_query_total{tag="forward_local",upstream="local_1" 1'; do
+  printf '%s\n' '# TYPE mosdns_cache_hit_total counter' 'go_goroutines 12' "$invalid_row" > "$WORK/metrics.prom"
+  out=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" up)
+  [ "$out" = 0 ] || fail "up принял некорректный ряд: $invalid_row"
+  for cmd in metrics lld; do
+    if MOSDNS_METRICS_URL="$base" "$SCRIPT" "$cmd" > "$WORK/invalid.out" 2>/dev/null; then
+      fail "$cmd принял некорректный ряд: $invalid_row"
+    fi
+    [ ! -s "$WORK/invalid.out" ] || fail "$cmd вернул данные для некорректного ряда"
+  done
+done
+
+printf '%s\n' 'mosdns_custom_gauge{tag="with } and \"quote\""} -1.2e+03 1700000000000' > "$WORK/metrics.prom"
+printf '%s\n' 'mosdns_forward_query_total{tag="forward_local",upstream="local_1"} pending' >> "$WORK/metrics.prom"
+out=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" up)
+[ "$out" = 1 ] || fail "up отклонил ряд с меткой, числом в экспоненциальной форме и временем"
+lld=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" lld)
+[ "$lld" = '{"data":[]}' ] || fail "LLD без корректных метрик upstream должен быть пуст"
+cp "$FIXTURE" "$WORK/metrics.prom"
 
 rport=$(cat "$WORK/redir_port")
 out=$(MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" up)

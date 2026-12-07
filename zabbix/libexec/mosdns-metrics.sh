@@ -100,20 +100,28 @@ refuse_url() {
   printf '%s\n' 'mosdns-metrics: разрешён только http://127.0.0.1 или http://[::1] с путём /metrics' >&2
 }
 
+# Ряды текстового формата Prometheus 0.0.4, который отдаёт mosdns v5.3.4.
+mosdns_samples() {
+  label='[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*=[[:blank:]]*"([^"\\]|\\["\\n])*"'
+  labels="\{[[:blank:]]*($label([[:blank:]]*,[[:blank:]]*$label)*[[:blank:]]*,?[[:blank:]]*)?\}"
+  value='([+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|[+-]?Inf|NaN)'
+  LC_ALL=C grep -E "$@" "^[[:blank:]]*mosdns_[A-Za-z0-9_:]+($labels)?[[:blank:]]+$value([[:blank:]]+[+-]?[0-9]+)?[[:space:]]*$" "$BODY"
+}
+
 cmd_up() {
   if ! valid_url "$URL"; then
     refuse_url
     printf '%s\n' 0
     return 0
   fi
-  if fetch && grep -q '^mosdns_' "$BODY"; then
+  if fetch && mosdns_samples -q; then
     printf '%s\n' 1
   else
     printf '%s\n' 0
   fi
 }
 
-cmd_metrics() {
+require_metrics() {
   if ! valid_url "$URL"; then
     refuse_url
     return 1
@@ -122,24 +130,21 @@ cmd_metrics() {
     printf '%s\n' 'mosdns-metrics: не удалось прочитать /metrics' >&2
     return 1
   fi
-  if ! grep -q '^mosdns_' "$BODY"; then
-    printf '%s\n' 'mosdns-metrics: в ответе нет рядов mosdns_' >&2
+  if ! mosdns_samples -q; then
+    printf '%s\n' 'mosdns-metrics: в ответе нет корректных рядов mosdns_' >&2
     return 1
   fi
+}
+
+cmd_metrics() {
+  require_metrics || return 1
   cat "$BODY"
 }
 
 cmd_lld() {
-  if ! valid_url "$URL"; then
-    refuse_url
-    return 1
-  fi
-  if ! fetch; then
-    printf '%s\n' 'mosdns-metrics: не удалось прочитать /metrics' >&2
-    return 1
-  fi
+  require_metrics || return 1
   PAIRS=$(mktemp)
-  while IFS= read -r line || [ -n "$line" ]; do
+  mosdns_samples | while IFS= read -r line || [ -n "$line" ]; do
     case $line in
       mosdns_forward_query_total\{*) ;;
       *) continue ;;
@@ -152,7 +157,7 @@ cmd_lld() {
     case $tag in *[!A-Za-z0-9_.-]*) continue ;; esac
     case $upstream in *[!A-Za-z0-9_.-]*) continue ;; esac
     printf '%s\t%s\n' "$tag" "$upstream"
-  done < "$BODY" | sort -u > "$PAIRS"
+  done | sort -u > "$PAIRS"
   first=1
   printf '%s' '{"data":['
   while IFS=$(printf '\t') read -r tag upstream || [ -n "${tag:-}" ]; do

@@ -17,7 +17,9 @@
 - доступность самого агента (`agent.ping`).
 
 API mosdns. Скрипт `libexec/mosdns-metrics.sh` читает только `http://127.0.0.1:9099/metrics`
-(или `http://[::1]` с путём `/metrics`). Отдельной ручки health у mosdns нет: живость — это ответ `/metrics`.
+(или `http://[::1]` с путём `/metrics`). Проверка `mosdns.api.up` требует хотя бы один корректный
+ряд `mosdns_` в текстовом формате Prometheus. Ответ без таких рядов даёт `0` для `mosdns.api.up`
+и ошибку для `mosdns.metrics` и `mosdns.metrics.lld`.
 
 Мастер-элемент `mosdns.metrics` отдаёт сырой текст. Зависимые элементы шаблона разбирают его
 препроцессингом Prometheus. Низкоуровневое обнаружение `mosdns.metrics.lld` строит пары
