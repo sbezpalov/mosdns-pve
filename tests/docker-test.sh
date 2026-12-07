@@ -353,6 +353,35 @@ with socket.socket() as extra:
 PY
 wait_smoke
 
+# Отключение одного транспорта на порту 53 должно изменить результат healthcheck.
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+config=/etc/mosdns/config.yaml
+cp "$config" /tmp/health-config.yaml
+probe() {
+  port=$1
+  shift
+  test "$(dig -r +short +time=1 +tries=1 -p "$port" @127.0.0.1 wb.home.arpa A "$@")" = 10.10.10.2
+}
+for kind in tcp udp; do
+  sed "/type: ${kind}_server/,/listen:/s/listen: .*/listen: \"0.0.0.0:1053\"/" /tmp/health-config.yaml > "$config"
+  mosdns-restart
+  case "$kind" in
+    tcp) probe 53 +notcp +ignore; probe 1053 +tcp ;;
+    udp) probe 53 +tcp; probe 1053 +notcp +ignore ;;
+  esac
+  curl -fsS --max-time 3 http://127.0.0.1:9099/metrics >/dev/null
+  if output=$(/usr/local/sbin/mosdns-healthcheck 2>&1); then
+    printf 'healthcheck принял отсутствие %s на порту 53\n' "$kind" >&2
+    exit 1
+  fi
+  printf '%s\n' "$output" | grep -F "DNS не отвечает по $kind на 127.0.0.1:53"
+done
+cp /tmp/health-config.yaml "$config"
+mosdns-restart
+SH
+wait_smoke
+ok "healthcheck требует DNS по UDP и TCP на порту 53"
+
 "${DOCKER[@]}" exec "$name" sh -c 'grep -q "http: \"127.0.0.1:9099\"" /etc/mosdns/config.yaml'
 metrics=$("${DOCKER[@]}" exec "$name" curl -fsS --max-time 3 http://127.0.0.1:9099/metrics)
 printf '%s\n' "$metrics" | grep -q '^mosdns_' || fail "нет метрик mosdns"
@@ -459,7 +488,7 @@ api_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
 grep -Fq 'API mosdns должен слушать только 127.0.0.1:9099' <<< "$api_logs" || fail "нет диагностики проверки API при повторном запуске"
 ok "отказ от перезапуска и автоматического запуска при изменившемся порте API"
 
-# Штатная остановка должна прерывать уже выполняющуюся загрузку списка.
+# Первая загрузка ждёт TCP на порту 53. Штатная остановка прерывает загрузку.
 slow_curl=$(cat <<'SH'
 #!/bin/sh
 trap 'printf "cancelled\n" > /var/lib/mosdns/curl-result; exit 1' TERM
@@ -469,15 +498,35 @@ wait "$!"
 SH
 )
 # shellcheck disable=SC2016  # Аргумент раскрывает shell тестового контейнера.
-"${DOCKER[@]}" run -d --pull never --name "$cancel_name" --network "$net" \
+"${DOCKER[@]}" run -d --pull never --name "$cancel_name" --network "$net" --no-healthcheck \
   --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
   -e UPDATE_LISTS_INTERVAL=86400 -e MOSDNS_APPLY_PARAMS=never \
   --mount type=volume,dst=/var/lib/mosdns \
   --entrypoint /bin/sh "$image" -ec '
     printf "%s\n" "$1" > /usr/local/bin/curl
     chmod 0755 /usr/local/bin/curl
+    cp /usr/local/share/mosdns-seed/config.yaml /etc/mosdns/config.yaml
+    sed -i "/type: tcp_server/,/listen:/s/listen: .*/listen: \"0.0.0.0:1053\"/" /etc/mosdns/config.yaml
     exec /usr/local/sbin/docker-entrypoint.sh
   ' setup "$slow_curl" >/dev/null
+"${DOCKER[@]}" exec -i "$cancel_name" sh -eu <<'SH'
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  if [ "$(dig -r +short +time=1 +tries=1 +notcp +ignore @127.0.0.1 wb.home.arpa A 2>/dev/null)" = 10.10.10.2 ]; then
+    break
+  fi
+  sleep 1
+done
+test "$(dig -r +short +time=1 +tries=1 +tcp -p 1053 @127.0.0.1 wb.home.arpa A)" = 10.10.10.2
+sleep 2
+if [ -e /var/lib/mosdns/curl-started ]; then
+  printf 'Первая загрузка списков началась при недоступном TCP на порту 53\n' >&2
+  exit 1
+fi
+SH
+"${DOCKER[@]}" exec --user 10053:10053 "$cancel_name" sh -ec '
+  cp /usr/local/share/mosdns-seed/config.yaml /etc/mosdns/config.yaml
+  mosdns-restart
+'
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   if "${DOCKER[@]}" exec "$cancel_name" test -f /var/lib/mosdns/curl-started 2>/dev/null; then break; fi
   sleep 1
@@ -495,7 +544,7 @@ grep -Fxq cancelled "$WORK/curl-result" || fail "загрузчик не пол�
 if compgen -G "$WORK/cancelled-lists/.update.*" >/dev/null; then
   fail "остался временный каталог прерванного обновления"
 fi
-ok "штатная остановка во время фоновой загрузки списков"
+ok "первая загрузка списков ждёт UDP/TCP, штатная остановка прерывает загрузку"
 
 # Проверяем ct-prep с настоящим OpenSSH на чистом Alpine из той же закреплённой базы.
 ssh_context=$WORK/ssh

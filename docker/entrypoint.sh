@@ -100,7 +100,7 @@ if [ "$interval" -gt 0 ]; then
     if [ ! -f /var/lib/mosdns/.lists-initialized ]; then
       i=0
       while [ "$i" -lt 15 ]; do
-        if dig +time=1 +tries=1 +noall +comments @127.0.0.1 probe.home.arpa A 2>/dev/null | grep -Eq 'status: (NOERROR|NXDOMAIN),'; then
+        if dns_healthy 53 127.0.0.1 udp && dns_healthy 53 127.0.0.1 tcp; then
           run_update
           break
         fi

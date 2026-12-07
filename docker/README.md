@@ -126,7 +126,9 @@ ip route add 10.10.10.53/32 dev mosdns-shim
 
 Журнал контейнера: `./docker/mosdns-docker.sh logs`.
 
-Обновление списков запускается сразу после первого старта (пока нет отметки `/var/lib/mosdns/.lists-initialized`), а далее по интервалу `UPDATE_LISTS_INTERVAL` от старта контейнера, не от полуночи. Команды `mosdns-ctl`, `mosdns-update-lists` и `mosdns-restart` при вызове через `docker exec` автоматически сбрасывают привилегии на `mosdns:mosdns` через `su-exec`, поэтому работают без `-u mosdns` и с `cap_drop: ALL`. Вручную в любой момент:
+Пока нет отметки `/var/lib/mosdns/.lists-initialized`, контейнер при старте ждёт ответов DNS по UDP и TCP на `127.0.0.1:53` перед первой загрузкой списков. Затем загрузки идут по интервалу `UPDATE_LISTS_INTERVAL`. Если DNS не готов за 15 попыток, первая загрузка тоже выполняется по интервалу.
+
+Команды `mosdns-ctl`, `mosdns-update-lists` и `mosdns-restart` при вызове через `docker exec` автоматически сбрасывают привилегии на `mosdns:mosdns` через `su-exec`, поэтому работают без `-u mosdns` и с `cap_drop: ALL`. Вручную в любой момент:
 
 ```sh
 docker exec mosdns-pve mosdns-update-lists
@@ -156,7 +158,7 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ## Проверка живости
 
-`HEALTHCHECK` в образе: `http://127.0.0.1:9099/metrics` и запрос `probe.home.arpa` на `127.0.0.1`. Порт 9099 при этом не появляется на хосте.
+`HEALTHCHECK` требует доступных метрик на `http://127.0.0.1:9099/metrics` и ответа `NOERROR` или `NXDOMAIN` без флага `TC` на `probe.home.arpa` по UDP и TCP на `127.0.0.1:53`.
 
 ```sh
 docker inspect --format '{{.State.Health.Status}}' mosdns-pve
