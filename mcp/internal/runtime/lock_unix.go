@@ -34,10 +34,26 @@ func tryMaintenanceLock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	return lockFile(path, syscall.LOCK_EX|syscall.LOCK_NB)
+	file, err := tryPublicationLock(path)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
 }
 
 func lockFile(path string, operation int) (func(), error) {
+	file, err := flockFile(path, operation)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
+}
+
+func tryPublicationLock(path string) (*os.File, error) {
+	return flockFile(path, syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func flockFile(path string, operation int) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("блокировка %s: %w", path, err)
@@ -46,5 +62,5 @@ func lockFile(path string, operation int) (func(), error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("блокировка %s: %w", path, err)
 	}
-	return func() { _ = file.Close() }, nil
+	return file, nil
 }

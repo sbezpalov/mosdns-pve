@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -73,5 +74,74 @@ fi
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatalf("блокировка не освобождена после изменения: %v", err)
+	}
+}
+
+func TestMutationPublishesRecoverableFilesBeforeChecking(t *testing.T) {
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "extra-block.txt")
+	const original = "domain:existing.example\n"
+	if err := os.WriteFile(ruleFile, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(dir, ".mosdns-upgrade.pending")
+	t.Setenv("TEST_PENDING", pending)
+	t.Setenv("TEST_ORIGINAL_RULE", strings.TrimSpace(original))
+	probe := filepath.Join(dir, "probe.sh")
+	if err := os.WriteFile(probe, []byte(`#!/bin/sh
+set -eu
+case "$1" in
+  mcp-recovery-check)
+    test -z "${TEST_LEGACY:-}"
+    printf '1\n' ;;
+  mcp-check)
+    test -f "$TEST_PENDING/.mcp"
+    test "$(cat "$TEST_PENDING/path-1")" = "$MOSDNS_DIR/extra-block.txt"
+    test "$(cat "$TEST_PENDING/orig-1")" = "$TEST_ORIGINAL_RULE"
+    grep -xq blocked.example "$MOSDNS_DIR/extra-block.txt"
+    ( : >&3 )
+    test -z "${TEST_CHECK_FAILURE:-}" ;;
+  *) exit 2 ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{
+		Dir:             dir,
+		MaintenanceLock: filepath.Join(dir, "maintenance.flock"),
+		PendingSnapshot: pending,
+		Check:           runtime.Command{Path: probe, Dir: dir},
+	}
+	apply := func() error {
+		_, err := service.SetRule(context.Background(), "extra_block", "add", "blocked.example", false, true, false)
+		return err
+	}
+	t.Setenv("TEST_LEGACY", "1")
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "обновите комплект") {
+		t.Fatalf("запись через устаревший mosdns-ctl: %v", err)
+	}
+	if body := readFile(t, dir, "extra-block.txt"); body != original {
+		t.Fatalf("изменение сохранено через устаревший mosdns-ctl: %q", body)
+	}
+	t.Setenv("TEST_LEGACY", "")
+	t.Setenv("TEST_CHECK_FAILURE", "1")
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "файлы возвращены") {
+		t.Fatalf("сбой проверки не вызвал откат: %v", err)
+	}
+	if body := readFile(t, dir, "extra-block.txt"); body != original {
+		t.Fatalf("правило не восстановлено: %q", body)
+	}
+	if _, err := os.Stat(pending); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("снимок остался после отката: %v", err)
+	}
+	t.Setenv("TEST_CHECK_FAILURE", "")
+	if err := apply(); err != nil {
+		t.Fatalf("запись после восстановления не прошла: %v", err)
+	}
+	if body := readFile(t, dir, "extra-block.txt"); body != original+"blocked.example\n" {
+		t.Fatalf("запись не подтверждена: %q", body)
+	}
+	if _, err := os.Stat(pending); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("снимок остался после проверки: %v", err)
 	}
 }

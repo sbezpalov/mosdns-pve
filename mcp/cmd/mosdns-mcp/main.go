@@ -67,14 +67,24 @@ func run(logger *slog.Logger) error {
 	}
 
 	command := runtime.Command{Path: cfg.Ctl, Dir: cfg.Dir}
-	sbin := os.Getenv("MOSDNS_SBIN_DIR")
-	if sbin == "" {
-		sbin = "/usr/local/sbin"
+	pendingRoot := os.Getenv("MOSDNS_PENDING_ROOT")
+	if pendingRoot == "" {
+		pendingRoot = os.Getenv("MOSDNS_SBIN_DIR")
+	}
+	if pendingRoot == "" {
+		pendingRoot = "/usr/local/sbin"
+	}
+	var pending string
+	if cfg.MaintenanceLock != "" {
+		if !filepath.IsAbs(pendingRoot) {
+			return fmt.Errorf("каталог снимков обслуживания должен быть абсолютным путём")
+		}
+		pending = filepath.Join(pendingRoot, ".mosdns-upgrade.pending")
 	}
 	service := &tools.Service{
 		Dir:             cfg.Dir,
 		MaintenanceLock: cfg.MaintenanceLock,
-		PendingUpgrade:  filepath.Join(sbin, ".mosdns-upgrade.pending"),
+		PendingSnapshot: pending,
 		API:             &mosdnsapi.Client{BaseURL: cfg.APIURL, ReadyFor: 10 * time.Second},
 		Check:           command,
 		Reloader:        command,

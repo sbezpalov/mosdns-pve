@@ -38,15 +38,27 @@ func Apply(ctx context.Context, dir string, check Checker, changes []Change) (ma
 		return nil, err
 	}
 	defer unlock()
-	return ApplyLocked(ctx, dir, check, changes)
+	prepared, err := PrepareChanges(ctx, dir, changes)
+	if err != nil {
+		return nil, err
+	}
+	applied, err := prepared.Apply(ctx, check)
+	if err != nil {
+		return prepared.Backups, rollbackApplyError(dir, applied, err)
+	}
+	return prepared.Backups, nil
 }
 
-// ApplyLocked готовит резервные копии до первой записи без повторного захвата блокировки.
-// Вызывающий обязан удерживать блокировку этого каталога.
-func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Change) (map[string]string, error) {
-	if check == nil {
-		return nil, fmt.Errorf("проверка конфигурации не настроена")
-	}
+// PreparedChanges содержит проверенные пути и копии, сделанные до первой записи.
+type PreparedChanges struct {
+	Backups  map[string]string
+	dir      string
+	changes  []Change
+	resolved []string
+}
+
+// PrepareChanges готовит копии под уже захваченной блокировкой каталога.
+func PrepareChanges(ctx context.Context, dir string, changes []Change) (*PreparedChanges, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -67,39 +79,43 @@ func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Chang
 	backups := make(map[string]string, len(changes))
 	for i, change := range changes {
 		if err := ctx.Err(); err != nil {
-			return backups, err
+			return nil, err
 		}
 		backup, err := store.Backup(dir, resolved[i])
 		if err != nil {
-			return backups, err
+			return nil, err
 		}
 		backups[change.Rel] = backup
 	}
+	return &PreparedChanges{Backups: backups, dir: dir, changes: changes, resolved: resolved}, nil
+}
 
-	applied := make(map[string]string, len(changes))
-	for i, change := range changes {
+// Apply записывает подготовленные изменения и возвращает копии опубликованных файлов.
+func (p *PreparedChanges) Apply(ctx context.Context, check Checker) (map[string]string, error) {
+	if check == nil {
+		return nil, fmt.Errorf("проверка конфигурации не настроена")
+	}
+	applied := make(map[string]string, len(p.changes))
+	for i, change := range p.changes {
 		if err := ctx.Err(); err != nil {
-			return backups, rollbackApplyError(dir, applied, err)
+			return applied, err
 		}
-		path := resolved[i]
+		path := p.resolved[i]
 		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
-			return backups, rollbackApplyError(dir, applied, err)
+			return applied, err
 		}
 		if err := store.WriteAtomic(path, ensureNewline(change.Data), store.FileMode(path)); err != nil {
-			return backups, rollbackApplyError(dir, applied, err)
+			return applied, err
 		}
-		applied[change.Rel] = backups[change.Rel]
+		applied[change.Rel] = p.Backups[change.Rel]
 	}
 	if err := ctx.Err(); err != nil {
-		return backups, rollbackApplyError(dir, applied, err)
+		return applied, err
 	}
-	if err := check.Check(ctx, dir); err != nil {
-		return backups, rollbackApplyError(dir, applied, err)
+	if err := check.Check(ctx, p.dir); err != nil {
+		return applied, err
 	}
-	if err := ctx.Err(); err != nil {
-		return backups, rollbackApplyError(dir, applied, err)
-	}
-	return backups, nil
+	return applied, ctx.Err()
 }
 
 func rollbackApplyError(dir string, applied map[string]string, cause error) error {

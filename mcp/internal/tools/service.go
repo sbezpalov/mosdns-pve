@@ -30,7 +30,7 @@ const (
 type Service struct {
 	Dir             string
 	MaintenanceLock string
-	PendingUpgrade  string
+	PendingSnapshot string
 	API             *mosdnsapi.Client
 	Check           runtime.Checker
 	Reloader        runtime.Reloader
@@ -406,25 +406,24 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 	if err := s.Check.Check(ctx, s.Dir); err != nil {
 		return ChangeResult{}, err
 	}
-	if err := s.reloadAndSave(ctx); err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
-		defer cancel()
-		restoredGood, rerr := runtime.RestoreLastGood(s.Dir)
-		if rerr != nil {
-			err = fmt.Errorf("%w; не удалось восстановить рабочий снимок: %w", err, rerr)
+	restoreFrom, snapshotErr := runtime.LastGoodBackups(s.Dir)
+	if restoreFrom == nil {
+		restoreFrom = backups
+	}
+	ctx, pending, err := runtime.PublishPending(ctx, s.Dir, s.PendingSnapshot, restoreFrom)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer pending.Close()
+	if err := s.reloadAndSave(ctx, pending); err != nil {
+		if snapshotErr != nil {
+			err = fmt.Errorf("%w; не удалось восстановить рабочий снимок: %w", err, snapshotErr)
 		}
-		if !restoredGood || rerr != nil {
-			if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
-				return ChangeResult{}, fmt.Errorf("%w; откат не удался: %w", err, rerr)
-			}
-		}
-		if rerr := s.reloadVerified(rctx); rerr != nil {
-			return ChangeResult{}, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %w", err, rerr)
-		}
-		return ChangeResult{}, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
+		_, err = s.rollbackPending(ctx, pending, true, err)
+		return ChangeResult{}, err
 	}
 	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
-	return ChangeResult{Applied: true, Reloaded: true, Backups: backups, Message: "конфигурация проверена, служба перезагружена, рабочий снимок сохранён"}, nil
+	return ChangeResult{Applied: true, Reloaded: true, Backups: backups, Message: "конфигурация проверена, служба перезагружена, рабочий снимок сохранён"}, pending.Finish()
 }
 
 // Status собирает сведения о файлах и, если настроено, текст mosdns-ctl status.
@@ -536,59 +535,96 @@ func (s *Service) runMutation(ctx context.Context, dryRun, confirm, reload bool,
 
 func (s *Service) lockMaintenance(ctx context.Context) (context.Context, func(), error) {
 	ctx, unlock, err := runtime.Lock(ctx, s.Dir, s.MaintenanceLock)
-	if err != nil || s.PendingUpgrade == "" {
+	if err != nil || s.PendingSnapshot == "" {
 		return ctx, unlock, err
 	}
-	_, err = os.Lstat(s.PendingUpgrade)
+	_, err = os.Lstat(s.PendingSnapshot)
 	if errors.Is(err, os.ErrNotExist) {
+		command, ok := s.Check.(interface{ CheckRecovery(context.Context) error })
+		if !ok {
+			unlock()
+			return ctx, nil, fmt.Errorf("проверка протокола восстановления mosdns-ctl не настроена")
+		}
+		if err := command.CheckRecovery(ctx); err != nil {
+			unlock()
+			return ctx, nil, err
+		}
 		return ctx, unlock, nil
 	}
 	unlock()
 	if err != nil {
 		return ctx, nil, fmt.Errorf("не удалось проверить состояние обновления комплекта: %w", err)
 	}
+	if _, err := os.Lstat(filepath.Join(s.PendingSnapshot, ".switch")); err == nil {
+		return ctx, nil, fmt.Errorf("прервано изменение конфигурации; запустите mosdns-ctl recover для восстановления")
+	}
 	return ctx, nil, fmt.Errorf("прервано обновление комплекта; запустите mosdns-upgrade для восстановления")
 }
 
 func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runtime.Change) (ChangeResult, error) {
 	result := ChangeResult{Files: relsOf(changes), Preview: previewOf(changes)}
-	var reloadBackups map[string]string
-	if reload && !slices.Contains(result.Files, generatedPTR) {
-		// mosdns-ctl reload пересоздаёт PTR даже при правке другого файла.
-		var err error
-		reloadBackups, err = runtime.BackupFiles(s.Dir, []string{generatedPTR})
-		if err != nil {
-			return ChangeResult{}, err
-		}
-	}
-	backups, err := runtime.ApplyLocked(ctx, s.Dir, s.Check, changes)
+	prepared, err := runtime.PrepareChanges(ctx, s.Dir, changes)
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	maps.Copy(backups, reloadBackups)
+	backups := maps.Clone(prepared.Backups)
+	if reload && !slices.Contains(result.Files, generatedPTR) {
+		// mosdns-ctl reload пересоздаёт PTR даже при правке другого файла.
+		reloadBackups, err := runtime.BackupFiles(s.Dir, []string{generatedPTR})
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		maps.Copy(backups, reloadBackups)
+	}
+	ctx, pending, err := runtime.PublishPending(ctx, s.Dir, s.PendingSnapshot, backups)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer pending.Close()
+	if applied, err := prepared.Apply(ctx, s.Check); err != nil {
+		if len(applied) != 0 {
+			_, err = s.rollbackPending(ctx, pending, false, err)
+		} else {
+			err = errors.Join(err, pending.Finish())
+		}
+		return ChangeResult{}, err
+	}
 	result.Applied = true
 	result.Backups = backups
 	if !reload {
+		if err := pending.Finish(); err != nil {
+			restored, rollbackErr := s.rollbackPending(ctx, pending, false, err)
+			result.Applied = !restored
+			return result, rollbackErr
+		}
 		_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
 		result.Message = "файлы записаны, mosdns-ctl check прошёл; служба не перезагружалась"
 		return result, nil
 	}
-	if err := s.reloadAndSave(ctx); err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
-		defer cancel()
-		if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
-			return result, fmt.Errorf("%w; откат не удался: %v", err, rerr)
-		}
-		result.Applied = false
-		if rerr := s.reloadVerified(rctx); rerr != nil {
-			return result, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %v", err, rerr)
-		}
-		return result, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
+	if err := s.reloadAndSave(ctx, pending); err != nil {
+		restored, rollbackErr := s.rollbackPending(ctx, pending, true, err)
+		result.Applied = !restored
+		return result, rollbackErr
 	}
 	result.Reloaded = true
 	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
 	result.Message = "файлы записаны, служба перезагружена, рабочий снимок сохранён"
-	return result, nil
+	return result, pending.Finish()
+}
+
+func (s *Service) rollbackPending(ctx context.Context, pending *runtime.Pending, reload bool, cause error) (bool, error) {
+	if err := pending.Restore(); err != nil {
+		return false, fmt.Errorf("%w; откат не удался: %w", cause, err)
+	}
+	if reload {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		if err := s.reloadVerified(ctx); err != nil {
+			return true, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %w", cause, err)
+		}
+		return true, errors.Join(fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", cause), pending.Finish())
+	}
+	return true, errors.Join(fmt.Errorf("%w; файлы возвращены из копии", cause), pending.Finish())
 }
 
 func countLinesFile(path string) (int, error) {
@@ -645,11 +681,11 @@ func (s *Service) reloadVerified(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) reloadAndSave(ctx context.Context) error {
+func (s *Service) reloadAndSave(ctx context.Context, pending *runtime.Pending) error {
 	if err := s.reloadVerified(ctx); err != nil {
 		return err
 	}
-	if err := runtime.SaveLastGood(s.Dir); err != nil {
+	if err := pending.SaveLastGood(ctx); err != nil {
 		return fmt.Errorf("не удалось сохранить подтверждённый снимок: %w", err)
 	}
 	return nil

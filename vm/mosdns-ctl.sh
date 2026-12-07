@@ -81,7 +81,7 @@ check_conf() (
     return 0
   fi
   return 1
-) 6>&- 9>&-
+) 3>&- 6>&- 9>&-
 
 switch_aaaa() {
   case "${1:-}" in
@@ -130,7 +130,7 @@ restart_service() {
 
 restart_checked() {
   check_conf || die "конфигурация не прошла проверку, сервис не перезапущен"
-  gen_ptr
+  gen_ptr 3>&-
   if [ "${1:-}" = switch ]; then
     : > "$kit_pending/.restart"
     restart_pending_kit || die "ошибка перезапуска"
@@ -138,6 +138,27 @@ restart_checked() {
     restart_service || die "ошибка перезапуска"
   fi
   wait_for_config_dns 10 || die "служба не подтвердила готовность после перезапуска"
+}
+
+lock_mcp_operation() {
+  lock_maintenance "$MAINTENANCE_LOCK" upgrade
+  # Дочерняя команда получает уже захваченную блокировку публикации от MCP.
+  if ! { [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] && [ -s "$kit_pending/.mcp" ] &&
+    [ "$kit_pending.flock" -ef /proc/self/fd/3 ] && flock -n 3; }; then
+    die "нет действующей блокировки записи MCP"
+  fi
+}
+
+check_mcp_recovery() {
+  command -v mcp_commit_completed >/dev/null || die "установите обновлённый common.sh"
+  if [ -x "$openrc_runtime/mosdns-ctl" ]; then
+    version=$(MOSDNS_LIB="$openrc_runtime/common.sh" "$openrc_runtime/mosdns-ctl" mcp-recovery-version) ||
+      die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
+    [ "$version" = 1 ] || die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
+  elif rc-service "$SERVICE" status >/dev/null 2>&1; then
+    die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
+  fi
+  printf '1\n'
 }
 
 publish_openrc_config() (
@@ -280,6 +301,12 @@ case "$cmd" in
     done
     ;;
   check) lock_maintenance "$MAINTENANCE_LOCK"; check_conf ;;
+  mcp-recovery-version)
+    command -v mcp_commit_completed >/dev/null || die "установите обновлённый common.sh"
+    printf '1\n' ;;
+  mcp-recovery-check) check_mcp_recovery ;;
+  mcp-check) lock_mcp_operation; check_conf ;;
+  mcp-reload) lock_mcp_operation; restart_checked switch ;;
   gen-ptr) gen_ptr ;;
   openrc-prepare) prepare_openrc ;;
   openrc-run) run_openrc ;;

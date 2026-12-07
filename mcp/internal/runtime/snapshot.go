@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,20 @@ const (
 // SaveLastGood сохраняет снимок подтверждённой конфигурации с SHA-256 и списком отсутствующих файлов.
 // Вызывающий удерживает блокировку каталога до завершения ротации снимков.
 func SaveLastGood(dir string) error {
+	return saveLastGood(context.Background(), dir, "")
+}
+
+// SaveLastGood записывает маркер вместе со снимком: его публикация подтверждает перезапуск.
+func (p *Pending) SaveLastGood(ctx context.Context) error {
+	if p.path != "" {
+		if err := p.syncConfig(); err != nil {
+			return err
+		}
+	}
+	return saveLastGood(ctx, p.dir, p.token)
+}
+
+func saveLastGood(ctx context.Context, dir, token string) error {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
 	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
 		return err
@@ -38,6 +53,9 @@ func SaveLastGood(dir string) error {
 
 	manifest := make(map[string]string)
 	for _, rel := range Editable() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		src, err := safePath(dir, rel)
 		if err != nil {
 			return err
@@ -73,6 +91,16 @@ func SaveLastGood(dir string) error {
 	if err := store.WriteAtomic(filepath.Join(staging, manifestName), data, 0o600); err != nil {
 		return err
 	}
+	if token != "" {
+		if err := store.WriteAtomic(filepath.Join(staging, "transaction-id"), []byte(token), 0o600); err != nil {
+			return err
+		}
+		for _, dir := range []string{filepath.Join(staging, "conf.d"), filepath.Join(staging, "generated"), staging} {
+			if err := syncPath(dir); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
 	if info, err := os.Lstat(final); err == nil {
 		if !info.IsDir() {
 			return fmt.Errorf("снимок %s должен быть каталогом", final)
@@ -86,12 +114,24 @@ func SaveLastGood(dir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return os.Rename(staging, final)
 }
 
 // RestoreLastGood проверяет снимок целиком до подмены файлов конфигурации.
 // Возвращает false без ошибки, если подтверждённого снимка ещё нет.
 func RestoreLastGood(dir string) (bool, error) {
+	backups, err := LastGoodBackups(dir)
+	if err != nil || backups == nil {
+		return false, err
+	}
+	return true, Rollback(dir, backups)
+}
+
+// LastGoodBackups проверяет снимок и возвращает пути копий, не меняя файлы конфигурации.
+func LastGoodBackups(dir string) (map[string]string, error) {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
 	for _, name := range []string{lastGoodName, lastGoodName + ".previous", "last-good", "last-good.previous"} {
 		snapshot := filepath.Join(backupRoot, name)
@@ -100,19 +140,19 @@ func RestoreLastGood(dir string) (bool, error) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if !info.IsDir() {
-			return false, fmt.Errorf("снимок %s должен быть каталогом", snapshot)
+			return nil, fmt.Errorf("снимок %s должен быть каталогом", snapshot)
 		}
 		versioned := name == lastGoodName || name == lastGoodName+".previous"
 		backups, err := snapshotBackups(snapshot, versioned)
 		if err != nil {
-			return false, fmt.Errorf("снимок %s повреждён: %w", snapshot, err)
+			return nil, fmt.Errorf("снимок %s повреждён: %w", snapshot, err)
 		}
-		return true, Rollback(dir, backups)
+		return backups, nil
 	}
-	return false, nil
+	return nil, nil
 }
 
 func snapshotBackups(snapshot string, versioned bool) (map[string]string, error) {

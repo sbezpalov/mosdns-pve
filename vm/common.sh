@@ -90,10 +90,21 @@ retire_pending_kit() (
 restart_pending_kit() {
   : > "$kit_pending/.restart-ready" || return 1
   # shellcheck disable=SC2086
-  $RESTART_CMD 6>&- 9>&-
+  $RESTART_CMD 3>&- 6>&- 9>&-
+}
+
+mcp_commit_completed() {
+  [ -s "$kit_pending/.mcp" ] && {
+    cmp -s "$kit_pending/.mcp" "$kit_pending/.accepted" ||
+      cmp -s "$kit_pending/.mcp" "$MOSDNS_DIR/.mcp-backup/last-good.v1/transaction-id"
+  }
 }
 
 rollback_pending_kit() {
+  if mcp_commit_completed; then
+    retire_pending_kit
+    return
+  fi
   log "восстанавливаем прежние файлы"
   if ! restore_pending_kit; then
     log "ОШИБКА: не все файлы восстановлены; резервная копия в $kit_pending"
@@ -125,6 +136,10 @@ recover_kit_before_start() (
     *) die "не удалось проверить блокировку публикации комплекта" ;;
   esac
   [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
+  if mcp_commit_completed; then
+    retire_pending_kit || die "не удалось убрать подтверждённый снимок $kit_pending"
+    exit 0
+  fi
   # Вызывающий может обновить рабочую конфигурацию до удаления снимка.
   if ! restore_pending_kit || ! "$on_restore" || ! retire_pending_kit; then
     die "не удалось восстановить файлы из $kit_pending"

@@ -42,6 +42,7 @@ fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 # Пробный процесс не должен удерживать блокировку при гибели команды.
 if ( : >&6 ) 2>/dev/null; then exit 1; fi
+if ( : >&3 ) 2>/dev/null; then exit 1; fi
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
@@ -67,6 +68,10 @@ cat > "$WORK/bin/restart-test" <<'SH'
 #!/bin/sh
 count=$(cat "$RESTART_COUNT")
 printf '%s\n' "$((count + 1))" > "$RESTART_COUNT"
+if [ "${EXPECT_MCP_RESTART:-}" = yes ]; then
+  [ -f "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending/.restart-ready" ] || exit 1
+  if ( : >&3 ) 2>/dev/null; then exit 1; fi
+fi
 case "${RESTART_SCENARIO:-}" in
   interrupt) kill -KILL "$PPID"; exit 1 ;;
   fail-always) exit 1 ;;
@@ -98,6 +103,50 @@ aaaa=$MOSDNS_DIR/conf.d/aaaa-policy.yaml
 pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
 printf 'fixture PTR\n' > "$ptr"
 cp "$ptr" "$WORK/expected-ptr"
+
+# Формат снимка MCP совпадает с тем, который читает OpenRC при старте.
+mkdir -p "$pending" "$MOSDNS_DIR/.mcp-backup/last-good.v1"
+printf '%s' "$MOSDNS_DIR/hosts-home.txt" > "$pending/path-1"
+cp "$MOSDNS_DIR/hosts-home.txt" "$pending/orig-1"
+printf '1\n' > "$pending/count"
+printf '%s' fixture-token > "$pending/.mcp"
+: > "$pending/.switch"
+if ctl mcp-check 2>"$WORK/mcp-unauthorized.log"; then fail "проверка MCP прошла без дескриптора"; fi
+grep -Fq 'нет действующей блокировки записи MCP' "$WORK/mcp-unauthorized.log"
+if ctl mcp-reload 3>>"$WORK/unrelated.lock" 2>"$WORK/mcp-unauthorized.log"; then
+  fail "перезапуск MCP прошёл с чужим дескриптором"
+fi
+grep -Fq 'нет действующей блокировки записи MCP' "$WORK/mcp-unauthorized.log"
+
+if [ "$(uname -s)" = Linux ]; then
+  (
+    exec 3>>"$pending.flock"
+    flock -n 3
+    ctl mcp-check
+    EXPECT_MCP_RESTART=yes ctl mcp-reload
+  )
+  [ -f "$pending/.restart" ]
+  [ "$(cat "$RESTART_COUNT")" = 1 ]
+  printf '0\n' > "$RESTART_COUNT"
+fi
+
+# После публикации рабочего снимка восстановление завершает подтверждённую запись.
+printf 'accepted.home.arpa 10.10.10.99\n' > "$MOSDNS_DIR/hosts-home.txt"
+printf '%s' fixture-token > "$MOSDNS_DIR/.mcp-backup/last-good.v1/transaction-id"
+ctl recover
+grep -Fxq 'accepted.home.arpa 10.10.10.99' "$MOSDNS_DIR/hosts-home.txt"
+[ ! -e "$pending" ]
+[ "$(cat "$RESTART_COUNT")" = 0 ]
+cp "$ROOT/mosdns/hosts-home.txt" "$MOSDNS_DIR/hosts-home.txt"
+cp "$WORK/expected-ptr" "$ptr"
+
+# Подтверждённая запись без перезапуска также сохраняется при восстановлении.
+mkdir "$pending"
+printf '%s' second-token > "$pending/.mcp"
+cp "$pending/.mcp" "$pending/.accepted"
+: > "$pending/.switch"
+ctl recover
+[ ! -e "$pending" ]
 
 # Обрыв между двумя подменами .lan. Следующая операция должна восстановить старое дерево.
 if SWITCH_INTERRUPT=lan ctl lan on > "$WORK/interrupted.log" 2>&1; then

@@ -30,3 +30,7 @@ func lockDir(dir string) (func(), error) {
 func tryMaintenanceLock(path string) (func(), error) {
 	return nil, fmt.Errorf("файловая блокировка обслуживания %s требует Unix", path)
 }
+
+func tryPublicationLock(path string) (*os.File, error) {
+	return nil, fmt.Errorf("файловая блокировка публикации %s требует Unix", path)
+}

@@ -20,14 +20,34 @@ type Command struct {
 
 // Check запускает `mosdns-ctl check` в каталоге конфигурации.
 func (c Command) Check(ctx context.Context, dir string) error {
-	_, err := c.output(ctx, dir, 30*time.Second, "check")
+	action := "check"
+	if _, ok := ctx.Value(pendingKey{}).(*Pending); ok {
+		action = "mcp-check"
+	}
+	_, err := c.output(ctx, dir, 30*time.Second, action)
 	return err
 }
 
 // Reload запускает `mosdns-ctl reload`: проверка, сборка PTR, перезапуск OpenRC.
 func (c Command) Reload(ctx context.Context) error {
-	_, err := c.output(ctx, c.Dir, 60*time.Second, "reload")
+	action := "reload"
+	if _, ok := ctx.Value(pendingKey{}).(*Pending); ok {
+		action = "mcp-reload"
+	}
+	_, err := c.output(ctx, c.Dir, 60*time.Second, action)
 	return err
+}
+
+// CheckRecovery проверяет версию протокола до первой записи файлов.
+func (c Command) CheckRecovery(ctx context.Context) error {
+	out, err := c.output(ctx, c.Dir, 15*time.Second, "mcp-recovery-check")
+	if err != nil {
+		return fmt.Errorf("обновите комплект mosdns-pve для восстановления записей MCP: %w", err)
+	}
+	if strings.TrimSpace(out) != "1" {
+		return fmt.Errorf("обновите комплект mosdns-pve для восстановления записей MCP: неизвестная версия протокола %q", strings.TrimSpace(out))
+	}
+	return nil
 }
 
 // Status возвращает текст `mosdns-ctl status`.
@@ -98,6 +118,10 @@ func (c Command) output(ctx context.Context, dir string, timeout time.Duration, 
 	cmd.Env = sanitizedEnv(dir)
 	if lock, ok := ctx.Value(ctlLockKey{}).(string); ok {
 		cmd.Env = append(cmd.Env, "MAINTENANCE_LOCK="+lock)
+	}
+	if pending, ok := ctx.Value(pendingKey{}).(*Pending); ok {
+		// Первый переданный дескриптор доступен mosdns-ctl как fd 3.
+		cmd.ExtraFiles = []*os.File{pending.lock}
 	}
 	var buf limitedBuffer
 	cmd.Stdout = &buf

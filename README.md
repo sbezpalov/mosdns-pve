@@ -282,7 +282,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Добавить локальное имя | править `/etc/mosdns/hosts-home.txt`, затем `mosdns-ctl reload` |
 | Включить зону `.lan` | `mosdns-ctl lan on` (и раскомментированные строки `#lan:` в `hosts-home.txt`) |
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
-| Восстановить файлы после прерванного переключения | `mosdns-ctl recover` |
+| Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
 | Сбросить кеш | `mosdns-ctl flush` |
 | Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists`, журнал `logread \| grep mosdns-update-lists`) |
 | Добавить свой блок/RU-домен | `/etc/mosdns/extra-block.txt`, `/etc/mosdns/extra-ru.txt`, затем `mosdns-ctl reload` |

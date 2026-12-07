@@ -299,8 +299,8 @@ func TestPendingKitUpgradeBlocksMutationsAndReload(t *testing.T) {
 	}
 	checks := 0
 	s := &Service{
-		Dir:            dir,
-		PendingUpgrade: pending,
+		Dir:             dir,
+		PendingSnapshot: pending,
 		Check: checkFunc(func(context.Context, string) error {
 			checks++
 			return nil
@@ -322,11 +322,11 @@ func TestPendingKitUpgradeBlocksMutationsAndReload(t *testing.T) {
 	if body, err := os.ReadFile(file); err != nil || string(body) != original || checks != 0 {
 		t.Fatalf("до восстановления изменились файлы или вызвана проверка: %q, %d, %v", body, checks, err)
 	}
-	if err := os.Remove(pending); err != nil {
+	if err := os.WriteFile(filepath.Join(pending, ".switch"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := apply(); err != nil || checks != 1 {
-		t.Fatalf("запись после восстановления: проверок %d, %v", checks, err)
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "mosdns-ctl recover") || checks != 0 {
+		t.Fatalf("запись при прерванном изменении конфигурации: проверок %d, %v", checks, err)
 	}
 }
 
