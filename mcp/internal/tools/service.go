@@ -378,7 +378,7 @@ func (s *Service) SetRule(ctx context.Context, kind, action, domain string, dryR
 	})
 }
 
-// Reload проверяет конфигурацию, перезапускает службу через mosdns-ctl и читает /metrics.
+// Reload проверяет конфигурацию, перезапускает службу и сохраняет подтверждённый снимок.
 // При неудаче возвращает последнюю подтверждённую конфигурацию (или снимок) и повторяет reload.
 func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResult, error) {
 	if dryRun {
@@ -405,7 +405,7 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 	if err := s.Check.Check(ctx, s.Dir); err != nil {
 		return ChangeResult{}, err
 	}
-	if err := s.reloadVerified(ctx); err != nil {
+	if err := s.reloadAndSave(ctx); err != nil {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		restoredGood, rerr := runtime.RestoreLastGood(s.Dir)
@@ -422,9 +422,8 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 		}
 		return ChangeResult{}, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
 	}
-	_ = runtime.SaveLastGood(s.Dir)
 	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
-	return ChangeResult{Applied: true, Reloaded: true, Backups: backups, Message: "конфигурация проверена, служба перезагружена, /metrics отвечает"}, nil
+	return ChangeResult{Applied: true, Reloaded: true, Backups: backups, Message: "конфигурация проверена, служба перезагружена, рабочий снимок сохранён"}, nil
 }
 
 // Status собирает сведения о файлах и, если настроено, текст mosdns-ctl status.
@@ -557,7 +556,7 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 		result.Message = "файлы записаны, mosdns-ctl check прошёл; служба не перезагружалась"
 		return result, nil
 	}
-	if err := s.reloadVerified(ctx); err != nil {
+	if err := s.reloadAndSave(ctx); err != nil {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
@@ -570,9 +569,8 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 		return result, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
 	}
 	result.Reloaded = true
-	_ = runtime.SaveLastGood(s.Dir)
 	_ = runtime.PruneBackups(s.Dir, maxBackupVersionsPerFile)
-	result.Message = "файлы записаны, проверка прошла, служба перезагружена"
+	result.Message = "файлы записаны, служба перезагружена, рабочий снимок сохранён"
 	return result, nil
 }
 
@@ -626,6 +624,16 @@ func (s *Service) reloadVerified(ctx context.Context) error {
 	}
 	if err := s.API.Ready(ctx); err != nil {
 		return err
+	}
+	return nil
+}
+
+func (s *Service) reloadAndSave(ctx context.Context) error {
+	if err := s.reloadVerified(ctx); err != nil {
+		return err
+	}
+	if err := runtime.SaveLastGood(s.Dir); err != nil {
+		return fmt.Errorf("не удалось сохранить подтверждённый снимок: %w", err)
 	}
 	return nil
 }

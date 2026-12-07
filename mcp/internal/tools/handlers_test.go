@@ -462,6 +462,77 @@ func TestFailedReloadRestoresDerivedPTR(t *testing.T) {
 	}
 }
 
+func TestSnapshotFailureRollsBackReload(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mutation bool
+	}{
+		{name: "reload"},
+		{name: "rule change", mutation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			const original = "# last good\n"
+			rules := filepath.Join(dir, "extra-block.txt")
+			if err := os.WriteFile(rules, []byte(original), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = ioWrite(w, "mosdns_cache_hit_total{tag=\"cache_main\"} 0\n")
+			}))
+			t.Cleanup(api.Close)
+			service := &Service{
+				Dir:      dir,
+				API:      &mosdnsapi.Client{BaseURL: api.URL, HTTP: api.Client()},
+				Check:    checkFunc(func(context.Context, string) error { return nil }),
+				Reloader: reloadFunc(func(context.Context) error { return nil }),
+			}
+			ctx := context.Background()
+			if _, err := service.Reload(ctx, false, true); err != nil {
+				t.Fatalf("сохранение исходного снимка: %v", err)
+			}
+			calls := 0
+			badSnapshotInput := filepath.Join(dir, "ad-zones.txt")
+			service.Reloader = reloadFunc(func(context.Context) error {
+				calls++
+				if calls == 1 {
+					if !strings.Contains(readFile(t, dir, "extra-block.txt"), "new.fixture") {
+						t.Fatal("правка не дошла до первого reload")
+					}
+					// После подтверждения службы чтение одного из файлов снимка даст ошибку.
+					return os.Mkdir(badSnapshotInput, 0o755)
+				}
+				if got := readFile(t, dir, "extra-block.txt"); got != original {
+					t.Errorf("правила перед повторным reload: %q", got)
+				}
+				return nil
+			})
+			var result ChangeResult
+			var err error
+			if tc.mutation {
+				result, err = service.SetRule(ctx, "extra_block", "add", "new.fixture", false, true, true)
+			} else {
+				if err := os.WriteFile(rules, []byte(original+"new.fixture\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				result, err = service.Reload(ctx, false, true)
+			}
+			if err == nil || !strings.Contains(err.Error(), "сохранить подтверждённый снимок") {
+				t.Fatalf("ошибка снимка не сообщена: result=%+v err=%v", result, err)
+			}
+			if result.Applied || result.Reloaded || calls != 2 {
+				t.Fatalf("ожидался откат и повторный reload: result=%+v calls=%d err=%v", result, calls, err)
+			}
+			if got := readFile(t, dir, "extra-block.txt"); got != original {
+				t.Fatalf("правила после отката: %q", got)
+			}
+			if got := readFile(t, dir, ".mcp-backup/last-good/extra-block.txt"); got != original {
+				t.Fatalf("снимок после отката: %q", got)
+			}
+		})
+	}
+}
+
 func TestReloadRestoresLastGoodAndConcurrentSetRule(t *testing.T) {
 	dir := t.TempDir()
 	for rel, content := range map[string]string{
