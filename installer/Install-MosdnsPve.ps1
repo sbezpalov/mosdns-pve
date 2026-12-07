@@ -1700,11 +1700,11 @@ function Invoke-GuestVerify {
     $failed = $true
   }
 
-  $localName = [string]$facts['dns_local_name']
-  $localExpected = [string]$facts['dns_local_expected']
   foreach ($transport in @('UDP', 'TCP')) {
     $prefix = 'dns_'
     if ($transport -eq 'TCP') { $prefix = 'dns_tcp_' }
+    $localName = [string]$facts[($prefix + 'local_name')]
+    $localExpected = [string]$facts[($prefix + 'local_expected')]
     $localSt = [string]$facts[($prefix + 'local_status')]
     $localAns = [string]$facts[($prefix + 'local_answer')]
     $extSt = [string]$facts[($prefix + 'external_status')]
@@ -1720,9 +1720,11 @@ function Invoke-GuestVerify {
       $localValue = "$localValue, $actual (ожидается $localExpected)"
     }
     $rows = @(
-      @{ Name = "DNS $transport локально"; Value = $localValue; Ok = $localOk },
-      @{ Name = "DNS $transport внешний домен"; Value = "$extSt, $extAns"; Ok = ($extSt -ceq 'NOERROR' -and (Test-IPv4Address $extAns)) }
+      @{ Name = "DNS $transport локально"; Value = $localValue; Ok = $localOk }
     )
+    if ($extSt -cne 'SKIPPED') {
+      $rows += @{ Name = "DNS $transport внешний домен"; Value = "$extSt, $extAns"; Ok = ($extSt -ceq 'NOERROR' -and (Test-IPv4Address $extAns)) }
+    }
     foreach ($row in $rows) {
       if ($row['Ok']) {
         Add-Check -Name $row['Name'] -Value $row['Value'] -Status 'OK'

@@ -21,8 +21,8 @@ read_dns_plan() (
     # shellcheck source=/dev/null
     . "$common_lib"
   fi
-  if [ -z "$LOCAL_PROBE" ] && command -v mosdns_dns_verification_plan >/dev/null 2>&1; then
-    mosdns_dns_verification_plan "$MOSDNS_DIR/config.yaml"
+  if [ -z "$LOCAL_PROBE" ] && command -v mosdns_listener_verification_plan >/dev/null 2>&1; then
+    mosdns_listener_verification_plan "$MOSDNS_DIR/config.yaml"
     exit $?
   fi
   if command -v mosdns_dns_endpoints >/dev/null 2>&1; then
@@ -142,33 +142,46 @@ probe_transport() (
   fi
   local_status=UNKNOWN
   local_answer=
+  local_name=${LOCAL_PROBE:-probe.home.arpa}
+  local_expected=
   ext_status=UNKNOWN
   ext_answer=
+  ext_checked=0
   probe_host=
-  while read -r kind host port; do
+  while read -r kind host port policy expected_a; do
     [ "$kind" = "$protocol" ] || continue
     probe_host=$host
     if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
-    probe_dig "$LOCAL_PROBE" 5 "$@"
+    local_name=${LOCAL_PROBE:-probe.home.arpa}
+    local_expected=$expected_a
+    if [ -n "$local_expected" ]; then local_name=dns.home.arpa; fi
+    probe_dig "$local_name" 5 "$@"
     local_status=$status
     local_answer=
     if [ -n "$local_expected" ] && [ "$local_status" = NOERROR ]; then
       local_answer=$(parse_dig_answers "$reply" dns.home.arpa. | LC_ALL=C sort -u | paste -sd ',' -)
     fi
-    probe_dig "$EXTERNAL_PROBE" 10 "$@"
-    ext_status=$status
-    ext_answer=
-    if [ "$ext_status" = NOERROR ]; then ext_answer=$(parse_dig_answers "$reply" | head -n 1); fi
+    if [ "$policy" != other ]; then
+      ext_checked=1
+      probe_dig "$EXTERNAL_PROBE" 10 "$@"
+      ext_status=$status
+      ext_answer=
+      if [ "$ext_status" = NOERROR ]; then ext_answer=$(parse_dig_answers "$reply" | head -n 1); fi
+    elif [ "$ext_checked" -eq 0 ]; then
+      ext_status=SKIPPED
+    fi
     if [ -n "$local_expected" ]; then
       [ "$local_status" = NOERROR ] && [ "$local_answer" = "$local_expected" ] || break
     else
       case "$local_status" in NOERROR|NXDOMAIN) ;; *) break ;; esac
     fi
-    [ "$ext_status" = NOERROR ] && [ -n "$ext_answer" ] || break
+    [ "$policy" = other ] || { [ "$ext_status" = NOERROR ] && [ -n "$ext_answer" ]; } || break
   done <<EOF
 $dns_plan
 EOF
   printf 'probe%s_host=%s\n' "$suffix" "$(sanitize_val "$probe_host")"
+  printf '%slocal_name=%s\n' "$prefix" "$(sanitize_val "$local_name")"
+  printf '%slocal_expected=%s\n' "$prefix" "$local_expected"
   printf '%slocal_status=%s\n' "$prefix" "$local_status"
   printf '%slocal_answer=%s\n' "$prefix" "$local_answer"
   printf '%sexternal_status=%s\n' "$prefix" "$ext_status"
@@ -183,11 +196,6 @@ if command -v dig >/dev/null 2>&1 && [ -x "$MOSDNS_BIN" ]; then
     udp_override=$CHECK_PORT
   fi
 fi
-local_expected=$(printf '%s\n' "$dns_plan" | awk '$1 == "local_a" {print $2; exit}')
-if [ -n "$local_expected" ]; then LOCAL_PROBE=dns.home.arpa; fi
-LOCAL_PROBE=${LOCAL_PROBE:-probe.home.arpa}
-printf 'dns_local_name=%s\n' "$(sanitize_val "$LOCAL_PROBE")"
-printf 'dns_local_expected=%s\n' "$local_expected"
 probe_transport udp
 probe_transport tcp
 exit 0

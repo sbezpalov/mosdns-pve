@@ -12,8 +12,11 @@ plugins = []
 for block in re.split(r"\n  - tag: [^\n]+\n", text)[1:]:
     kind = re.search(r"^    type: (udp_server|tcp_server)\s*$", block, re.M)
     address = re.search(r'^      listen: "([^"]+)"', block, re.M)
+    entry = re.search(r"^      entry: (\S+)", block, re.M)
     if kind and address:
-        plugins.append({"type": kind[1], "args": {"listen": address[1]}})
+        plugins.append(
+            {"type": kind[1], "args": {"listen": address[1], "entry": entry[1] if entry else None}}
+        )
 if os.environ.get("MOCK_PARSE_LOCAL_HOSTS") == "1" and re.search(
     r"^  - tag: hosts_local\n    type: hosts\n    args:\n      files:\n        - hosts-home\.txt$",
     text,

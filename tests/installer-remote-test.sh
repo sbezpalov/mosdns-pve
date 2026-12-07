@@ -709,8 +709,8 @@ if os.environ.get("MOCK_DNS_CONFIG_FAIL", "0") != "0" or not Path(source).is_fil
 
 layout = os.environ.get("MOCK_DNS_LAYOUT", "root")
 plugins = [
-    {"tag": "dns-main", "type": "udp_server", "args": {"listen": "10.10.10.53:15453"}},
-    {"tag": "dns-tcp", "type": "tcp_server", "args": {"listen": "[::1]:15454"}},
+    {"tag": "dns-main", "type": "udp_server", "args": {"listen": "10.10.10.53:15453", "entry": "main"}},
+    {"tag": "dns-tcp", "type": "tcp_server", "args": {"listen": "[::1]:15454", "entry": "main"}},
 ]
 hosts = os.environ.get("MOCK_LOCAL_HOSTS")
 if hosts:
@@ -730,7 +730,21 @@ if Path(source).name == "config.yaml":
         config["include"] = ["missing-listeners.yaml"]
     elif layout == "multiple":
         plugins.append(
-            {"tag": "dns-extra", "type": "udp_server", "args": {"listen": "10.10.10.53:15455"}}
+            {
+                "tag": "dns-extra",
+                "type": "udp_server",
+                "args": {"listen": "10.10.10.53:15455", "entry": "main"},
+            }
+        )
+    elif layout in ("mixed", "private-tcp"):
+        if layout == "private-tcp":
+            plugins.pop(1)
+        plugins.append(
+            {
+                "tag": "dns-private",
+                "type": "tcp_server",
+                "args": {"listen": "127.0.0.1:15456", "entry": "private_chain"},
+            }
         )
 Path(target).write_text(json.dumps(config), encoding="ascii")
 PY
@@ -761,7 +775,10 @@ case " $* " in
     esac
     ;;
   *' +tcp '*)
-    [ "$5" = 15454 ] && [ "$6" = '@::1' ] || exit 1
+    case "$5:$6" in
+      15454:@::1|15456:@127.0.0.1) ;;
+      *) exit 1 ;;
+    esac
     if [ "${MOCK_DNS_TCP_FAIL:-0}" = 1 ]; then
       printf ';; no servers could be reached\n'
       exit 9
@@ -776,6 +793,10 @@ case "$7" in
 OUT
     ;;
   dns.home.arpa)
+    if [ "$5" = 15456 ]; then
+      printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n'
+      exit 0
+    fi
     case "${MOCK_LOCAL_DNS_REPLY:-ok}:$9" in
       nxdomain:+tcp)
         printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n'
@@ -794,6 +815,10 @@ OUT
     esac
     ;;
   *)
+    if [ "$5" = 15456 ] || [ "$5:${MOCK_TCP_EXTERNAL_FAIL:-0}" = 15454:1 ]; then
+      printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 2\n'
+      exit 0
+    fi
     cat <<'OUT'
 ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 2
 ;; ANSWER SECTION:
@@ -859,6 +884,16 @@ printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_name=dns.home.arpa' || fail "
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_expected=10.10.10.52,10.10.10.53' || fail "guest-verify неверно прочитал hosts_local"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_answer=10.10.10.52,10.10.10.53' || fail "guest-verify потерял локальные A-записи по UDP"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_answer=10.10.10.52,10.10.10.53' || fail "guest-verify потерял локальные A-записи по TCP"
+
+verify_out=$(MOCK_DNS_LAYOUT=mixed MOCK_LOCAL_HOSTS=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'probe_tcp_host=127.0.0.1' || fail "guest-verify пропустил отдельный TCP-слушатель"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_name=probe.home.arpa' || fail "guest-verify применил правило main к частному слушателю"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_local_expected=' || fail "guest-verify ожидал A-запись на частном слушателе"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify запрашивал внешний домен через частную цепочку"
+verify_out=$(MOCK_DNS_LAYOUT=mixed MOCK_LOCAL_HOSTS=1 MOCK_TCP_EXTERNAL_FAIL=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NXDOMAIN' || fail "guest-verify скрыл сбой внешнего DNS на main"
+verify_out=$(MOCK_DNS_LAYOUT=private-tcp MOCK_LOCAL_HOSTS=1 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=SKIPPED' || fail "guest-verify потребовал внешний DNS при отсутствии main"
 
 verify_out=$(MOCK_LOCAL_HOSTS=1 MOCK_LOCAL_DNS_REPLY=nxdomain verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NOERROR' || fail "guest-verify потерял исправный локальный UDP"

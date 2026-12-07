@@ -40,6 +40,15 @@ case " $* " in
   *' +tcp '*) transport=tcp ;;
 esac
 printf '%s %s %s %s\n' "$count" "$transport" "$host" "$port" >> "$PROBE_LOG"
+if [ "${DNS_SCENARIO:-}" = local-mixed ]; then
+  printf '%s %s %s %s\n' "$count" "$transport" "$port" "$9" >> "$PROBE_LOG.local"
+  case "$transport:$port" in
+    tcp:15355|tcp:15479)
+      printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
+      exit 0
+      ;;
+  esac
+fi
 if [ "$9" = dns.home.arpa ]; then
   case "${DNS_SCENARIO:-}:$count:$transport" in
     local-missing:1:tcp|local-missing-rollback:1:tcp|local-missing-rollback:2:tcp)
@@ -373,6 +382,28 @@ if MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-trial-wrong upgrade --from "$ROOT
 fi
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "пробный сбой локального имени изменил mosdns-ctl"
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой локального имени вызвал перезапуск"
+
+setup_vm
+printf 'dns.home.arpa 10.10.10.53\n' >> "$MOSDNS_DIR/hosts-home.txt"
+cat >> "$MOSDNS_DIR/config.yaml" <<'YAML'
+
+  - tag: private_server
+    type: tcp_server
+    args:
+      entry: private_chain
+      listen: "127.0.0.1:15479"
+YAML
+if ! MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-mixed upgrade --from "$ROOT" --keep-config > "$WORK/local-mixed.log" 2>&1; then
+  fail "обновление отклонило слушатель с отдельной цепочкой"
+fi
+for expected in '0 udp 15353 dns.home.arpa' '0 tcp 15353 dns.home.arpa' '0 tcp 15355 probe.home.arpa' \
+                '1 tcp 53 dns.home.arpa' '1 tcp 15479 probe.home.arpa'; do
+  grep -Fxq "$expected" "$PROBE_LOG.local" || fail "не выполнена проверка $expected"
+done
+legacy_plan=$(MOCK_PARSE_LOCAL_HOSTS=1 sh -c '. "$MOSDNS_LIB"; mosdns_dns_verification_plan "$MOSDNS_DIR/config.yaml"')
+if ! printf '%s\n' "$legacy_plan" | awk 'NF != 3 { exit 1 } END { if (NR != 3) exit 1 }'; then
+  fail "план старого установщика применил ожидание main к частной цепочке"
+fi
 
 setup_vm
 printf 'dns.home.arpa 10.10.10.53\n' >> "$MOSDNS_DIR/hosts-home.txt"

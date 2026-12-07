@@ -139,6 +139,16 @@ while ($timer.ElapsedMilliseconds -lt 4500) {
       $validator = $Body.IndexOf('mosdns_api_ok()')
       $report = $Body.IndexOf('api_status=fail')
       if ($validator -lt 0 -or $report -le $validator) { throw 'Missing API validator in the SSH script' }
+      $tcpName = $case['LocalName']
+      $tcpExpected = $case['LocalExpected']
+      $tcpExternalStatus = 'NOERROR'
+      $tcpExternalAnswer = '192.0.2.1'
+      if ($case['TcpFallback']) {
+        $tcpName = 'probe.home.arpa'
+        $tcpExpected = ''
+        $tcpExternalStatus = 'SKIPPED'
+        $tcpExternalAnswer = ''
+      }
       return [pscustomobject]@{
         Stdout = @(
           'mosdns_upgrade=yes'
@@ -150,10 +160,12 @@ while ($timer.ElapsedMilliseconds -lt 4500) {
           "dns_local_answer=$($case['UdpAnswer'])"
           'dns_external_status=NOERROR'
           'dns_external_answer=192.0.2.1'
+          "dns_tcp_local_name=$tcpName"
+          "dns_tcp_local_expected=$tcpExpected"
           "dns_tcp_local_status=$($case.Tcp)"
           "dns_tcp_local_answer=$($case['TcpAnswer'])"
-          'dns_tcp_external_status=NOERROR'
-          'dns_tcp_external_answer=192.0.2.1'
+          "dns_tcp_external_status=$tcpExternalStatus"
+          "dns_tcp_external_answer=$tcpExternalAnswer"
         ) -join "`n"
       }
     }
@@ -181,6 +193,11 @@ while ($timer.ElapsedMilliseconds -lt 4500) {
       @{
         Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1'
         Udp = 'NOERROR'; Tcp = 'NOERROR'; TcpAnswer = '192.0.2.1'; Expected = $false
+      },
+      @{
+        Api = 'ok'; LocalName = 'dns.home.arpa'; LocalExpected = '192.0.2.1'
+        Udp = 'NOERROR'; UdpAnswer = '192.0.2.1'
+        Tcp = 'NXDOMAIN'; TcpFallback = $true; Expected = $true
       }
     )) {
       $accepted = $true

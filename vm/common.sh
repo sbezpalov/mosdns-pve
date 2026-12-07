@@ -419,7 +419,7 @@ def dns_endpoints(servers):
         host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
         if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
             raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
-        yield transport, host, int(port)
+        yield transport, host, int(port), args.get("entry")
 
 
 def local_dns_ipv4(plugins, directory):
@@ -442,7 +442,7 @@ def local_dns_ipv4(plugins, directory):
     return []
 
 
-def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file, directory):
+def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file, expected_a):
     if not all(0 < port <= 65535 for port in (dns_port, api_port)) or dns_port == api_port:
         raise ValueError("некорректные порты пробного запуска")
     api = config.get("api")
@@ -461,16 +461,16 @@ def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file, direc
             if port is None:
                 raise ValueError("не хватает портов для пробного запуска")
         args["listen"] = f"127.0.0.1:{port}"
-        plan.append((transport, port, int(plain)))
+        probe = (transport, port, int(plain))
+        if plain and args.get("entry") == "main" and expected_a:
+            probe += (expected_a,)
+        plan.append(probe)
 
     config.pop("include", None)
     config["plugins"] = plugins
     if plan_file:
-        lines = [f"{proto} {port} {probe}\n" for proto, port, probe in plan]
-        addresses = local_dns_ipv4(plugins, directory)
-        if addresses:
-            lines.insert(0, f"local_a {','.join(addresses)}\n")
-        Path(plan_file).write_bytes("".join(lines).encode("ascii"))
+        lines = [" ".join(map(str, probe)) for probe in plan]
+        Path(plan_file).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
     print(json.dumps(config))
 
 
@@ -482,16 +482,29 @@ def main():
     plugins = list(plugins_in_order(binary, directory, config, ()))
     servers = listeners(plugins)
     endpoints = list(dns_endpoints(servers))
+    expected_a = ""
+    if mode == "verify":
+        # Older installers apply one expectation to every listener.
+        if all(entry == "main" for _, _, _, entry in endpoints):
+            expected_a = ",".join(local_dns_ipv4(plugins, directory))
+    elif mode == "verify-listeners" or (mode == "trial" and arguments[-1]):
+        if any(entry == "main" for _, _, _, entry in endpoints):
+            expected_a = ",".join(local_dns_ipv4(plugins, directory))
     if mode == "trial":
         dns, api, plan = arguments
-        prepare_trial(config, plugins, servers, int(dns), int(api), plan, directory)
-    elif mode in ("endpoints", "verify"):
-        if mode == "verify":
-            addresses = local_dns_ipv4(plugins, directory)
-            if addresses:
-                print("local_a", ",".join(addresses))
-        for endpoint in endpoints:
-            print(*endpoint)
+        prepare_trial(config, plugins, servers, int(dns), int(api), plan, expected_a)
+    elif mode in ("endpoints", "verify", "verify-listeners"):
+        if mode == "verify" and expected_a:
+            print("local_a", expected_a)
+        for transport, host, port, entry in endpoints:
+            if mode == "verify-listeners":
+                policy = "main" if entry == "main" else "other"
+                probe = (transport, host, port, policy)
+                if policy == "main" and expected_a:
+                    probe += (expected_a,)
+                print(*probe)
+            else:
+                print(transport, host, port)
     else:
         raise ValueError("неизвестный режим проверки слушателей")
 
@@ -597,9 +610,14 @@ mosdns_dns_endpoints() {
   listener_config "$1" "$MOSDNS_DIR" endpoints
 }
 
-# mosdns_dns_verification_plan CONFIG — DNS-слушатели и ожидаемые A-записи dns.home.arpa.
+# Формат ранних установщиков Windows с одним ожиданием для всех слушателей.
 mosdns_dns_verification_plan() {
   listener_config "$1" "$MOSDNS_DIR" verify
+}
+
+# mosdns_listener_verification_plan CONFIG — ожидаемые A-записи для слушателей main.
+mosdns_listener_verification_plan() {
+  listener_config "$1" "$MOSDNS_DIR" verify-listeners
 }
 
 # Успешный DNS-ответ в локальной зоне по указанному транспорту.
@@ -640,11 +658,10 @@ dns_healthy() (
 wait_for_config_dns() (
   attempts=$1
   [ "$attempts" -gt 0 ] || exit 1
-  plan=$(mosdns_dns_verification_plan "$MOSDNS_DIR/config.yaml") || {
+  plan=$(mosdns_listener_verification_plan "$MOSDNS_DIR/config.yaml") || {
     log "не удалось подготовить проверку DNS"
     exit 1
   }
-  expected_a=$(printf '%s\n' "$plan" | awk '$1 == "local_a" {print $2; exit}')
   udp_override=
   if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$plan" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
     udp_override=$CHECK_PORT
@@ -652,8 +669,7 @@ wait_for_config_dns() (
   while [ "$attempts" -gt 0 ]; do
     if startup_read_lock "$MOSDNS_DIR"; then
       failed=
-      while IFS=' ' read -r protocol host port; do
-        [ "$protocol" != local_a ] || continue
+      while IFS=' ' read -r protocol host port _ expected_a; do
         if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
         if ! dns_healthy "$port" "$host" "$protocol" "$expected_a"; then
           failed="DNS не прошёл проверку по $protocol на $host, порт $port"
@@ -683,9 +699,7 @@ import sys
 from pathlib import Path
 
 for line in Path(sys.argv[1]).read_text(encoding="ascii").splitlines():
-    if line.startswith("local_a "):
-        continue
-    protocol, port, _ = line.split()
+    protocol, port, _ = line.split()[:3]
     kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
     try:
         with socket.socket(socket.AF_INET, kind) as sock:
@@ -703,8 +717,7 @@ PY
 
 trial_dns_healthy() (
   startup_read_lock "$1" || exit 1
-  expected_a=$(awk '$1 == "local_a" {print $2; exit}' "$1/trial-ports")
-  while read -r protocol port probe; do
+  while read -r protocol port probe expected_a; do
     [ "$probe" = 1 ] || continue
     dns_healthy "$port" 127.0.0.1 "$protocol" "$expected_a" || exit 1
   done < "$1/trial-ports"
