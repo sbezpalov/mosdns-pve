@@ -459,6 +459,27 @@ restart_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
 grep -Fq 'Сброшен сохранённый DNS-кэш' <<< "$restart_logs" || fail "контейнер загрузил кеш прежних маршрутов"
 ok "повторный запуск с восстановлением списков и сбросом кеша прежних маршрутов"
 
+# Публикация .lan на томе прервана. Автоперезапуск должен прочитать восстановленные файлы.
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+. "$MOSDNS_LIB"
+zones=$MOSDNS_DIR/local-zones.txt
+cp "$zones" /tmp/docker-zones-before
+mkdir -m 0700 "$kit_pending"
+save_snapshot_file "$kit_pending" 1 "$zones"
+printf '1\n' > "$kit_pending/count"
+touch "$kit_pending/.switch"
+sed -i 's/^#lan: lan$/lan #lan/' "$zones"
+grep -Fxq 'lan #lan' "$zones"
+kill -TERM "$(cat "$MOSDNS_PIDFILE")"
+SH
+for _ in {1..10}; do
+  if "${DOCKER[@]}" exec --user 10053:10053 "$name" test ! -e /etc/mosdns/.mosdns-upgrade.pending; then break; fi
+  sleep 1
+done
+wait_smoke
+"${DOCKER[@]}" exec --user 10053:10053 "$name" cmp /tmp/docker-zones-before /etc/mosdns/local-zones.txt
+ok "автоперезапуск Docker восстанавливает прерванное переключение .lan на томе"
+
 "${DOCKER[@]}" exec --user 10053:10053 "$name" mosdns-restart
 wait_smoke
 ok "штатный перезапуск с проверенной привязкой API"

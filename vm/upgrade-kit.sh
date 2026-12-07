@@ -79,35 +79,12 @@ mkdir -p "$PLAN_DIR"
 
 publishing=0
 
-restart_service() {
-  : > "$kit_pending/.restart-ready" || return 1
-  # shellcheck disable=SC2086
-  $RESTART_CMD 6>&- 9>&-
-}
-
-rollback_kit() {
-  log "восстанавливаем прежние файлы комплекта"
-  if ! restore_pending_kit; then
-    log "ОШИБКА: не все файлы восстановлены; резервная копия в $kit_pending"
-    return 1
-  fi
-  log "прежние файлы восстановлены"
-  if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then
-    if ! restart_service || ! wait_for_config_dns 10; then
-      log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
-      return 1
-    fi
-    log "сервис перезапущен с прежней конфигурацией"
-  fi
-  retire_pending_kit
-}
-
 cleanup() {
   result=$?
   trap '' INT TERM
   trap - EXIT
   if [ "$publishing" -eq 1 ] && [ -d "$kit_pending" ]; then
-    rollback_kit || log "ОШИБКА: копия для повторного восстановления в $kit_pending"
+    rollback_pending_kit "$restart" || log "ОШИБКА: копия для повторного восстановления в $kit_pending"
   fi
   if [ -n "$backup_stage" ]; then rm -rf -- "$backup_stage"; fi
   rm -rf -- "$WORK"
@@ -125,7 +102,7 @@ if [ "$dry_run" -eq 0 ]; then
     try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
     if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
       if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then need_cmd dig; fi
-      rollback_kit || die "не удалось завершить предыдущий откат, копия в $kit_pending"
+      rollback_pending_kit "$restart" || die "не удалось завершить предыдущий откат, копия в $kit_pending"
     fi
     exec 6>&-
   fi
@@ -455,23 +432,14 @@ if [ -x "$MOSDNS_BIN" ]; then
 fi
 
 # ---------------------------------------------------------------- резервная копия и подмена
-mkdir -p "$MOSDNS_SBIN_DIR"
+mkdir -p "$pending_root"
 try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
-backup_stage=$(mktemp -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.backup.XXXXXX")
-
-save_original() {
-  printf '%s' "$2" > "$backup_stage/path-$1" || return 1
-  if [ -e "$2" ] || [ -L "$2" ]; then
-    cp -pP "$2" "$backup_stage/orig-$1"
-  else
-    : > "$backup_stage/absent-$1"
-  fi
-}
+backup_stage=$(mktemp -d "$pending_root/.mosdns-upgrade.backup.XXXXXX")
 
 idx=1
 while [ "$idx" -le "$plan_count" ]; do
   dest_file=$(cat "$PLAN_DIR/$idx.dest")
-  save_original "$idx" "$dest_file" || die "не удалось создать резервную копию $dest_file"
+  save_snapshot_file "$backup_stage" "$idx" "$dest_file" || die "не удалось создать резервную копию $dest_file"
   idx=$((idx + 1))
 done
 # При первом добавлении hosts-home.txt обновление также публикует производный PTR.
@@ -479,7 +447,7 @@ backup_count=$plan_count
 if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; then
   ptr_path=$MOSDNS_DIR/generated/ptr-home.txt
   backup_count=$((plan_count + 1))
-  save_original "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
+  save_snapshot_file "$backup_stage" "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
 
@@ -518,7 +486,7 @@ fi
 if [ "$should_restart" -eq 1 ]; then
   need_cmd dig
   : > "$kit_pending/.restart"
-  restart_service || die "перезапуск службы завершился ошибкой"
+  restart_pending_kit || die "перезапуск службы завершился ошибкой"
   wait_for_config_dns 10 || die "служба не подтвердила готовность после обновления"
   log "сервис перезапущен и отвечает"
 fi

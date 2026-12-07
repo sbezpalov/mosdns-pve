@@ -16,6 +16,7 @@ cleanup() {
   rm -rf -- "$WORK"
 }
 trap cleanup EXIT
+fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
@@ -26,16 +27,21 @@ cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$ROOT/vm/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
-export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP
+export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED
+export MOSDNS_SBIN_DIR="$WORK/sbin"
+mkdir -p "$MOSDNS_SBIN_DIR"
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"
 printf '0\n' > "$RESTART_COUNT"
 REAL_SLEEP=$(command -v sleep)
+REAL_SED=$(command -v sed)
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
 if [ "${1:-}:${2:-}" = config:conv ]; then
   exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
 fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+# Пробный процесс не должен удерживать блокировку при гибели команды.
+if ( : >&6 ) 2>/dev/null; then exit 1; fi
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
@@ -61,7 +67,20 @@ cat > "$WORK/bin/restart-test" <<'SH'
 #!/bin/sh
 count=$(cat "$RESTART_COUNT")
 printf '%s\n' "$((count + 1))" > "$RESTART_COUNT"
+case "${RESTART_SCENARIO:-}" in
+  interrupt) kill -KILL "$PPID"; exit 1 ;;
+  fail-always) exit 1 ;;
+esac
 [ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
+SH
+cat > "$WORK/bin/sed" <<'SH'
+#!/bin/sh
+if [ "${SWITCH_INTERRUPT:-}" = lan ] && [ "${6:-}" = "$MOSDNS_DIR/local-zones.txt" ]; then
+  "$REAL_SED" "$1" "$2" "$3" "$4" "$5" "$6" || exit 1
+  kill -KILL "$PPID"
+  exit 1
+fi
+exec "$REAL_SED" "$@"
 SH
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
 case $(uname -s) in
@@ -76,8 +95,39 @@ export PATH="$WORK/bin:$PATH"
 ctl() { sh "$ROOT/vm/mosdns-ctl.sh" "$@"; }
 ptr=$MOSDNS_DIR/generated/ptr-home.txt
 aaaa=$MOSDNS_DIR/conf.d/aaaa-policy.yaml
+pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
 printf 'fixture PTR\n' > "$ptr"
 cp "$ptr" "$WORK/expected-ptr"
+
+# Обрыв между двумя подменами .lan. Следующая операция должна восстановить старое дерево.
+if SWITCH_INTERRUPT=lan ctl lan on > "$WORK/interrupted.log" 2>&1; then
+  fail "прерванное переключение вернуло успех"
+fi
+grep -Fxq 'lan #lan' "$MOSDNS_DIR/local-zones.txt"
+cmp "$ROOT/mosdns/hosts-home.txt" "$MOSDNS_DIR/hosts-home.txt"
+if ctl check > "$WORK/pending.log" 2>&1; then fail "проверка приняла частично изменённую конфигурацию"; fi
+grep -Fq 'mosdns-ctl recover' "$WORK/pending.log"
+ctl recover
+cmp "$ROOT/mosdns/local-zones.txt" "$MOSDNS_DIR/local-zones.txt"
+cmp "$ROOT/mosdns/hosts-home.txt" "$MOSDNS_DIR/hosts-home.txt"
+cmp "$WORK/expected-ptr" "$ptr"
+[ "$(cat "$RESTART_COUNT")" = 0 ]
+[ ! -e "$pending" ]
+
+# Обрыв после публикации требует восстановления конфигурации и повторного перезапуска.
+if RESTART_SCENARIO=interrupt ctl aaaa block > "$WORK/interrupted-restart.log" 2>&1; then
+  fail "прерванный перезапуск вернул успех"
+fi
+cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
+[ -f "$pending/.restart" ]
+if RESTART_SCENARIO=fail-always ctl recover; then fail "ошибка перезапуска подтвердила откат"; fi
+cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$aaaa"
+cmp "$WORK/expected-ptr" "$ptr"
+[ -d "$pending" ]
+ctl recover
+[ "$(cat "$RESTART_COUNT")" = 3 ]
+[ ! -e "$pending" ]
+printf '0\n' > "$RESTART_COUNT"
 
 if TRIAL_SCENARIO=fail ctl lan on; then exit 1; fi
 cmp "$ROOT/mosdns/local-zones.txt" "$MOSDNS_DIR/local-zones.txt"

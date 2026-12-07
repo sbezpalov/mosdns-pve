@@ -1,6 +1,6 @@
 #!/bin/sh
 # mosdns-ctl — управление mosdns на VM: статус, перезагрузка конфигурации, переключатели.
-# Использование: mosdns-ctl {status|check|reload|gen-ptr|aaaa block|pass|lan on|off|querylog on|off|flush|test}
+# Использование: mosdns-ctl {status|check|reload|recover|gen-ptr|aaaa block|pass|lan on|off|querylog on|off|flush|test}
 set -eu
 
 openrc_runtime=/run/mosdns
@@ -12,6 +12,7 @@ fi
 
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
+confd=${MOSDNS_CONFD:-/etc/conf.d/mosdns}
 
 usage() {
   cat >&2 <<USAGE
@@ -19,6 +20,7 @@ usage() {
   status           версия, состояние сервиса, возраст списков, число записей
   check            пробный запуск текущей конфигурации на 127.0.0.1:$TRIAL_PORT
   reload           пересобрать PTR из hosts-home.txt, проверить конфигурацию, перезапустить
+  recover          откатить прерванное изменение файлов из снимка
   gen-ptr          только пересобрать generated/ptr-home.txt
   aaaa block|pass  отвечать на AAAA пустым NOERROR / пропускать AAAA (перезапуск)
   lan on|off       включить/выключить зону .lan (перезапуск)
@@ -74,12 +76,12 @@ check_conf() (
   trap 'exit 143' TERM
   copy_tree "$MOSDNS_DIR" "$work" || die "не удалось скопировать конфигурацию"
   MOSDNS_DIR="$work" gen_ptr || die "не удалось построить PTR для пробного запуска"
-  if trial_start "$work" 9>&-; then
+  if trial_start "$work"; then
     log "конфигурация корректна (пробный запуск успешен)"
     return 0
   fi
   return 1
-)
+) 6>&- 9>&-
 
 switch_aaaa() {
   case "${1:-}" in
@@ -104,18 +106,17 @@ switch_lan() {
 }
 
 switch_querylog() {
-  conf=${MOSDNS_CONFD:-/etc/conf.d/mosdns}
   case "${1:-}" in
     on)
-      if [ -e "$conf" ] && grep -q '^#\{0,1\}export MOSDNS_QUERY_LOG=' "$conf"; then
-        sed -i 's/^#\{0,1\}export MOSDNS_QUERY_LOG=.*/export MOSDNS_QUERY_LOG=1/' "$conf"
+      if [ -e "$confd" ] && grep -q '^#\{0,1\}export MOSDNS_QUERY_LOG=' "$confd"; then
+        sed -i 's/^#\{0,1\}export MOSDNS_QUERY_LOG=.*/export MOSDNS_QUERY_LOG=1/' "$confd"
       else
-        echo 'export MOSDNS_QUERY_LOG=1' >> "$conf"
+        echo 'export MOSDNS_QUERY_LOG=1' >> "$confd"
       fi
       log "журнал запросов включён: tail -f /var/log/mosdns/mosdns.log; не забудьте выключить (querylog off)" ;;
     off)
-      if [ -e "$conf" ]; then
-        sed -i 's/^export MOSDNS_QUERY_LOG=.*/#export MOSDNS_QUERY_LOG=1/' "$conf"
+      if [ -e "$confd" ]; then
+        sed -i 's/^export MOSDNS_QUERY_LOG=.*/#export MOSDNS_QUERY_LOG=1/' "$confd"
       fi
       log "журнал запросов выключен" ;;
     *) usage ;;
@@ -130,8 +131,12 @@ restart_service() {
 restart_checked() {
   check_conf || die "конфигурация не прошла проверку, сервис не перезапущен"
   gen_ptr
-  restart_attempted=1
-  restart_service || die "ошибка перезапуска"
+  if [ "${1:-}" = switch ]; then
+    : > "$kit_pending/.restart"
+    restart_pending_kit || die "ошибка перезапуска"
+  else
+    restart_service || die "ошибка перезапуска"
+  fi
   wait_for_config_dns 10 || die "служба не подтвердила готовность после перезапуска"
 }
 
@@ -143,6 +148,13 @@ publish_openrc_config() (
   chown root:mosdns "$stage/config.yaml" && chmod 0640 "$stage/config.yaml" || exit 1
   mv -fT "$stage/config.yaml" "$openrc_runtime/config.yaml"
 )
+
+publish_restored_openrc_config() {
+  publish_openrc_config || return 1
+  if [ -f "$kit_pending/.querylog" ]; then
+    : > "$openrc_runtime/querylog-restored"
+  fi
+}
 
 prepare_openrc() (
   stage=$(mktemp -d "$openrc_runtime/.launcher.XXXXXX")
@@ -156,7 +168,8 @@ prepare_openrc() (
     chmod 0600 "$stage/prepare-cache.py"
   fi
   recover_binary_before_start
-  recover_kit_before_start
+  rm -f -- "$openrc_runtime/querylog-restored"
+  recover_kit_before_start publish_restored_openrc_config
   recover_lists_before_start
   publish_openrc_config
   for file in mosdns-ctl common.sh; do
@@ -172,8 +185,24 @@ prepare_openrc() (
 run_openrc() {
   recover_binary_before_start
   # Без отката комплекта сохраняем конфигурацию, принятую при штатном запуске.
-  recover_kit_before_start publish_openrc_config
+  recover_kit_before_start publish_restored_openrc_config
   recover_lists_before_start
+  # supervise-daemon может унаследовать флаг журнала от неподтверждённого запуска.
+  if [ -f "$openrc_runtime/querylog-restored" ]; then
+    restored_querylog=$(
+      unset MOSDNS_QUERY_LOG
+      if [ -r "$confd" ]; then
+        # shellcheck disable=SC1090  # Конфигурацию этой службы также читает OpenRC.
+        . "$confd" >&2 || exit 1
+      fi
+      if [ "${MOSDNS_QUERY_LOG+x}" = x ]; then printf '%s.' "$MOSDNS_QUERY_LOG"; fi
+    )
+    if [ -n "$restored_querylog" ]; then
+      export MOSDNS_QUERY_LOG="${restored_querylog%.}"
+    else
+      unset MOSDNS_QUERY_LOG
+    fi
+  fi
   if [ -r "$openrc_runtime/prepare-cache.py" ]; then
     python3 -B "$openrc_runtime/prepare-cache.py" "$MOSDNS_DIR" "$openrc_runtime/config.yaml"
   else
@@ -202,48 +231,18 @@ apply_switch() (
   value=$2
   shift 2
   lock_maintenance "$MAINTENANCE_LOCK"
-  backup=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-ctl.XXXXXX")
-  modified=0
-  restart_attempted=0
+  try_lock_kit_publication || die "не удалось получить блокировку переключения"
+  backup=$(mktemp -d "$pending_root/.mosdns-ctl.XXXXXX")
+  publishing=0
   # shellcheck disable=SC2329  # Вызывается обработчиком EXIT.
   cleanup() {
     result=$?
     trap '' INT TERM
     trap - EXIT
-    if [ "$modified" -eq 1 ]; then
-      restored=1
-      for marker in "$backup"/path-*; do
-        [ -e "$marker" ] || continue
-        index=${marker##*-}
-        target=$(cat "$marker" && printf '.') || { restored=0; continue; }
-        target=${target%.}
-        if [ -e "$backup/$index" ] || [ -L "$backup/$index" ]; then
-          rdir=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }
-          if ! cp -fpP "$backup/$index" "$rdir/item" || ! mv -fT "$rdir/item" "$target"; then
-            rm -rf -- "$rdir"
-            restored=0
-            continue
-          fi
-          rmdir -- "$rdir" 2>/dev/null || rm -rf -- "$rdir"
-        else
-          rm -f -- "$target" || restored=0
-        fi
-      done
-      if [ "$restored" -eq 1 ]; then
-        log "прежняя конфигурация восстановлена"
-      else
-        log "ОШИБКА: не все файлы восстановлены; снимок в $backup"
-      fi
-      if [ "$restart_attempted" -eq 1 ]; then
-        if ! restart_service || ! wait_for_config_dns 10; then
-          log "ОШИБКА: конфигурация восстановлена, но сервис не подтвердил готовность"
-        fi
-      fi
-      if [ "$restored" -ne 1 ]; then
-        exit "${result:-1}"
-      fi
+    if [ "$publishing" -eq 1 ] && [ -d "$kit_pending" ]; then
+      rollback_pending_kit 1 || log "ОШИБКА: снимок сохранён в $kit_pending"
     fi
-    rm -rf -- "$backup"
+    if [ -n "$backup" ]; then rm -rf -- "$backup"; fi
     exit "$result"
   }
   trap cleanup EXIT
@@ -252,15 +251,18 @@ apply_switch() (
   index=0
   for target in "$@"; do
     index=$((index + 1))
-    printf '%s' "$target" > "$backup/path-$index"
-    if [ -e "$target" ] || [ -L "$target" ]; then
-      cp -pP "$target" "$backup/$index"
-    fi
+    save_snapshot_file "$backup" "$index" "$target" || die "не удалось создать резервную копию $target"
   done
-  modified=1
+  printf '%s\n' "$index" > "$backup/count"
+  : > "$backup/.switch"
+  if [ "$action" = switch_querylog ]; then : > "$backup/.querylog"; fi
+  publishing=1
+  mv -fT "$backup" "$kit_pending"
+  backup=
   "$action" "$value"
-  restart_checked
-  modified=0
+  restart_checked switch
+  retire_pending_kit || die "не удалось подтвердить переключение"
+  publishing=0
 )
 
 cmd=${1:-}
@@ -282,6 +284,15 @@ case "$cmd" in
   openrc-prepare) prepare_openrc ;;
   openrc-run) run_openrc ;;
   reload) lock_maintenance "$MAINTENANCE_LOCK"; restart_checked ;;
+  recover)
+    [ "$#" -eq 0 ] || usage
+    lock_maintenance "$MAINTENANCE_LOCK" upgrade
+    if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+      try_lock_kit_publication || die "не удалось получить блокировку восстановления"
+      if [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; then
+        rollback_pending_kit 1 || die "не удалось завершить откат, копия в $kit_pending"
+      fi
+    fi ;;
   aaaa)
     case "${1:-}" in block|pass) ;; *) usage ;; esac
     apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
@@ -290,7 +301,7 @@ case "$cmd" in
     apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
   querylog)
     case "${1:-}" in on|off) ;; *) usage ;; esac
-    apply_switch switch_querylog "$1" "${MOSDNS_CONFD:-/etc/conf.d/mosdns}" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    apply_switch switch_querylog "$1" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
   flush)
     need_cmd curl
     curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" && echo "кеш сброшен"

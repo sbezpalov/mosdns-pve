@@ -9,7 +9,8 @@ MOSDNS_LOG_DIR=${MOSDNS_LOG_DIR:-/var/log/mosdns}
 MOSDNS_SBIN_DIR=${MOSDNS_SBIN_DIR:-/usr/local/sbin}
 TRIAL_PORT=${TRIAL_PORT:-15353}
 MAINTENANCE_LOCK=${MAINTENANCE_LOCK:-/run/mosdns-maintenance.flock}
-kit_pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
+pending_root=${MOSDNS_PENDING_ROOT:-$MOSDNS_SBIN_DIR}
+kit_pending=$pending_root/.mosdns-upgrade.pending
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -31,6 +32,9 @@ lock_maintenance() {
   exec 9>>"$1"
   flock -n 9 || die "не удалось получить блокировку обслуживания ($1)"
   if [ "${2:-}" != upgrade ] && { [ -e "$kit_pending" ] || [ -L "$kit_pending" ]; }; then
+    if [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] && [ -f "$kit_pending/.switch" ]; then
+      die "прервано переключение конфигурации; запустите mosdns-ctl recover для восстановления"
+    fi
     die "прервано обновление комплекта; запустите mosdns-upgrade для восстановления"
   fi
 }
@@ -38,6 +42,16 @@ lock_maintenance() {
 try_lock_kit_publication() {
   exec 6>>"$kit_pending.flock" || return 1
   flock -n -E 75 6
+}
+
+# save_snapshot_file КАТАЛОГ НОМЕР ПУТЬ
+save_snapshot_file() {
+  printf '%s' "$3" > "$1/path-$2" || return 1
+  if [ -e "$3" ] || [ -L "$3" ]; then
+    cp -pP "$3" "$1/orig-$2"
+  else
+    : > "$1/absent-$2"
+  fi
 }
 
 restore_pending_kit() (
@@ -68,10 +82,33 @@ restore_pending_kit() (
 )
 
 retire_pending_kit() (
-  retired=$(mktemp -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.retired.XXXXXX") || exit 1
+  retired=$(mktemp -d "$pending_root/.mosdns-upgrade.retired.XXXXXX") || exit 1
   trap 'rm -rf -- "$retired"' EXIT
   mv -fT "$kit_pending" "$retired/snapshot"
 )
+
+restart_pending_kit() {
+  : > "$kit_pending/.restart-ready" || return 1
+  # shellcheck disable=SC2086
+  $RESTART_CMD 6>&- 9>&-
+}
+
+rollback_pending_kit() {
+  log "восстанавливаем прежние файлы"
+  if ! restore_pending_kit; then
+    log "ОШИБКА: не все файлы восстановлены; резервная копия в $kit_pending"
+    return 1
+  fi
+  log "прежние файлы восстановлены"
+  if [ "$1" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then
+    if ! restart_pending_kit || ! wait_for_config_dns 10; then
+      log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
+      return 1
+    fi
+    log "сервис перезапущен с прежней конфигурацией"
+  fi
+  retire_pending_kit
+}
 
 recover_kit_before_start() (
   [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
@@ -82,7 +119,7 @@ recover_kit_before_start() (
     0) ;;
     75)
       if [ -d "$kit_pending" ] && [ ! -f "$kit_pending/.restart-ready" ]; then
-        die "нельзя запустить mosdns во время обновления комплекта"
+        die "нельзя запустить mosdns во время изменения файлов конфигурации"
       fi
       exit 0 ;;
     *) die "не удалось проверить блокировку публикации комплекта" ;;
@@ -90,9 +127,9 @@ recover_kit_before_start() (
   [ -e "$kit_pending" ] || [ -L "$kit_pending" ] || exit 0
   # Вызывающий может обновить рабочую конфигурацию до удаления снимка.
   if ! restore_pending_kit || ! "$on_restore" || ! retire_pending_kit; then
-    die "не удалось восстановить файлы комплекта из $kit_pending"
+    die "не удалось восстановить файлы из $kit_pending"
   fi
-  log 'восстановлены файлы после прерванного обновления комплекта'
+  log 'восстановлены файлы после прерванного изменения'
 )
 
 try_lock_binary_publication() {

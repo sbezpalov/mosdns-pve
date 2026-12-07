@@ -82,6 +82,7 @@ ENV MOSDNS_DIR=/etc/mosdns \
     MOSDNS_STATE_DIR=/var/lib/mosdns \
     MOSDNS_LOG_DIR=/var/log/mosdns \
     MOSDNS_LIB=/usr/local/lib/mosdns/common.sh \
+    MOSDNS_PENDING_ROOT=/etc/mosdns \
     MOSDNS_SEED=/usr/local/share/mosdns-seed \
     RESTART_CMD=/usr/local/sbin/mosdns-restart \
     MAINTENANCE_LOCK=/run/mosdns/maintenance.flock \

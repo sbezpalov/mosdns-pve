@@ -282,6 +282,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Добавить локальное имя | править `/etc/mosdns/hosts-home.txt`, затем `mosdns-ctl reload` |
 | Включить зону `.lan` | `mosdns-ctl lan on` (и раскомментированные строки `#lan:` в `hosts-home.txt`) |
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
+| Восстановить файлы после прерванного переключения | `mosdns-ctl recover` |
 | Сбросить кеш | `mosdns-ctl flush` |
 | Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists`, журнал `logread \| grep mosdns-update-lists`) |
 | Добавить свой блок/RU-домен | `/etc/mosdns/extra-block.txt`, `/etc/mosdns/extra-ru.txt`, затем `mosdns-ctl reload` |
@@ -289,7 +290,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Сменить локальные резолверы | `/etc/mosdns/conf.d/forward-local.yaml`, затем `mosdns-ctl reload` |
 
 Команды `aaaa`, `lan` и `querylog` восстанавливают затронутые файлы, если проверка конфигурации,
-перезапуск или контрольный запрос завершаются ошибкой. Для ручных правок сохраняйте копию файлов перед редактированием.
+перезапуск или контрольный запрос завершаются ошибкой. Если процесс был принудительно завершён, OpenRC восстанавливает файлы перед повторным запуском службы. На работающем госте `mosdns-ctl recover` завершает откат сразу. Если перезапуск уже начался, команда также перезапускает службу с прежними файлами и сохраняет снимок до успешной проверки DNS. Для ручных правок сохраняйте копию файлов перед редактированием.
 
 Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`;
 читает категории v2fly из архива через Python 3 (до 32 МиБ после декомпрессии);

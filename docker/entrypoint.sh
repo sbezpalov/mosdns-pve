@@ -32,6 +32,7 @@ case "$interval" in
   *[!0-9]*) die "UPDATE_LISTS_INTERVAL должен быть числом секунд" ;;
 esac
 
+recover_kit_before_start
 /usr/local/sbin/mosdns-apply-params
 
 if [ -e /etc/mosdns/state ] && [ ! -L /etc/mosdns/state ]; then
@@ -119,6 +120,7 @@ fi
 printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 
 while :; do
+  recover_kit_before_start
   recover_lists_before_start
   cp "$MOSDNS_DIR/config.yaml" "$runtime_config"
   mosdns_api_loopback "$runtime_config" || die 'API mosdns должен слушать только 127.0.0.1:9099'

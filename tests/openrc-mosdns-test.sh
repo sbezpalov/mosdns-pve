@@ -147,3 +147,33 @@ rc-service -D mosdns restart
 wait_for_service "$pid"
 test ! -e /var/lib/mosdns/cache-routes.sha256
 printf 'OpenRC восстанавливает списки, бинарник и конфигурацию перед повторным запуском\n'
+
+# После отката журнал должен выключиться и при последующих автоперезапусках.
+confd=/etc/conf.d/mosdns
+logfile=/var/log/mosdns/mosdns.log
+exec 6>"$kit_pending.flock"
+flock -n 6
+mkdir -m 0700 "$kit_pending"
+printf '1\n' > "$kit_pending/count"
+printf '%s' "$confd" > "$kit_pending/path-1"
+printf '#export MOSDNS_QUERY_LOG=1\n' > "$kit_pending/orig-1"
+printf 'export MOSDNS_QUERY_LOG=1\n' > "$confd"
+touch "$kit_pending/.switch" "$kit_pending/.querylog" "$kit_pending/.restart" "$kit_pending/.restart-ready"
+rc-service -D mosdns restart 6>&-
+wait_for_service "$pid"
+dig -r +time=1 +tries=1 @127.0.0.1 before-querylog-rollback.home.arpa A >/dev/null
+grep -Fq 'before-querylog-rollback.home.arpa' "$logfile"
+flock -u 6
+exec 6>&-
+for attempt in 1 2; do
+  kill -TERM "$pid"
+  wait_for_service "$pid"
+  [ ! -e "$kit_pending" ]
+  grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$confd"
+  dig -r +time=1 +tries=1 @127.0.0.1 "after-querylog-rollback-$attempt.home.arpa" A >/dev/null
+  if grep -Fq "after-querylog-rollback-$attempt.home.arpa" "$logfile"; then
+    printf 'OpenRC сохранил флаг журнала после отката\n' >&2
+    exit 1
+  fi
+done
+printf 'OpenRC выключает неподтверждённый журнал после отката и автоперезапуска\n'
