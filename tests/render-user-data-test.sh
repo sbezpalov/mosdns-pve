@@ -43,6 +43,7 @@ case "$1" in
     fi
     [ "${MOCK_CLONE_FAILURE:-0}" = 0 ] ;;
   create) [ "${MOCK_VM_CREATE_FAILURE:-0}" = 0 ] ;;
+  start) [ "${MOCK_VM_START_FAILURE:-0}" = 0 ] ;;
   set)
     if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi ;;
   template) ;;
@@ -156,6 +157,7 @@ for failure in MOCK_VM_CREATE_FAILURE MOCK_TEMPLATE_CONFIG_FAILURE; do
 done
 
 deploy
+grep -Eq -- '^qm set 153 .*--onboot 1' "$MOCK_PVE_CALLS" || fail "настроенный клон без --start не добавлен в автозапуск"
 grep -Fq -- '--net0 virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=20' "$MOCK_PVE_CALLS" \
   || fail "VLAN из файла должен сохранять остальные параметры интерфейса"
 grep -Fq -- "- '$KEY'" "$snippet" || fail "SSH-ключ должен быть одним YAML-скаляром без комментария"
@@ -209,6 +211,30 @@ printf 'snapshot.home.arpa 198.51.100.8\n' > "$WORK/snapshot-hosts"
 MOCK_CLONE_HOSTS="$WORK/snapshot-hosts" deploy --hosts-file "$WORK/snapshot-hosts"
 grep -Fxq 'snapshot.home.arpa 198.51.100.8' <<< "$(extract /etc/mosdns/hosts-home.txt)" \
   || fail "в клон попал изменившийся после подготовки список хостов"
+
+: > "$MOCK_PVE_CALLS"
+if MOCK_VM_START_FAILURE=1 deploy --start > "$WORK/start-failure.log" 2>&1; then
+  fail "сбой qm start остался незамеченным"
+fi
+if grep -Eq -- '^qm set 153 .*--onboot 1' "$MOCK_PVE_CALLS"; then
+  fail "клон попал в автозапуск до первого успешного старта"
+fi
+grep -Fxq 'qm set 153 --onboot 0' "$MOCK_PVE_CALLS" || fail "клон мог унаследовать автозапуск шаблона"
+
+: > "$MOCK_PVE_CALLS"
+deploy --start
+awk '/^qm set 153 --onboot 0$/ { off = NR }
+     /^qm start 153$/ { start = NR }
+     /^qm set 153 --onboot 1$/ { on = NR }
+     END { exit !(off && off < start && start < on) }' "$MOCK_PVE_CALLS" \
+  || fail "неверный порядок отключения автозапуска, старта и включения автозапуска"
+
+: > "$MOCK_PVE_CALLS"
+deploy --start --defer-onboot
+grep -Fxq 'qm start 153' "$MOCK_PVE_CALLS" || fail "клон с отложенным автозапуском не запущен"
+if grep -Eq -- '^qm set 153 .*--onboot 1' "$MOCK_PVE_CALLS"; then
+  fail "флаг --defer-onboot не оставил автозапуск выключенным"
+fi
 
 (
   export PVE_KIT_ROOT=$ROOT

@@ -14,6 +14,7 @@
 #   --ip --cidr --gw --nameserver --bridge --vlan --ssh-key-file --mosdns-version
 #   --local-dns "IP IP" --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --params FILE
 #   --start             запустить VM после создания
+#   --defer-onboot      оставить автозапуск выключенным для последующей проверки VM
 #   --dry-run           только показать команды qm
 set -euo pipefail
 
@@ -27,12 +28,14 @@ NEW_VMID=
 VM_NAME=mosdns
 TARGET_STORAGE=
 START=0
+DEFER_ONBOOT=0
 HOSTNAME_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --start) START=1; shift ;;
+    --defer-onboot) DEFER_ONBOOT=1; shift ;;
     --template) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; TEMPLATE_ID=$2; shift 2 ;;
     --vmid) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; NEW_VMID=$2; shift 2 ;;
     --name) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; VM_NAME=$2; shift 2 ;;
@@ -86,6 +89,7 @@ msg "клонирование шаблона $TEMPLATE_ID -> $NEW_VMID"
 clone_args=(qm clone "$TEMPLATE_ID" "$NEW_VMID" --name "$VM_NAME" --full 1)
 [ -z "$TARGET_STORAGE" ] || clone_args+=(--storage "$TARGET_STORAGE")
 run "${clone_args[@]}"
+run qm set "$NEW_VMID" --onboot 0
 
 if [ "$DRY_RUN" != 1 ]; then
   msg "user-data для VM $NEW_VMID ($VM_HOSTNAME, $VM_IP/$VM_CIDR)"
@@ -96,7 +100,7 @@ clone_settings=(
   --cicustom "user=$SNIPPET_STORAGE:snippets/$SNIPPET_NAME"
   --ipconfig0 "ip=$VM_IP/$VM_CIDR,gw=$GATEWAY"
   --nameserver "$VM_NAMESERVER"
-  --onboot 1 --startup "order=1,up=30"
+  --startup "order=1,up=30"
 )
 if [ -n "$SEARCH_DOMAIN" ]; then
   clone_settings+=(--searchdomain "$SEARCH_DOMAIN")
@@ -129,6 +133,9 @@ run qm set "$NEW_VMID" "${clone_settings[@]}"
 if [ "$START" = 1 ]; then
   run qm start "$NEW_VMID"
   [ "$DRY_RUN" = 1 ] || msg "VM $NEW_VMID запущена; первичная настройка работает внутри VM"
+fi
+if [ "$DEFER_ONBOOT" = 0 ]; then
+  run qm set "$NEW_VMID" --onboot 1
 fi
 
 [ "$DRY_RUN" != 1 ] || exit 0

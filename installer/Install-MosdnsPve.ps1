@@ -633,7 +633,7 @@ function Show-Plan {
     return
   }
   $idLabel = 'VMID'
-  $commands = "build-template.sh; deploy-clone.sh --vmid $($cfg['Vmid']) --start"
+  $commands = "build-template.sh, deploy-clone.sh --vmid $($cfg['Vmid']) --start --defer-onboot, qm set $($cfg['Vmid']) --onboot 1 после проверок"
   $net = "virtio, мост $($cfg['Bridge'])"
   if ($cfg['Mode'] -eq 'Lxc') {
     $idLabel = 'CTID'
@@ -1207,7 +1207,7 @@ function Invoke-VmProvision {
     Add-Check -Name 'Шаблон' -Value $cfg['TemplateVmid'] -Status 'OK'
   }
   $name = $cfg['Hostname']
-  $deploy = "./deploy-clone.sh --template '$($cfg['TemplateVmid'])' --vmid '$($cfg['Vmid'])' --target-storage '$($cfg['Storage'])' --name '$name' --hostname '$name' --ip '$($cfg['Ip'])' --cidr '$($cfg['Cidr'])' --gw '$($cfg['Gateway'])' --start"
+  $deploy = "./deploy-clone.sh --template '$($cfg['TemplateVmid'])' --vmid '$($cfg['Vmid'])' --target-storage '$($cfg['Storage'])' --name '$name' --hostname '$name' --ip '$($cfg['Ip'])' --cidr '$($cfg['Cidr'])' --gw '$($cfg['Gateway'])' --start --defer-onboot"
   Write-InstallerLine "Запуск deploy-clone.sh для VMID $($cfg['Vmid'])."
   Invoke-NodeCommand -Body $deploy -WorkingDirectory $dir -TimeoutSec 600 -Live | Out-Null
   Add-Check -Name 'VMID' -Value $cfg['Vmid'] -Status 'OK'
@@ -1797,6 +1797,8 @@ function Invoke-Install {
     Invoke-ServiceCheck -Kind 'vm'
     Invoke-ApiCheck -Kind 'vm'
     Invoke-NameLookup -Kind 'vm' -Address $address -NetMode 'virtio'
+    Invoke-NodeCommand -Body "qm set '$($cfg['Vmid'])' --onboot 1" | Out-Null
+    Add-Check -Name 'Автозапуск VM' -Value 'включён' -Status 'OK'
   }
   else {
     $net = Invoke-LxcProvision

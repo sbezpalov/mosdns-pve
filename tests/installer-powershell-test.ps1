@@ -77,6 +77,66 @@ try {
     }
   }
 
+  & {
+    foreach ($name in @('Invoke-Install', 'Invoke-VmProvision')) {
+      $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+      }, $false)
+      if ($null -eq $definition) { throw "Missing installer function $name" }
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Resolve-InstallerSetting { }
+    function Initialize-Transport { }
+    function Connect-Node { }
+    function Assert-NodeReady { }
+    function Initialize-StageDirectory { }
+    function Copy-KitToStage { }
+    function Send-StageToNode { }
+    function Write-InstallerLine { }
+    function Add-Check { }
+    function Wait-GuestAgent { }
+    function Invoke-CloudInitWait { }
+    function Get-VmAddress { return '192.0.2.53' }
+    function Invoke-ServiceCheck { }
+    function Invoke-ApiCheck { }
+    function Invoke-NameLookup {
+      $steps.Add('dns-check')
+      if ($dnsFails) { throw 'Fixture DNS check failed' }
+    }
+    function Invoke-NodeCommand {
+      param([string]$Body, [switch]$Live)
+      $steps.Add($Body)
+      return [pscustomobject]@{ Stdout = 'absent'; ExitCode = 0 }
+    }
+    $DryRun = $false
+    $script:RemoteFinal = '/fixture'
+    $script:Cfg = @{
+      Mode = 'Vm'; Vmid = 153; TemplateVmid = 9053; Hostname = 'mosdns'; Storage = 'local-lvm'
+      Ip = '192.0.2.53'; Cidr = 24; Gateway = '192.0.2.1'
+    }
+    $enableOnboot = "qm set '153' --onboot 1"
+    foreach ($dnsFails in @($true, $false)) {
+      $steps = [System.Collections.Generic.List[string]]::new()
+      try {
+        Invoke-Install
+        if ($dnsFails) { throw 'VM install accepted failed DNS' }
+      }
+      catch {
+        if (-not $dnsFails -or $_.Exception.Message -ne 'Fixture DNS check failed') { throw }
+      }
+      $clone = @($steps | Where-Object { $_ -like './deploy-clone.sh *' })
+      if ($clone.Count -ne 1 -or $clone[0] -notmatch ' --start --defer-onboot$') {
+        throw 'VM installer must launch the clone with automatic startup deferred'
+      }
+      $onbootIndex = $steps.IndexOf($enableOnboot)
+      if ($dnsFails -and $onbootIndex -ge 0) { throw 'Failed VM entered automatic startup' }
+      if (-not $dnsFails -and $onbootIndex -le $steps.IndexOf('dns-check')) {
+        throw 'Automatic startup must be enabled after successful DNS checks'
+      }
+    }
+  }
+
   & (Join-Path $PSScriptRoot 'installer-staging-test.ps1')
   Write-Output "Installer smoke passed on PowerShell $($PSVersionTable.PSVersion)"
 }
