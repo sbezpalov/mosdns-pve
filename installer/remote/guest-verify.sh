@@ -65,11 +65,10 @@ fi
 printf 'service=%s\n' "$svc"
 
 api_status=fail
-if command -v curl >/dev/null 2>&1; then
-  api_out=$(curl -fsS --max-time 5 --noproxy '*' "$API_URL" 2>/dev/null || true)
-  if printf '%s\n' "$api_out" | grep -Eq 'mosdns|# HELP|# TYPE'; then
-    api_status=ok
-  fi
+if command -v curl >/dev/null 2>&1 &&
+  api_out=$(curl -fsS --max-time 5 --noproxy '*' "$API_URL" 2>/dev/null) &&
+  printf '%s\n' "$api_out" | grep -Eq '^mosdns_[A-Za-z0-9_:]+([{]|[[:space:]])'; then
+  api_status=ok
 fi
 printf 'api=%s\n' "$api_status"
 printf 'probe_host=%s\n' "$probe_host"

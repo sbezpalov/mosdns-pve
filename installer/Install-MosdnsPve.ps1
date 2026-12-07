@@ -1311,11 +1311,11 @@ function Invoke-ApiCheck {
     $parsed = ConvertFrom-LooseJson $raw.Stdout
     $code = Get-Note $parsed 'exitcode'
     $out = [string](Get-Note $parsed 'out-data')
-    $ok = ($null -ne $code -and [int]$code -eq 0 -and $out -match 'mosdns|# HELP|# TYPE')
+    $ok = ($raw.ExitCode -eq 0 -and $null -ne $code -and [int]$code -eq 0 -and $out.Trim() -ceq 'mosdns_metrics=ok')
   }
   else {
     $raw = Invoke-NodeCommand -Body "sh ./remote/lxc-query.sh api '$id'" -WorkingDirectory $script:RemoteFinal -TimeoutSec 60 -AllowFail
-    $ok = ($raw.ExitCode -eq 0 -and $raw.Stdout -match 'mosdns|# HELP|# TYPE')
+    $ok = ($raw.ExitCode -eq 0 -and ([string]$raw.Stdout).Trim() -ceq 'mosdns_metrics=ok')
   }
   $status = 'ОШИБКА'
   if ($ok) { $status = 'OK' }

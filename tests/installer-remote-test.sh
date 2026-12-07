@@ -243,7 +243,16 @@ pve_bin=$WORK/pve-bin
 mkdir -p "$pve_bin"
 cat > "$pve_bin/curl" <<'SH'
 #!/bin/sh
-exit 7
+case "${MOCK_API_BODY:-offline}" in
+  unrelated) printf '# HELP sample_counter A counter\nsample_counter 1\n' ;;
+  mosdns)
+    i=0
+    while [ "$i" -lt 40 ]; do printf 'other_metric_%s 1\n' "$i"; i=$((i + 1)); done
+    printf 'mosdns_cache_query_total 1\n'
+    ;;
+  *) exit 7 ;;
+esac
+printf '%s\n' "$*" > "$MOCK_API_CALLS"
 SH
 cat > "$pve_bin/qm" <<SH
 #!/bin/sh
@@ -272,19 +281,35 @@ exit 2
 SH
 chmod +x "$pve_bin/"*
 
-exists_out=$(PATH="$pve_bin:$PATH" sh "$ROOT/installer/remote/qm-query.sh" exists 153)
+# shellcheck disable=SC2329  # Подстановки используются в дочернем Bash.
+node_query() (
+  local script=$1
+  shift
+  qm() { "$pve_bin/qm" "$@"; }
+  pct() { "$pve_bin/pct" "$@"; }
+  export pve_bin MOCK_API_CALLS="$WORK/api-calls"
+  export -f qm pct
+  bash "$ROOT/installer/remote/$script-query.sh" "$@"
+)
+
+exists_out=$(node_query qm exists 153)
 [ "$exists_out" = "ct" ] || fail "qm-query exists не обнаружил занятый LXC CTID: '$exists_out'"
 
-if PATH="$pve_bin:$PATH" sh "$ROOT/installer/remote/qm-query.sh" api 153 >/dev/null 2>&1; then
-  fail "qm-query api скрыл ошибку curl"
-fi
-if PATH="$pve_bin:$PATH" sh "$ROOT/installer/remote/lxc-query.sh" api 153 >/dev/null 2>&1; then
-  fail "lxc-query api скрыл ошибку curl"
-fi
-if sh "$ROOT/installer/remote/qm-query.sh" dns 153 -bad 10.10.10.53 >/dev/null 2>&1; then
+for query in qm lxc; do
+  if node_query "$query" api 153 >/dev/null 2>&1; then
+    fail "$query-query api скрыл ошибку curl"
+  fi
+  if MOCK_API_BODY=unrelated node_query "$query" api 153 >/dev/null 2>&1; then
+    fail "$query-query api принял метрики другой службы"
+  fi
+  out=$(MOCK_API_BODY=mosdns node_query "$query" api 153)
+  [ "$out" = mosdns_metrics=ok ] || fail "$query-query api пропустил метрику mosdns в конце ответа"
+  grep -Fq -- '--noproxy *' "$WORK/api-calls" || fail "$query-query api не отключил прокси"
+done
+if node_query qm dns 153 -bad 10.10.10.53 >/dev/null 2>&1; then
   fail "qm-query dns принял имя с дефисом"
 fi
-if sh "$ROOT/installer/remote/lxc-query.sh" dns 153 wb.home.arpa 1.2.3.4. >/dev/null 2>&1; then
+if node_query lxc dns 153 wb.home.arpa 1.2.3.4. >/dev/null 2>&1; then
   fail "lxc-query dns принял плохой IP"
 fi
 
@@ -452,7 +477,11 @@ printf ' * status: started\n'
 SH
 cat > "$verify_bin/curl" <<'SH'
 #!/bin/sh
-printf '# HELP mosdns_up up\nmosdns_up 1\n'
+case "${MOCK_API_BODY:-mosdns}" in
+  mosdns) printf 'mosdns_cache_query_total 1\n' ;;
+  unrelated) printf '# TYPE other_metric gauge\nother_metric 1\n' ;;
+  partial) printf 'mosdns_cache_query_total 1\n'; exit 18 ;;
+esac
 SH
 cat > "$verify_bin/dig" <<'SH'
 #!/bin/sh
@@ -495,6 +524,11 @@ printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify: нет a
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NXDOMAIN' || fail "guest-verify: нет dns_local_status=NXDOMAIN"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify: нет dns_external_status=NOERROR"
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_answer=93.184.216.34' || fail "guest-verify: нет dns_external_answer"
+
+for fixture in unrelated partial; do
+  verify_out=$(MOCK_API_BODY="$fixture" MOSDNS_LIB="$ROOT/vm/common.sh" verify_guest)
+  printf '%s\n' "$verify_out" | grep -Fxq 'api=fail' || fail "guest-verify принял ответ $fixture"
+done
 
 cat > "$verify_bin/curl" <<'SH'
 #!/bin/sh

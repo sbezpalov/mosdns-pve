@@ -40,7 +40,11 @@ case "$cmd" in
     ;;
   api)
     # shellcheck disable=SC2016  # подстановки выполняет sh внутри контейнера, а не локальный shell
-    pct exec "$ctid" -- sh -c 'out=$(curl -fsS --max-time 5 http://127.0.0.1:9099/metrics) || exit 1; printf "%s" "$out" | head -c 400'
+    pct exec "$ctid" -- sh -c '
+      out=$(curl -fsS --proto "=http" --max-time 5 --noproxy "*" http://127.0.0.1:9099/metrics) || exit 1
+      printf "%s\n" "$out" | grep -Eq "^mosdns_[A-Za-z0-9_:]+([{]|[[:space:]])" || exit 1
+      printf "mosdns_metrics=ok\n"
+    '
     ;;
   dns)
     qname=${3:-}

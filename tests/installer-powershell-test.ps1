@@ -9,7 +9,7 @@ if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes
   throw 'Install-MosdnsPve.ps1 must keep UTF-8 BOM for Windows PowerShell 5.1'
 }
 $parseErrors = $null
-[void][System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$parseErrors)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$parseErrors)
 if ($parseErrors) { throw ($parseErrors | Out-String) }
 
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('mosdns installer test ' + [guid]::NewGuid().ToString('N'))
@@ -43,6 +43,39 @@ try {
   if ($hash -eq $badHash) { $badHash = '1' * 64 }
   & $installer -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $archive -KitSha256 $badHash
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on mismatched -KitSha256' }
+
+  & {
+    foreach ($name in @('Invoke-ApiCheck', 'ConvertFrom-LooseJson', 'Get-Note')) {
+      $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+      }, $false)
+      if ($null -eq $definition) { throw "Missing installer function $name" }
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Invoke-NodeCommand { return $script:ApiFixtureReply }
+    function Add-Check { }
+    $script:Cfg = @{ Vmid = 153 }
+    $script:RemoteFinal = '/fixture'
+    $apiCases = @(
+      @{ Payload = "mosdns_metrics=ok`n"; Transport = 0; Expected = $true },
+      @{ Payload = "# HELP sample_counter A counter`nsample_counter 1`n"; Transport = 0; Expected = $false },
+      @{ Payload = "mosdns_metrics=ok`n"; Transport = 1; Expected = $false }
+    )
+    foreach ($kind in @('vm', 'lxc')) {
+      foreach ($case in $apiCases) {
+        $stdout = $case.Payload
+        if ($kind -eq 'vm') {
+          $stdout = @{ exitcode = 0; 'out-data' = $stdout } | ConvertTo-Json -Compress
+        }
+        $script:ApiFixtureReply = [pscustomobject]@{ ExitCode = $case.Transport; Stdout = $stdout }
+        $accepted = $true
+        try { Invoke-ApiCheck -Kind $kind }
+        catch { $accepted = $false }
+        if ($accepted -ne $case.Expected) { throw "Unexpected API validation result for $kind" }
+      }
+    }
+  }
 
   & (Join-Path $PSScriptRoot 'installer-staging-test.ps1')
   Write-Output "Installer smoke passed on PowerShell $($PSVersionTable.PSVersion)"
