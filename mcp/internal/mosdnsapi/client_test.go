@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,15 +35,55 @@ func TestMetricsAndReady(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	client := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	body, err := client.Metrics(context.Background())
+	samples, err := client.Metrics(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "mosdns_cache_hit_total") {
-		t.Fatalf("тело %s", body)
+	if len(samples) != 1 || samples[0].Name != "mosdns_cache_hit_total" || samples[0].Value != 1 {
+		t.Fatalf("неожиданные метрики: %+v", samples)
 	}
 	if err := client.Ready(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMetricsRejectsResponsesWithoutMosdnsSeries(t *testing.T) {
+	for name, body := range map[string]string{
+		"comments":  "# HELP mosdns_cache_hit_total cache hits\n",
+		"unrelated": "# HELP process_open_fds open files\nprocess_open_fds 10\n",
+		"label":     "app_state{name=\"mosdns_up\"} 1\n",
+		"malformed": "mosdns_cache_hit_total invalid\n",
+		"bad name":  "mosdns_cache-hits 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+			client := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+			if _, err := client.Metrics(context.Background()); err == nil {
+				t.Fatal("ответ без ряда mosdns принят")
+			}
+		})
+	}
+}
+
+func TestReadyWaitsForMosdnsSeries(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			_, _ = w.Write([]byte("# HELP process_open_fds open files\nprocess_open_fds 10\n"))
+			return
+		}
+		_, _ = w.Write([]byte("mosdns_cache_hit_total{tag=\"cache_main\"} 0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	client := &Client{BaseURL: srv.URL, HTTP: srv.Client(), ReadyFor: 2 * time.Second}
+	if err := client.Ready(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("готовность подтверждена после %d запросов, ожидалось два", got)
 	}
 }
 

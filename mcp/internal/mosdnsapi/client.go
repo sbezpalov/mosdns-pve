@@ -3,14 +3,18 @@
 package mosdnsapi
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
 )
 
 // Client ходит только на loopback и только за /metrics.
@@ -30,6 +34,8 @@ var defaultMetricsClient = &http.Client{
 		return http.ErrUseLastResponse
 	},
 }
+
+var mosdnsMetricName = regexp.MustCompile(`^mosdns_[A-Za-z0-9_:]+$`)
 
 // ParseBase принимает адрес вида http://127.0.0.1:9099.
 // Другой хост отклоняется: у API нет авторизации.
@@ -51,8 +57,8 @@ func ParseBase(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-// Metrics выполняет GET /metrics.
-func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
+// Metrics выполняет GET /metrics и проверяет, что ответ содержит ряд mosdns.
+func (c *Client) Metrics(ctx context.Context) ([]metrics.Sample, error) {
 	if c == nil || c.BaseURL == "" {
 		return nil, fmt.Errorf("адрес API mosdns не задан")
 	}
@@ -84,10 +90,16 @@ func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET /metrics вернул %s", resp.Status)
 	}
-	if !strings.Contains(string(body), "mosdns_") && !strings.Contains(string(body), "# HELP") {
-		return nil, fmt.Errorf("ответ /metrics не похож на Prometheus")
+	samples, err := metrics.Parse(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("разбор /metrics: %w", err)
 	}
-	return body, nil
+	for _, sample := range samples {
+		if mosdnsMetricName.MatchString(sample.Name) {
+			return samples, nil
+		}
+	}
+	return nil, fmt.Errorf("ответ /metrics не содержит рядов mosdns")
 }
 
 // Ready повторяет GET /metrics, пока служба не ответит или не выйдет срок.

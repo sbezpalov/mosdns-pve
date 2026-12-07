@@ -490,11 +490,7 @@ func (s *Service) Metrics(ctx context.Context) (metrics.Summary, error) {
 	if s.API == nil {
 		return metrics.Summary{}, fmt.Errorf("адрес API mosdns не задан")
 	}
-	body, err := s.API.Metrics(ctx)
-	if err != nil {
-		return metrics.Summary{}, err
-	}
-	samples, err := metrics.Parse(strings.NewReader(string(body)))
+	samples, err := s.API.Metrics(ctx)
 	if err != nil {
 		return metrics.Summary{}, err
 	}

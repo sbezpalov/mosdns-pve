@@ -353,7 +353,7 @@ func TestReloadRestoresFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	metricsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = ioWrite(w, "# HELP mosdns_up up\n")
+		_, _ = ioWrite(w, "mosdns_cache_hit_total{tag=\"cache_main\"} 0\n")
 	}))
 	t.Cleanup(metricsSrv.Close)
 	attempts := 0
@@ -415,7 +415,7 @@ func TestReloadRestoresLastGoodAndConcurrentSetRule(t *testing.T) {
 		}
 	}
 	metricsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = ioWrite(w, "# HELP mosdns_up up\n")
+		_, _ = ioWrite(w, "mosdns_cache_hit_total{tag=\"cache_main\"} 0\n")
 	}))
 	t.Cleanup(metricsSrv.Close)
 
