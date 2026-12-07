@@ -65,6 +65,8 @@ $script:UploadPath = ''
 $script:RemoteFinal = ''
 $script:RemotePromoted = $false
 $script:UploadCreated = $false
+$script:Transport = ''
+$script:OpenSshAsksPassword = $false
 $script:Cfg = @{}
 $script:Bound = @{}
 foreach ($boundName in @($PSBoundParameters.Keys)) {
@@ -213,8 +215,9 @@ function Read-ExampleDefault {
     ENABLE_LAN_ZONE = 'no'
     HOSTS_FILE      = ''
     ALPINE_BRANCH   = 'latest-stable'
-    ALPINE_ARCH     = 'x86_64'
-    WORKDIR         = '/var/tmp/mosdns-pve'
+    ALPINE_ARCH          = 'x86_64'
+    WORKDIR              = '/var/tmp/mosdns-pve'
+    INSTALL_ZABBIX_AGENT = 'no'
   }
   $path = Join-Path $script:RepoRoot 'params.env.example'
   if (-not (Test-Path -LiteralPath $path)) { return $fallback }
@@ -543,6 +546,9 @@ function Resolve-InstallerSetting {
   if ($defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -and -not [string]::IsNullOrWhiteSpace([string]$defaults['INSTALL_ZABBIX_AGENT'])) {
     $installZabbix = [string]$defaults['INSTALL_ZABBIX_AGENT']
   }
+  if ($installZabbix -notin @('yes', 'no')) {
+    throw 'INSTALL_ZABBIX_AGENT в params.env.example должен быть yes или no.'
+  }
   $script:Cfg = @{
     Mode          = $modeValue
     PveHost       = $hostValue
@@ -841,10 +847,12 @@ function Invoke-OpenSshProcess {
       throw [TimeoutException]::new($timeoutMessage)
     }
     $readTasks = @($outTask, $errTask).Where({ $null -ne $_ })
-    $remaining = $timeoutMs - $timer.ElapsedMilliseconds
-    if ($remaining -le 0 -or ($readTasks.Count -gt 0 -and
-        -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$readTasks, [int]$remaining))) {
-      throw [TimeoutException]::new($timeoutMessage)
+    if ($readTasks.Count -gt 0) {
+      $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+      if ($remaining -le 0 -or
+          -not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$readTasks, [int]$remaining)) {
+        throw [TimeoutException]::new($timeoutMessage)
+      }
     }
     if (-not $Live) {
       if ($null -ne $outTask) { $stdout = $outTask.Result }

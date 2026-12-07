@@ -12,9 +12,9 @@ if [ "$(id -u)" -eq 0 ]; then
     # Без CAP_DAC_READ_SEARCH root не может спуститься в каталог 0700 другого UID:
     # временно передаём такие каталоги root, чтобы основной проход перенёс дерево целиком.
     find /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns \
-      -type d -user mosdns ! -perm -0005 -prune -o \
-      -type d ! -user root ! -user mosdns ! -perm -0005 -perm -0500 -prune -print0 -o \
-      -type d ! -user root ! -perm -0005 -prune -o \
+      -type d -user mosdns \( ! -perm -0005 -o \( -group root ! -perm -0050 \) \) -prune -o \
+      -type d ! -user root ! -user mosdns \( ! -perm -0005 -o \( -group root ! -perm -0050 \) \) -perm -0500 -prune -print0 -o \
+      -type d ! -user root \( ! -perm -0005 -o \( -group root ! -perm -0050 \) \) -prune -o \
       -type d -user root ! -perm -0500 -prune > "$foreign"
     [ -s "$foreign" ] || break
     xargs -0 -r chown -h -- root:root < "$foreign"
@@ -22,8 +22,8 @@ if [ "$(id -u)" -eq 0 ]; then
   done
   # Закрытые каталоги пользователя mosdns, например остатки обновления списков, уже принадлежат службе.
   find /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns \
-    -type d -user mosdns ! -perm -0005 -prune -o \
-    -type d ! -user root ! -perm -0005 -prune -print0 -o \
+    -type d -user mosdns \( ! -perm -0005 -o \( -group root ! -perm -0050 \) \) -prune -o \
+    -type d ! -user root \( ! -perm -0005 -o \( -group root ! -perm -0050 \) \) -prune -print0 -o \
     -type d -user root ! -perm -0500 -prune -print0 -o \
     \( ! -user mosdns -o ! -group mosdns \) -print0 > "$owners"
   # Сначала передаём файлы, затем родительские каталоги, которые после chown могут стать закрытыми для root.

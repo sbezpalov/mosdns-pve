@@ -82,11 +82,23 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 		if len(matches) == 0 {
 			return "", fmt.Errorf("имя %s не найдено", checkedName)
 		}
-		first := matches[0]
-		parsed, _ := parseHostLine(lines[first])
-		lines[first] = formatHostLine(parsed.name, []string{checkedIP}, parsed.disabled, parsed.comment)
+		chosen := matches[0]
+		for _, idx := range matches {
+			if p, ok := parseHostLine(lines[idx]); ok && !p.disabled {
+				chosen = idx
+				break
+			}
+		}
+		parsed, _ := parseHostLine(lines[chosen])
+		lines[chosen] = formatHostLine(parsed.name, []string{checkedIP}, parsed.disabled, parsed.comment)
 		if len(matches) > 1 {
-			lines = filterOutLines(lines, matches[1:])
+			drop := make([]int, 0, len(matches)-1)
+			for _, idx := range matches {
+				if idx != chosen {
+					drop = append(drop, idx)
+				}
+			}
+			lines = filterOutLines(lines, drop)
 		}
 	case "delete":
 		if len(matches) == 0 {

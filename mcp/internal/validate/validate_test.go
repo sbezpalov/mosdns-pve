@@ -73,6 +73,8 @@ func TestUpstreamAndListen(t *testing.T) {
 		{"dot", "tls://user@dns.quad9.net"},
 		{"dot", "tls://dns.quad9.net\n"},
 		{"dot", "tls://dns.quad9.net:99999"},
+		{"dot", "tls://dns.quad9.net:+853"},
+		{"dot", "tls://999.999.999.999"},
 		{"dot", "tls://::1"},
 		{"dot", "tls://[1.1.1.1]"},
 		{"dot", "tls://[1.1.1.1]:853"},

@@ -99,18 +99,20 @@ write_env() {
   data=$(data_root)
   # shellcheck disable=SC2034  # Значения читаются по имени ключа в цикле ниже.
   MOSDNS_CONFIG_DIR=$data/config MOSDNS_LISTS_DIR=$data/lists MOSDNS_CACHE_DIR=$data/cache
-  umask 077
-  for key in VM_IP VM_CIDR GATEWAY VM_NAMESERVER LOCAL_DNS PTR_NETS BLOCK_AAAA ENABLE_LAN_ZONE \
-    MOSDNS_APPLY_PARAMS UPDATE_LISTS_INTERVAL DOCKER_PARENT DOCKER_SUBNET DOCKER_IP_RANGE \
-    DOCKER_PUBLISH_IP DOCKER_NETWORK MOSDNS_CONFIG_DIR MOSDNS_LISTS_DIR MOSDNS_CACHE_DIR; do
-    value=${!key}
-    case "$value" in
-      *\\*) fail "параметр $key содержит обратную косую черту" ;;
-      *$'\n'*|*$'\r'*) fail "параметр $key содержит перевод строки" ;;
-    esac
-    # Compose интерполирует значения в двойных кавычках, одинарные сохраняют знак доллара.
-    printf "%s='%s'\n" "$key" "${value//\'/\\\'}"
-  done > "$dest"
+  (
+    umask 077
+    for key in VM_IP VM_CIDR GATEWAY VM_NAMESERVER LOCAL_DNS PTR_NETS BLOCK_AAAA ENABLE_LAN_ZONE \
+      MOSDNS_APPLY_PARAMS UPDATE_LISTS_INTERVAL DOCKER_PARENT DOCKER_SUBNET DOCKER_IP_RANGE \
+      DOCKER_PUBLISH_IP DOCKER_NETWORK MOSDNS_CONFIG_DIR MOSDNS_LISTS_DIR MOSDNS_CACHE_DIR; do
+      value=${!key}
+      case "$value" in
+        *\\*) fail "параметр $key содержит обратную косую черту" ;;
+        *$'\n'*|*$'\r'*) fail "параметр $key содержит перевод строки" ;;
+      esac
+      # Compose интерполирует значения в двойных кавычках, одинарные сохраняют знак доллара.
+      printf "%s='%s'\n" "$key" "${value//\'/\\\'}"
+    done > "$dest"
+  )
 }
 
 DOCKER_PROBE_SECONDS=8
@@ -208,13 +210,13 @@ render_tree() {
 }
 
 stage_startup_request() (
-  local state=$1 kind=existing tmp_req request_id request=
+  local state=$1 kind=existing tmp_req request_id request='' sudo_tmp=''
   if [ -n "${HOSTS_FILE:-}" ]; then
     [ -r "$HOSTS_FILE" ] || fail "нет файла hosts: $HOSTS_FILE"
     kind=hosts
   fi
   tmp_req=$(mktemp "${TMPDIR:-/tmp}/.mosdns-req.XXXXXXXXXXXX")
-  trap 'rm -f -- "$tmp_req" ${request:+"$request"}' EXIT
+  trap 'rm -f -- "$tmp_req" ${request:+"$request"}; [ -z "$sudo_tmp" ] || sudo rm -f -- "$sudo_tmp" >/dev/null 2>&1 || true' EXIT
   request_id=${tmp_req##*.}
   {
     printf '%s %s\n' "$request_id" "$kind"
@@ -229,11 +231,13 @@ stage_startup_request() (
     esac
     request=
   elif [ "${DOCKER_BIN[0]:-}" = sudo ]; then
-    sudo install -m 0644 "$tmp_req" "$state/.params-request.tmp"
+    sudo_tmp=$(sudo mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
+    sudo install -m 0644 "$tmp_req" "$sudo_tmp" >/dev/null
     case "$OSTYPE" in
-      darwin*) sudo mv -fh -- "$state/.params-request.tmp" "$state/.params-request" ;;
-      *) sudo mv -fT -- "$state/.params-request.tmp" "$state/.params-request" ;;
+      darwin*) sudo mv -fh -- "$sudo_tmp" "$state/.params-request" >/dev/null ;;
+      *) sudo mv -fT -- "$sudo_tmp" "$state/.params-request" >/dev/null ;;
     esac
+    sudo_tmp=
   else
     fail "нет прав на запись в $state (каталог принадлежит UID контейнера); запустите через sudo или проверьте права тома"
   fi
@@ -241,9 +245,16 @@ stage_startup_request() (
 )
 
 rollback_startup_request() (
-  local state=$1 expected_id=$2 backup=${3:-} current_id='' restore=''
-  [ -f "$state/.params-request" ] || exit 0
-  read -r current_id _ < "$state/.params-request" 2>/dev/null || exit 0
+  local state=$1 expected_id=$2 backup=${3:-} current_id='' first_line='' restore='' sudo_tmp=''
+  if [ -r "$state/.params-request" ]; then
+    [ -f "$state/.params-request" ] || exit 0
+    read -r current_id _ < "$state/.params-request" 2>/dev/null || exit 0
+  elif [ "${DOCKER_BIN[0]:-}" = sudo ] && sudo test -f "$state/.params-request"; then
+    first_line=$(sudo head -n 1 -- "$state/.params-request" 2>/dev/null) || exit 0
+    current_id=${first_line%% *}
+  else
+    exit 0
+  fi
   [ "$current_id" = "$expected_id" ] || exit 0
   if [ -n "$backup" ] && [ -r "$backup" ]; then
     if [ -w "$state" ]; then
@@ -255,11 +266,14 @@ rollback_startup_request() (
         *) mv -fT -- "$restore" "$state/.params-request" ;;
       esac
     elif [ "${DOCKER_BIN[0]:-}" = sudo ]; then
-      sudo install -m 0644 "$backup" "$state/.params-request.tmp"
+      trap '[ -z "$sudo_tmp" ] || sudo rm -f -- "$sudo_tmp" >/dev/null 2>&1 || true' EXIT
+      sudo_tmp=$(sudo mktemp "$state/.mosdns-params-request.XXXXXXXXXXXX")
+      sudo install -m 0644 "$backup" "$sudo_tmp" >/dev/null
       case "$OSTYPE" in
-        darwin*) sudo mv -fh -- "$state/.params-request.tmp" "$state/.params-request" ;;
-        *) sudo mv -fT -- "$state/.params-request.tmp" "$state/.params-request" ;;
+        darwin*) sudo mv -fh -- "$sudo_tmp" "$state/.params-request" >/dev/null ;;
+        *) sudo mv -fT -- "$sudo_tmp" "$state/.params-request" >/dev/null ;;
       esac
+      sudo_tmp=
     fi
   else
     if [ -w "$state" ]; then
@@ -324,6 +338,10 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         if [ -f "$data/cache/.params-request" ] && [ -r "$data/cache/.params-request" ]; then
           prev_req=$(mktemp)
           cp "$data/cache/.params-request" "$prev_req"
+        elif [ "${DOCKER_BIN[0]:-}" = sudo ] && sudo test -f "$data/cache/.params-request"; then
+          prev_req=$(mktemp)
+          # shellcheck disable=SC2024  # СудO читает исходник, пользователь пишет в свой $prev_req.
+          sudo cat -- "$data/cache/.params-request" > "$prev_req"
         fi
         staged_id=$(stage_startup_request "$data/cache")
         compose_up+=(--force-recreate)

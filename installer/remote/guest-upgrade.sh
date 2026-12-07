@@ -80,7 +80,6 @@ printf 'SHA-256 архива совпадает (%s)\n' "$have" >&2
 mkdir -p "$WORK/extract"
 python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива: $archive"
 from pathlib import Path, PurePosixPath
-import shutil
 import sys
 import tarfile
 
@@ -88,16 +87,20 @@ archive_path = Path(sys.argv[1])
 extract_root = Path(sys.argv[2]).resolve()
 max_members = 5000
 max_bytes = 64 * 1024 * 1024
+chunk_size = 64 * 1024
 
 try:
-    with tarfile.open(archive_path, "r:gz") as archive:
-        members = archive.getmembers()
-        if len(members) > max_members:
-            print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
-            sys.exit(1)
+    with tarfile.open(archive_path, "r|gz") as archive:
+        member_count = 0
         total_bytes = 0
-        targets = []
-        for member in members:
+        while True:
+            member = archive.next()
+            if member is None:
+                break
+            member_count += 1
+            if member_count > max_members:
+                print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
+                sys.exit(1)
             if not (member.isfile() or member.isdir()):
                 print(f"ОШИБКА: архив содержит недопустимые типы записей: {member.name}", file=sys.stderr)
                 sys.exit(1)
@@ -112,24 +115,27 @@ try:
             if member.size < 0:
                 print(f"ОШИБКА: некорректный размер записи в архиве: {name}", file=sys.stderr)
                 sys.exit(1)
-            total_bytes += member.size
-            if total_bytes > max_bytes:
+            if total_bytes + member.size > max_bytes:
                 print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
                 sys.exit(1)
             dest = (extract_root / Path(*parts)).resolve()
             if dest != extract_root and extract_root not in dest.parents:
                 print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
                 sys.exit(1)
-            targets.append((member, dest))
-
-        for member, dest in targets:
             if member.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
-        for member, dest in targets:
-            if member.isfile():
+            else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as src, dest.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
+                            sys.exit(1)
+                        dst.write(chunk)
 except (tarfile.TarError, EOFError, OSError) as error:
     print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
     sys.exit(1)

@@ -282,7 +282,7 @@ plugins:
     args:
       primary: seq_public_cached
       secondary: seq_servfail_store
-      threshold: 6500
+      threshold: 7500
 
   - tag: seq_public_resolve
     type: sequence

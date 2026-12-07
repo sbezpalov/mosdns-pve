@@ -60,9 +60,9 @@ jobs:
 
           source_epoch=$(git log -1 --format=%ct)
           kit_tgz="dist/mosdns-pve_${ver}.tar.gz"
-          GZIP=-n tar --format=ustar --sort=name --mtime="@${source_epoch}" \
+          tar --format=ustar --sort=name --mtime="@${source_epoch}" \
             --owner=0 --group=0 --numeric-owner \
-            -czf "$kit_tgz" -C "$stage" "mosdns-pve-$ver"
+            -I 'gzip -n' -cf "$kit_tgz" -C "$stage" "mosdns-pve-$ver"
           kit_sha=$(sha256sum "$kit_tgz" | awk '{print $1}')
 
           mkdir -p "$smoke/etc/mosdns/conf.d" "$smoke/etc/mosdns/lists" "$smoke/lib" "$smoke/sbin" \
@@ -102,9 +102,9 @@ jobs:
             cp mcp/openrc/mosdns-mcp "$pkg/openrc/mosdns-mcp"
             cp mcp/scripts/gen-self-signed-cert.sh "$pkg/scripts/gen-self-signed-cert.sh"
             chmod 0755 "$pkg/mosdns-mcp" "$pkg/openrc/mosdns-mcp" "$pkg/scripts/gen-self-signed-cert.sh"
-            GZIP=-n tar --format=ustar --sort=name --mtime="@${source_epoch}" \
+            tar --format=ustar --sort=name --mtime="@${source_epoch}" \
               --owner=0 --group=0 --numeric-owner \
-              -czf "dist/mosdns-mcp_${ver}_linux_${arch}.tar.gz" \
+              -I 'gzip -n' -cf "dist/mosdns-mcp_${ver}_linux_${arch}.tar.gz" \
               -C "$stage" "mosdns-mcp_${ver}_linux_${arch}"
             rm -rf -- "$stage"
           done

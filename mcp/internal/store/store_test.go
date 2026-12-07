@@ -307,6 +307,14 @@ func TestMutateDeduplicatesShadowedLinesAndCanonicalizesPTR(t *testing.T) {
 	if strings.Count(updated, "wb.home.arpa") != 1 || !strings.Contains(updated, "wb.home.arpa  10.10.10.3 # primary") {
 		t.Fatalf("update не убрал дубль:\n%s", updated)
 	}
+	hostsLanDup := "#lan: wb.lan 10.10.10.2\nwb.lan 10.10.10.99 #lan\n"
+	updatedLan, err := MutateHosts(hostsLanDup, "update", "wb.lan", "10.10.10.5", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(updatedLan, "wb.lan") != 1 || updatedLan != "wb.lan  10.10.10.5 #lan\n" {
+		t.Fatalf("update отключил активную запись wb.lan:\n%s", updatedLan)
+	}
 	deleted, err := MutateHosts(hostsDup, "delete", "WB.home.arpa", "", false)
 	if err != nil {
 		t.Fatal(err)
@@ -343,6 +351,9 @@ func TestMutateDeduplicatesShadowedLinesAndCanonicalizesPTR(t *testing.T) {
 	}
 	if strings.Contains(removedNet, "10.10.10.") || !strings.Contains(removedNet, "192.168.1.0/24") {
 		t.Fatalf("MutatePTRNet delete не удалил все эквивалентные строки:\n%s", removedNet)
+	}
+	if _, err := MutatePTRNet("10.10.10.0/24\nnot-a-cidr\n", "delete", "10.10.10.0/24"); err == nil {
+		t.Fatal("последняя корректная сеть PTR удалена из-за невалидной строки")
 	}
 }
 

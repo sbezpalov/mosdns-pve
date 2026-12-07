@@ -179,7 +179,10 @@ func checkDoTHost(host string, bracketed bool, raw string) error {
 	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 		return nil
 	}
-	if _, err := Domain(host); err != nil || strings.Contains(host, ":") {
+	if strings.Trim(host, "0123456789.") == "" {
+		return fmt.Errorf("недопустимый IPv4 хост DoT %q", raw)
+	}
+	if _, err := Domain(host); err != nil {
 		return fmt.Errorf("недопустимый хост DoT %q", raw)
 	}
 	return nil
@@ -248,6 +251,14 @@ func LoopbackHostPort(raw string) bool {
 }
 
 func parsePort(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("недопустимый порт %q", raw)
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, fmt.Errorf("недопустимый порт %q", raw)
+		}
+	}
 	port, err := strconv.Atoi(raw)
 	if err != nil || port < 1 || port > 65535 {
 		return 0, fmt.Errorf("недопустимый порт %q", raw)

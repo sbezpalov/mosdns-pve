@@ -59,4 +59,10 @@ func TestLoadTLSKeyPair(t *testing.T) {
 	if _, err := loadTLSKeyPair(certPath, bigKey); err == nil {
 		t.Fatal("слишком большой файл ключа TLS принят")
 	}
+	if _, err := loadTLSKeyPair(dir, keyPath); err == nil {
+		t.Fatal("каталог принят за сертификат TLS")
+	}
+	if _, err := loadTLSKeyPair(bigKey, keyPath); err == nil {
+		t.Fatal("слишком большой файл сертификата TLS принят")
+	}
 }

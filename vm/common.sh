@@ -63,7 +63,7 @@ try_lock_kit_publication() {
 # Блокировка чтения конфигурации остаётся у стартующего mosdns до загрузки входных файлов.
 lock_startup() {
   startup_dir=${1:-$MOSDNS_DIR}
-  mkdir -p -- "$startup_dir" || return 1
+  (umask 022; mkdir -p -- "$startup_dir") || return 1
   if [ ! "$startup_dir/.startup.flock" -ef /proc/self/fd/5 ]; then
     exec 5>>"$startup_dir/.startup.flock" || return 1
   fi
@@ -114,7 +114,10 @@ restore_pending_kit() (
     [ -n "$target" ] || { restored=0; continue; }
     original=$kit_pending/orig-$idx
     if [ -L "$original" ]; then
-      if [ -L "$target" ] && [ "$(readlink "$original")" = "$(readlink "$target")" ]; then
+      if [ -L "$target" ] &&
+        orig_link=$(readlink -- "$original" && printf '.') &&
+        target_link=$(readlink -- "$target" && printf '.') &&
+        [ "$orig_link" = "$target_link" ]; then
         continue
       fi
       stage=$(mktemp -d "$(dirname -- "$target")/.mosdns-restore.XXXXXX") || { restored=0; continue; }

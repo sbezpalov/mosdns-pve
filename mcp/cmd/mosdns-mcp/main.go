@@ -199,9 +199,24 @@ func loadTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 	if len(keyPEM) > maxTLSKeyBytes {
 		return tls.Certificate{}, fmt.Errorf("ключ TLS %s превышает %d байт", keyPath, maxTLSKeyBytes)
 	}
-	certPEM, err := os.ReadFile(certPath)
+	cf, err := os.Open(certPath)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s: %w", certPath, err)
+	}
+	defer cf.Close()
+	cinfo, err := cf.Stat()
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s: %w", certPath, err)
+	}
+	if !cinfo.Mode().IsRegular() {
+		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s должен быть обычным файлом", certPath)
+	}
+	certPEM, err := io.ReadAll(io.LimitReader(cf, maxTLSKeyBytes+1))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s: %w", certPath, err)
+	}
+	if len(certPEM) > maxTLSKeyBytes {
+		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s превышает %d байт", certPath, maxTLSKeyBytes)
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {

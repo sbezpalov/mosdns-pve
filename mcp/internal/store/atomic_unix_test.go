@@ -138,6 +138,15 @@ func TestAtomicRejectsSymlinksAndFIFOs(t *testing.T) {
 		if err := CopyAtomic(filepath.Join(dir, "copy.txt"), path); err == nil {
 			t.Fatalf("CopyAtomic принял %s", path)
 		}
+		if err := CopyAtomic(path, target); err == nil {
+			t.Fatalf("CopyAtomic перезаписал %s", path)
+		}
+		if err := Restore(filepath.Join(dir, "restored.txt"), path); err == nil {
+			t.Fatalf("Restore принял копию %s", path)
+		}
+		if err := Restore(path, target); err == nil {
+			t.Fatalf("Restore перезаписал %s", path)
+		}
 	}
 	if _, err := os.Lstat(dangling); err != nil {
 		t.Fatalf("битая ссылка повреждена: %v", err)

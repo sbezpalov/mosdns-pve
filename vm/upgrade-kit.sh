@@ -119,7 +119,7 @@ trap 'exit 143' TERM
 # та же блокировка обслуживания, которую используют остальные операции.
 if [ "$dry_run" -eq 0 ]; then
   lock_maintenance "$MAINTENANCE_LOCK" upgrade
-  mkdir -p -- "$pending_root"
+  (umask 022; mkdir -p -- "$pending_root")
   physical_pending_root=$(cd -- "$pending_root" && pwd -P)
   work_path=${physical_pending_root%/}/.mosdns-upgrade.work
   try_lock_kit_publication || die "не удалось получить блокировку публикации комплекта"
@@ -160,7 +160,6 @@ elif [ -f "$from" ]; then
   mkdir -p "$WORK/extract"
   python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
 from pathlib import Path, PurePosixPath
-import shutil
 import sys
 import tarfile
 
@@ -168,16 +167,20 @@ archive_path = Path(sys.argv[1])
 extract_root = Path(sys.argv[2]).resolve()
 max_members = 5000
 max_bytes = 64 * 1024 * 1024
+chunk_size = 64 * 1024
 
 try:
-    with tarfile.open(archive_path, "r:gz") as archive:
-        members = archive.getmembers()
-        if len(members) > max_members:
-            print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
-            sys.exit(1)
+    with tarfile.open(archive_path, "r|gz") as archive:
+        member_count = 0
         total_bytes = 0
-        targets = []
-        for member in members:
+        while True:
+            member = archive.next()
+            if member is None:
+                break
+            member_count += 1
+            if member_count > max_members:
+                print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
+                sys.exit(1)
             if not (member.isfile() or member.isdir()):
                 print(f"ОШИБКА: архив содержит недопустимые типы записей: {member.name}", file=sys.stderr)
                 sys.exit(1)
@@ -192,24 +195,27 @@ try:
             if member.size < 0:
                 print(f"ОШИБКА: некорректный размер записи в архиве: {name}", file=sys.stderr)
                 sys.exit(1)
-            total_bytes += member.size
-            if total_bytes > max_bytes:
+            if total_bytes + member.size > max_bytes:
                 print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
                 sys.exit(1)
             dest = (extract_root / Path(*parts)).resolve()
             if dest != extract_root and extract_root not in dest.parents:
                 print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
                 sys.exit(1)
-            targets.append((member, dest))
-
-        for member, dest in targets:
             if member.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
-        for member, dest in targets:
-            if member.isfile():
+            else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as src, dest.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
+                            sys.exit(1)
+                        dst.write(chunk)
 except (tarfile.TarError, EOFError, OSError) as error:
     print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
     sys.exit(1)
@@ -379,6 +385,9 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
   dest_file=$4
   scope=$5
 
+  [ -f "$src_file" ] && [ ! -L "$src_file" ] && [ -r "$src_file" ] \
+    || die "некорректный файл источника: $src_file"
+
   action=
   if [ ! -e "$dest_file" ] && [ ! -L "$dest_file" ]; then
     action=ADD
@@ -413,10 +422,10 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
 
 # Системные компоненты комплекта
 add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" service
-if [ -r "$cache_helper" ]; then
+if [ -e "$cache_helper" ] || [ -L "$cache_helper" ]; then
   add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
-if [ -r "$startup_helper" ]; then
+if [ -e "$startup_helper" ] || [ -L "$startup_helper" ]; then
   add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
@@ -434,13 +443,13 @@ add_plan always 0755 "$SRC/vm/periodic-mosdns-update-lists"  "$PERIODIC_DIR/mosd
 
 # Необязательные хелперы Zabbix (существующий zabbix_agent2.d/mosdns.conf не перезаписываем)
 if [ "$with_zabbix" -eq 1 ] || [ -e "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] || [ -e "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" ]; then
-  if [ -r "$SRC/zabbix/libexec/mosdns-metrics.sh" ]; then
+  if [ -e "$SRC/zabbix/libexec/mosdns-metrics.sh" ] || [ -L "$SRC/zabbix/libexec/mosdns-metrics.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" sys
   fi
-  if [ -r "$SRC/zabbix/install-agent.sh" ]; then
+  if [ -e "$SRC/zabbix/install-agent.sh" ] || [ -L "$SRC/zabbix/install-agent.sh" ]; then
     add_plan always 0755 "$SRC/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" sys
   fi
-  if [ -r "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ]; then
+  if [ -e "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ] || [ -L "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" ]; then
     add_plan missing 0644 "$SRC/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf" sys
   fi
 fi
@@ -475,12 +484,12 @@ add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$fore
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
 for f in allow-domains bogus-ips extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
-  if [ -r "$SRC/mosdns/$f.txt" ]; then
+  if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
 done
 for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
-  if [ -r "$SRC/mosdns/lists/$f.txt" ]; then
+  if [ -e "$SRC/mosdns/lists/$f.txt" ] || [ -L "$SRC/mosdns/lists/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/lists/$f.txt" "$MOSDNS_DIR/lists/$f.txt" etc
   fi
 done

@@ -62,5 +62,13 @@ if (cd "$WORK" && sh "$SCRIPT" ./same.pem same.pem dns1.home.arpa >/dev/null 2>&
   fail "совпадающие канонические пути cert/key не отвергнуты"
 fi
 [ ! -e "$WORK/same.pem" ] || fail "после ошибки совпадающих путей остался same.pem"
+if sh "$SCRIPT" "$WORK/newdir/same.pem" "$WORK/newdir/./same.pem" dns1.home.arpa >/dev/null 2>&1; then
+  fail "совпадающие пути в новом каталоге не отвергнуты"
+fi
+[ ! -e "$WORK/newdir" ] || fail "после отказа в несуществующем каталоге остался пустой каталог newdir"
+if sh "$SCRIPT" "$WORK/trail/." "$WORK/k5.pem" dns1.home.arpa >/dev/null 2>&1; then
+  fail "путь, оканчивающийся на /., принят"
+fi
+[ ! -e "$WORK/trail" ] && [ ! -e "$WORK/k5.pem" ] || fail "остался след после отказа пути /."
 
 printf 'Проверка генерации сертификата пройдена.\n'

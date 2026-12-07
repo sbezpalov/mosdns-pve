@@ -6,6 +6,12 @@
 
 ### Исправлено
 
+- Устранены замечания пост-аудит ревью (краевые случаи):
+  - `installer/Install-MosdnsPve.ps1`: восстановлена инициализация `$script:Transport` / `$script:OpenSshAsksPassword` (strict mode при `-KeyFile` и OpenSSH), поддержан ключ `INSTALL_ZABBIX_AGENT` в `Read-ExampleDefault`, исключён ложный таймаут `$readTasks` в режиме `-Live`.
+  - `mcp/`: выбор активной записи при `update` дублей в `hosts-home.txt` (без случайного отключения через `#lan:`), публикация Unix-сокета через `os.Link` с проверкой `os.SameFile` при `Close()`, проверка типа/лимита чтения TLS-сертификата и целостности путей в `CopyAtomic`/`Restore`, потоковая проверка лимитов и прав в `gen-self-signed-cert.sh` и `MutatePTRNet` / `parsePort` / `checkDoTHost`.
+  - `config.yaml`: порог `public_resolve` поднят до `7500` мс (выше 7-секундного бюджета `ru_resolve`/`recheck_ru`); в `vm/upgrade-kit.sh` и `installer/remote/guest-upgrade.sh` распаковка переведена на потоковый `tarfile` (`r|gz`) с проверкой симлинков в `add_plan()` и `umask 022` при создании каталогов запуска/ожидания.
+  - Docker (`docker/mosdns-docker.sh`, `docker/entrypoint.sh`, `vm/common.sh`): изоляция `umask 077` в `write_env`, безопасный `sudo mktemp` и чтение `.params-request` через `sudo`, проверка кода возврата `readlink` в `restore_pending_kit`, обход каталогов `! -user root -group root ! -perm -0050` под `cap_drop: [ALL]` и отказ от устаревшей `GZIP=-n` в `.github/workflows/release.yml`.
+
 - В установщике PVE, LXC и CI:
   - `installer/Install-MosdnsPve.ps1` и `installer/remote/lxc-deploy.sh` включают файлы Zabbix в staging на узле PVE, передают `INSTALL_ZABBIX_AGENT`, устанавливают агент в LXC при включении и допускают пустой `SEARCH_DOMAIN` без ошибки.
   - `Install-MosdnsPve.ps1` безопасно пакует архив обновления при отсутствующем `SystemRoot` и на Windows PowerShell 5.1 при выводе `tar` в `stderr`, проверяет наличие `python3`/`flock` на госте, очищает временный root-каталог загрузки при прерванной отправке и стримит `stderr` в режиме `-Live`.

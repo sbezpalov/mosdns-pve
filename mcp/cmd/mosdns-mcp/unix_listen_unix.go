@@ -15,20 +15,26 @@ var unixUmaskMu sync.Mutex
 type unlinkUnixListener struct {
 	net.Listener
 	path string
+	info os.FileInfo
 	once sync.Once
 }
 
 func (l *unlinkUnixListener) Close() error {
 	err := l.Listener.Close()
 	l.once.Do(func() {
-		_ = os.Remove(l.path)
+		if l.info == nil {
+			return
+		}
+		if cur, statErr := os.Lstat(l.path); statErr == nil && os.SameFile(l.info, cur) {
+			_ = os.Remove(l.path)
+		}
 	})
 	return err
 }
 
 // listenUnix исключает окно с правами по умолчанию между bind и chmod:
-// сокет создаётся в приватном каталоге 0700 и после Chmod переносится на место,
-// а при слишком длинном пути для sun_path создаётся под процессным umask 0077.
+// сокет создаётся в приватном каталоге 0700 и после Chmod публикуется через os.Link
+// (с отказом при гонке), а при слишком длинном пути для sun_path создаётся под umask 0077.
 func listenUnix(path string, mode os.FileMode) (net.Listener, error) {
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
@@ -50,13 +56,20 @@ func listenUnix(path string, mode os.FileMode) (net.Listener, error) {
 				_ = os.RemoveAll(stageDir)
 				return nil, err
 			}
-			if err := os.Rename(tmpSock, path); err != nil {
+			info, err := os.Lstat(tmpSock)
+			if err != nil {
 				_ = ln.Close()
 				_ = os.RemoveAll(stageDir)
 				return nil, err
 			}
+			if err := os.Link(tmpSock, path); err != nil {
+				_ = ln.Close()
+				_ = os.RemoveAll(stageDir)
+				return nil, err
+			}
+			_ = os.Remove(tmpSock)
 			_ = os.Remove(stageDir)
-			return &unlinkUnixListener{Listener: ln, path: path}, nil
+			return &unlinkUnixListener{Listener: ln, path: path, info: info}, nil
 		}
 		_ = os.RemoveAll(stageDir)
 	}

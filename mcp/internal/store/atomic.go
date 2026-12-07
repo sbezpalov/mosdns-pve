@@ -113,6 +113,9 @@ func CopyAtomic(path, source string) error {
 	if _, err := checkRegularPath(source); err != nil {
 		return err
 	}
+	if _, err := checkRegularPath(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	f, err := os.Open(source)
 	if err != nil {
 		return err
@@ -172,6 +175,12 @@ func Restore(path, backup string) error {
 			return err
 		}
 		return nil
+	}
+	if _, err := checkRegularPath(backup); err != nil {
+		return fmt.Errorf("копия %s: %w", backup, err)
+	}
+	if _, err := checkRegularPath(path); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	f, err := os.Open(backup)
 	if err != nil {

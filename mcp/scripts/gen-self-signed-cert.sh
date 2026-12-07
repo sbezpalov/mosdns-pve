@@ -23,19 +23,49 @@ key=$2
 fqdn=$3
 shift 3
 
-if [ "$cert" = "$key" ]; then
-  echo "Пути сертификата и ключа не должны совпадать: $cert" >&2
-  exit 1
-fi
-case "$cert:$key" in
-  */|*/:*|*:)
-    echo "Ожидается путь к файлу, а не каталогу" >&2
-    exit 1 ;;
-esac
+check_out_path() {
+  case $1 in
+    ''|-*|*/|.|..|*/.|*/..)
+      echo "Ожидается корректный путь к файлу: $1" >&2
+      exit 1 ;;
+  esac
+}
+check_out_path "$cert"
+check_out_path "$key"
+
 if [ -e "$cert" ] || [ -L "$cert" ] || [ -e "$key" ] || [ -L "$key" ]; then
   echo "Файл уже есть: не перезаписываю $cert или $key" >&2
   exit 1
 fi
+
+canonical_path() {
+  cur=$1
+  case $cur in /*) ;; *) cur="$PWD/$cur" ;; esac
+  suffix=""
+  while [ ! -d "$cur" ]; do
+    base=${cur##*/}
+    parent=${cur%/*}
+    [ -n "$parent" ] || parent="/"
+    if [ "$cur" = "/" ]; then
+      break
+    fi
+    cur=$parent
+    suffix="${base}${suffix:+/$suffix}"
+  done
+  real=$(cd -- "$cur" && pwd -P)
+  awk -v base="$real" -v tail="$suffix" 'BEGIN {
+    n = split(base "/" tail, raw, "/")
+    sp = 0
+    for (i = 1; i <= n; i++) {
+      if (raw[i] == "" || raw[i] == ".") continue
+      if (raw[i] == "..") { if (sp > 0) sp--; continue }
+      st[++sp] = raw[i]
+    }
+    out = ""
+    for (i = 1; i <= sp; i++) out = out "/" st[i]
+    print (out == "" ? "/" : out)
+  }'
+}
 
 # FQDN: минимум две метки RFC 1123.
 if ! printf '%s\n' "$fqdn" | grep -Eq \
@@ -70,26 +100,28 @@ command -v openssl >/dev/null 2>&1 || {
   exit 1
 }
 
-cert_dir=$(dirname -- "$cert")
-key_dir=$(dirname -- "$key")
-if [ ! -d "$cert_dir" ]; then
-  mkdir -p -- "$cert_dir"
-  chmod 0700 "$cert_dir"
-fi
-if [ ! -d "$key_dir" ]; then
-  mkdir -p -- "$key_dir"
-  chmod 0700 "$key_dir"
-fi
-
-cert_real=$(cd -- "$cert_dir" && pwd -P)/$(basename -- "$cert")
-key_real=$(cd -- "$key_dir" && pwd -P)/$(basename -- "$key")
+cert_real=$(canonical_path "$cert")
+key_real=$(canonical_path "$key")
 if [ "$cert_real" = "$key_real" ]; then
   echo "Пути сертификата и ключа не должны совпадать: $cert" >&2
   exit 1
 fi
 
+cert_dir=$(dirname -- "$cert")
+key_dir=$(dirname -- "$key")
+if [ ! -d "$cert_dir" ]; then
+  mkdir -p -- "$cert_dir"
+  chmod 0700 -- "$cert_dir"
+fi
+if [ ! -d "$key_dir" ]; then
+  mkdir -p -- "$key_dir"
+  chmod 0700 -- "$key_dir"
+fi
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-cert.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+tmp_key=$(mktemp "$key_dir/.mosdns-mcp-key.XXXXXX")
+tmp_cert=$(mktemp "$cert_dir/.mosdns-mcp-cert.XXXXXX")
+trap 'rm -rf -- "$work" ${tmp_key:+"$tmp_key"} ${tmp_cert:+"$tmp_cert"}' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -108,18 +140,20 @@ extendedKeyUsage = serverAuth
 EOF
 
 openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
-  -keyout "$work/key.pem" \
-  -out "$work/cert.pem" \
+  -keyout "$tmp_key" \
+  -out "$tmp_cert" \
   -config "$work/openssl.cnf" \
   -extensions v3_req
 
-chmod 0600 "$work/key.pem"
-chmod 0644 "$work/cert.pem"
-mv -f -- "$work/key.pem" "$key"
-if ! mv -f -- "$work/cert.pem" "$cert"; then
+chmod 0600 -- "$tmp_key"
+chmod 0644 -- "$tmp_cert"
+mv -f -- "$tmp_key" "$key"
+tmp_key=
+if ! mv -f -- "$tmp_cert" "$cert"; then
   rm -f -- "$key"
   exit 1
 fi
+tmp_cert=
 
 echo "Сертификат: $cert (CN=$fqdn, SAN=$san_list)"
 echo "Ключ: $key"

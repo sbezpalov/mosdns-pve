@@ -58,7 +58,13 @@ func MutatePTRNet(content, action, cidr string) (string, error) {
 			return "", fmt.Errorf("сеть %s не найдена в ptr-nets.txt", checked)
 		}
 		remaining := filterOutLines(lines, matches)
-		if len(ListPTRNets(joinLines(remaining))) == 0 {
+		validRemaining := 0
+		for _, tok := range ListPTRNets(joinLines(remaining)) {
+			if _, err := validate.CIDRv4(tok); err == nil {
+				validRemaining++
+			}
+		}
+		if validRemaining == 0 {
 			return "", fmt.Errorf("нельзя удалить последнюю сеть PTR")
 		}
 		lines = remaining
