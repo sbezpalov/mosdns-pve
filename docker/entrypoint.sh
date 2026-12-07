@@ -2,8 +2,6 @@
 # Первый проход готовит тома. Tini и mosdns работают с одним UID после подготовки.
 set -eu
 
-die() { printf 'ОШИБКА: %s\n' "$*" >&2; exit 1; }
-
 if [ "$(id -u)" -eq 0 ]; then
   mkdir -p /etc/mosdns /var/lib/mosdns /var/log/mosdns /run/mosdns
   owners=$(mktemp)
@@ -23,6 +21,9 @@ fi
 if [ "$$" -eq 1 ]; then
   exec /sbin/tini -- "$0" "$@"
 fi
+
+# shellcheck source=vm/common.sh
+. "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}"
 
 interval=${UPDATE_LISTS_INTERVAL:-86400}
 case "$interval" in
@@ -116,6 +117,7 @@ fi
 printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 
 while [ "$stop" -eq 0 ]; do
+  recover_lists_before_start
   /usr/local/bin/mosdns start -c /etc/mosdns/config.yaml -d /etc/mosdns &
   child=$!
   printf '%s\n' "$child" > "$pidfile.tmp"

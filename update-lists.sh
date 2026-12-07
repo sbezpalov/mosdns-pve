@@ -77,51 +77,41 @@ done
 
 info() { [ "$quiet" -eq 1 ] || log "$*"; }
 
-need_cmd curl python3 awk sort cmp mktemp dig
-
 LISTS_DIR="$MOSDNS_DIR/lists"
+PENDING="$LISTS_DIR/.pending"
 mkdir -p "$LISTS_DIR"
 
 lock_maintenance "$LOCK_FILE"
+try_lock_list_publication "$LISTS_DIR" || die "не удалось получить блокировку публикации списков"
 WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
-list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
 publishing=0
 restart_attempted=0
 
 restart_service() {
+  # Разрешаем запуск только после полной подмены или восстановления всех файлов.
+  : > "$PENDING/.restart-ready" || return 1
   # OpenRC и процесс службы не должны унаследовать блокировку.
   # shellcheck disable=SC2086
-  $RESTART_CMD 9>&-
+  $RESTART_CMD 8>&- 9>&-
+}
+
+rollback_list_update() {
+  log "восстанавливаем прежние списки"
+  restore_pending_lists "$LISTS_DIR" || return 1
+  if [ "$1" -eq 1 ]; then
+    restart_service && wait_for_config_dns 10 || return 1
+  fi
+  retire_pending_lists "$LISTS_DIR" || return 1
+  log "откат списков завершён"
 }
 
 cleanup() {
   result=$?
   trap '' INT TERM
   trap - EXIT
-  if [ "$publishing" -eq 1 ]; then
-    log "восстанавливаем прежние списки"
-    restored=1
-    for name in $list_names; do
-      old="$WORK/previous/$name.txt"
-      active="$LISTS_DIR/$name.txt"
-      if [ -e "$old" ] || [ -L "$old" ]; then
-        mv -fT "$old" "$active" || restored=0
-      else
-        rm -f -- "$active" || restored=0
-      fi
-    done
-    if [ "$restored" -ne 1 ]; then
-      die "не все списки восстановлены; резервные файлы в $WORK/previous"
-    fi
-    if [ "$restart_attempted" -eq 1 ]; then
-      if ! restart_service || ! wait_for_config_dns 10; then
-        log "ОШИБКА: списки восстановлены, но сервис не подтвердил готовность"
-      else
-        log "откат списков завершён"
-      fi
-    else
-      log "откат списков завершён"
-    fi
+  if [ "$publishing" -eq 1 ] && [ -d "$PENDING" ]; then
+    rollback_list_update "$restart_attempted" \
+      || log "ОШИБКА: не удалось завершить откат, резервные файлы в $PENDING"
   fi
   rm -rf -- "$WORK"
   exit "$result"
@@ -129,6 +119,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
+  rollback_list_update "$restart" || die "не удалось завершить предыдущий откат, резервные файлы в $PENDING"
+fi
+need_cmd curl python3 awk sort cmp mktemp dig
 mkdir "$WORK/threat-cache"
 
 # ---------------------------------------------------------------- awk-скрипты
@@ -427,7 +421,7 @@ info "получено: ru-domains=$n_ru ads-domains=$n_ads geoip-ru=$n_geo thre
 [ "$n_geo" -ge "$MIN_GEOIP_RANGES" ] || die "geoip-ru: $n_geo диапазонов < $MIN_GEOIP_RANGES, списки не заменены"
 
 changed=0
-for f in $list_names; do
+for f in $mosdns_list_names; do
   if [ ! -e "$LISTS_DIR/$f.txt" ] || ! cmp -s "$WORK/$f.txt" "$LISTS_DIR/$f.txt"; then
     changed=1
   fi
@@ -441,25 +435,27 @@ fi
 # ---------------------------------------------------------------- пробный запуск на копии
 info "пробный запуск mosdns с новыми списками"
 copy_tree "$MOSDNS_DIR" "$WORK/tree"
-for f in $list_names; do
+for f in $mosdns_list_names; do
   cp -f "$WORK/$f.txt" "$WORK/tree/lists/$f.txt"
 done
-trial_start "$WORK/tree" 9>&- || die "mosdns не стартовал с новыми списками, рабочие списки не тронуты"
+trial_start "$WORK/tree" 8>&- 9>&- || die "mosdns не стартовал с новыми списками, рабочие списки не тронуты"
 
 # ---------------------------------------------------------------- снимок и подмена
 PREV="$LISTS_DIR/.prev"
 mkdir -p "$PREV" "$WORK/previous"
-for f in $list_names; do
+for f in $mosdns_list_names; do
   active="$LISTS_DIR/$f.txt"
   if [ -e "$active" ] || [ -L "$active" ]; then
     cp -pP "$active" "$WORK/previous/$f.txt"
-    cp -pP "$active" "$WORK/backup-$f.txt"
+  else
+    : > "$WORK/previous/$f.absent"
   fi
   chmod 0644 "$WORK/$f.txt"
 done
 
 publishing=1
-for f in $list_names; do
+mv -fT "$WORK/previous" "$PENDING"
+for f in $mosdns_list_names; do
   mv -fT "$WORK/$f.txt" "$LISTS_DIR/$f.txt"
 done
 info "списки заменены"
@@ -470,11 +466,13 @@ if [ "$restart" -eq 1 ]; then
   wait_for_config_dns 10 || die "сервис не подтвердил готовность после обновления"
   info "сервис отвечает"
 fi
+mv -fT "$PENDING" "$WORK/confirmed-previous"
 publishing=0
 commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
-for f in $list_names; do
-  if [ -e "$WORK/backup-$f.txt" ] || [ -L "$WORK/backup-$f.txt" ]; then
-    mv -fT "$WORK/backup-$f.txt" "$PREV/$f.txt"
+for f in $mosdns_list_names; do
+  old="$WORK/confirmed-previous/$f.txt"
+  if [ -e "$old" ] || [ -L "$old" ]; then
+    mv -fT "$old" "$PREV/$f.txt"
   else
     rm -f -- "$PREV/$f.txt"
   fi

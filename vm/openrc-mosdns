@@ -24,6 +24,12 @@ depend() {
 }
 
 start_pre() {
+	(
+		MOSDNS_DIR=/etc/mosdns
+		# shellcheck source=vm/common.sh
+		. /usr/local/lib/mosdns/common.sh
+		recover_lists_before_start
+	) || return 1
 	checkpath -d -m 0750 -o mosdns:mosdns /var/lib/mosdns /var/log/mosdns
 	checkpath -f -m 0640 -o mosdns:mosdns /var/log/mosdns/mosdns.log
 	if [ ! -s /etc/mosdns/generated/ptr-home.txt ]; then

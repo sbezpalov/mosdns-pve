@@ -371,6 +371,9 @@ tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
   mkdir -m 0700 /etc/mosdns/lists/.update.fixture
   printf "pending\n" > /etc/mosdns/lists/.update.fixture/pending
+  mkdir -m 0700 /etc/mosdns/lists/.pending
+  cp -p /etc/mosdns/lists/*.txt /etc/mosdns/lists/.pending/
+  printf "domain:interrupted.example\n" > /etc/mosdns/lists/ru-domains.txt
 '
 mkdir -m 0700 "$WORK/ownership"
 printf 'operator\n' > "$WORK/ownership/file"
@@ -389,8 +392,10 @@ wait_smoke
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
   grep -Fxq pending /etc/mosdns/lists/.update.fixture/pending
   grep -Fxq operator /etc/mosdns/ownership/file
+  test ! -e /etc/mosdns/lists/.pending
+  cmp /etc/mosdns/lists/ru-domains.txt /usr/local/share/mosdns-seed/lists/ru-domains.txt
 '
-ok "повторный запуск с закрытым каталогом списков и новым файлом оператора"
+ok "повторный запуск с закрытым каталогом списков, файлом оператора и восстановленным снимком"
 
 # Штатная остановка должна прерывать уже выполняющуюся загрузку списка.
 slow_curl=$(cat <<'SH'

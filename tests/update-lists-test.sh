@@ -73,17 +73,34 @@ printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 100\n' "$status"
 SH
 cat > "$WORK/bin/restart-test" <<'SH'
 #!/bin/sh
+if [ "${CHECK_STARTUP_LOCK:-0}" = 1 ]; then
+  # shellcheck source=/dev/null
+  . "$MOSDNS_LIB"
+  recover_lists_before_start || exit 1
+fi
 count=$(cat "$RESTART_STATE")
 printf '%s\n' "$((count + 1))" > "$RESTART_STATE"
 [ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
 SH
 cat > "$WORK/bin/mv" <<'SH'
 #!/bin/sh
+if [ "${PUBLISH_SCENARIO:-}" = interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/ads-domains.txt" ]; then
+  case "$2" in
+    */.update.*/ads-domains.txt)
+      [ "$PPID" = "$(cat "$FIXTURE_DIR/interrupted-updater")" ] || exit 2
+      "$REAL_MV" "$@" || exit 1
+      kill -KILL "$PPID"
+      exit ;;
+  esac
+fi
 if [ "${PUBLISH_SCENARIO:-}" = fail ] && [ "${3:-}" = "$MOSDNS_DIR/lists/ads-domains.txt" ]; then
   case "$2" in
     */previous/*) ;;
     */.update.*/ads-domains.txt) exit 1 ;;
   esac
+fi
+if [ "${PUBLISH_SCENARIO:-}" = restore-fail ]; then
+  case "${2:-}" in */.update.restore.*/geoip-ru.txt) exit 1 ;; esac
 fi
 exec "$REAL_MV" "$@"
 SH
@@ -116,12 +133,13 @@ prepare() {
 
 updater() { sh "$ROOT/update-lists.sh" "$@"; }
 unchanged() {
-  grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
-  [ ! -e "$MOSDNS_DIR/lists/ads-domains.txt" ]
-  grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
+  grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/ru-domains.txt" &&
+    [ ! -e "$MOSDNS_DIR/lists/ads-domains.txt" ] &&
+    grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
 }
 
 if [ ! -e "$WORK/bin/flock" ]; then
+  export CHECK_STARTUP_LOCK=1
   prepare
   (
     exec 8>>"$LOCK_FILE"
@@ -139,6 +157,50 @@ unchanged
 prepare
 if PUBLISH_SCENARIO=fail updater; then exit 1; fi
 unchanged
+[ "$(cat "$RESTART_STATE")" = 0 ]
+
+# SIGKILL оставляет смесь старых и новых файлов. Следующий запуск восстанавливает
+# набор до обращения к источникам, даже если их загрузка снова не удалась.
+interrupt_update() {
+  PUBLISH_SCENARIO=interrupt sh "$ROOT/update-lists.sh" > "$WORK/interrupted.log" 2>&1 &
+  interrupted=$!
+  printf '%s\n' "$interrupted" > "$WORK/interrupted-updater"
+  if wait "$interrupted"; then exit 1; fi
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+  grep -Fxq 'domain:ad.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+}
+prepare
+interrupt_update
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+if ! unchanged; then
+  printf 'После SIGKILL и ошибки загрузки остались частично опубликованные списки.\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:old-ads.example' "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+[ "$(cat "$RESTART_STATE")" = 1 ]
+[ ! -e "$MOSDNS_DIR/lists/.pending" ]
+
+# OpenRC и Docker используют этот путь до запуска mosdns. Повторный запуск
+# восстанавливает исходный набор, даже если первая попытка отката прервалась.
+start_recovery() {
+  # shellcheck disable=SC2016  # MOSDNS_LIB читается в дочерней оболочке.
+  sh -c '. "$MOSDNS_LIB"; recover_lists_before_start'
+}
+prepare
+interrupt_update
+if [ ! -e "$WORK/bin/flock" ]; then
+  (
+    exec 8>>"$MOSDNS_DIR/lists/.publish.flock"
+    flock -n 8
+    if start_recovery 8>&-; then exit 1; fi
+  )
+fi
+if PUBLISH_SCENARIO=restore-fail start_recovery; then exit 1; fi
+[ -d "$MOSDNS_DIR/lists/.pending" ]
+start_recovery
+unchanged
+[ ! -e "$MOSDNS_DIR/lists/.pending" ]
 [ "$(cat "$RESTART_STATE")" = 0 ]
 
 prepare

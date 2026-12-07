@@ -30,6 +30,67 @@ lock_maintenance() {
   flock -n 9 || die "не удалось получить блокировку обслуживания ($1)"
 }
 
+mosdns_list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
+
+# Код 75 означает, что снимок принадлежит ещё работающему обновлятору.
+try_lock_list_publication() {
+  exec 8>>"$1/.publish.flock" || return 1
+  flock -n -E 75 8
+}
+
+restore_pending_lists() (
+  lists=$1
+  snapshot="$lists/.pending"
+  [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || exit 1
+  rm -f -- "$snapshot/.restart-ready" || exit 1
+  stage=$(mktemp -d "$lists/.update.restore.XXXXXX") || exit 1
+  trap 'rm -rf -- "$stage"' EXIT
+  # Готовим все файлы до первой подмены. Снимок остаётся на месте для повторного отката.
+  for name in $mosdns_list_names; do
+    old="$snapshot/$name.txt"
+    if [ -f "$old" ] || [ -L "$old" ]; then
+      cp -pP "$old" "$stage/$name.txt" || exit 1
+    else
+      [ -f "$snapshot/$name.absent" ] || exit 1
+    fi
+  done
+  for name in $mosdns_list_names; do
+    old="$stage/$name.txt"
+    if [ -e "$old" ] || [ -L "$old" ]; then
+      mv -fT "$old" "$lists/$name.txt" || exit 1
+    else
+      rm -f -- "$lists/$name.txt" || exit 1
+    fi
+  done
+)
+
+retire_pending_lists() (
+  retired=$(mktemp -d "$1/.update.recovered.XXXXXX") || exit 1
+  trap 'rm -rf -- "$retired"' EXIT
+  mv -fT "$1/.pending" "$retired/snapshot"
+)
+
+recover_lists_before_start() (
+  lists="$MOSDNS_DIR/lists"
+  [ -e "$lists/.pending" ] || [ -L "$lists/.pending" ] || exit 0
+  lock_status=0
+  try_lock_list_publication "$lists" || lock_status=$?
+  case "$lock_status" in
+    0) ;;
+    75)
+      if [ ! -f "$lists/.pending/.restart-ready" ] && [ -d "$lists/.pending" ]; then
+        die "нельзя запустить mosdns во время замены списков"
+      fi
+      exit 0 ;;
+    *) die "не удалось проверить блокировку списков ($lists/.publish.flock)" ;;
+  esac
+  [ -e "$lists/.pending" ] || [ -L "$lists/.pending" ] || exit 0
+  if ! restore_pending_lists "$lists" || ! retire_pending_lists "$lists"; then
+    die "не удалось восстановить списки из $lists/.pending"
+  fi
+  log "восстановлены списки после прерванного обновления"
+)
+
 # copy_tree SRC DST — копия «живого» дерева конфигурации для пробного запуска
 # (без каталога state и служебных .update.*).
 copy_tree() {
