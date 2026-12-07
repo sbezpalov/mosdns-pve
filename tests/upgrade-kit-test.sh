@@ -21,6 +21,25 @@ REAL_MV=$(command -v mv)
 
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
+if [ "${1:-}:${2:-}" = config:conv ]; then
+  exec python3 - "$4" "$6" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+api = re.search(r'^api:\n  http: "([^"]+)"', text, re.M)
+plugins = []
+for block in re.split(r"\n  - tag: [^\n]+\n", text)[1:]:
+    kind = re.search(r"^    type: (udp_server|tcp_server)\s*$", block, re.M)
+    address = re.search(r'^      listen: "([^"]+)"', block, re.M)
+    if kind and address:
+        plugins.append({"type": kind[1], "args": {"listen": address[1]}})
+with Path(sys.argv[2]).open("x", encoding="utf-8") as stream:
+    json.dump({"api": {"http": api[1] if api else None}, "plugins": plugins}, stream)
+PY
+fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 while :; do "$REAL_SLEEP" 0.1; done
 SH
@@ -155,6 +174,17 @@ grep -Fxq '42.10.10.10.in-addr.arpa. 300 IN PTR custom.home.arpa.' "$MOSDNS_DIR/
 upgrade --from "$ROOT"
 [ "$(cat "$RESTART_COUNT")" = 1 ] || fail "повторный запуск не должен вызывать перезапуск"
 
+# Кавычки у tag допустимы в YAML. Привязки UDP и TCP сохраняются отдельно.
+setup_vm
+sed -i -e 's/tag: udp_server/tag: "udp_server"/' \
+  -e "s/tag: tcp_server/tag: 'tcp_server'/" \
+  -e '/type: udp_server/,/listen:/s/listen: .*/listen: "127.0.0.1:15451"/' \
+  -e '/type: tcp_server/,/listen:/s/listen: .*/listen: "[::1]:15452"/' "$MOSDNS_DIR/config.yaml"
+upgrade --from "$ROOT"
+grep -Fq 'listen: "127.0.0.1:15451"' "$MOSDNS_DIR/config.yaml" || fail "обновление потеряло привязку UDP"
+grep -Fq 'listen: "[::1]:15452"' "$MOSDNS_DIR/config.yaml" || fail "обновление потеряло привязку TCP"
+grep -Fq 'http: "127.0.0.1:9099"' "$MOSDNS_DIR/config.yaml" || fail "обновление изменило привязку API"
+
 # 4. --keep-config сохраняет config.yaml без изменений
 printf '\n# keep-me\n' >> "$MOSDNS_DIR/config.yaml"
 printf '# old ctl again\n' > "$MOSDNS_SBIN_DIR/mosdns-ctl"
@@ -163,6 +193,22 @@ upgrade --from "$ROOT" --keep-config
 grep -Fxq '# keep-me' "$MOSDNS_DIR/config.yaml" || fail "--keep-config перезаписал config.yaml"
 cmp -s "$ORIGINAL_FOREIGN" "$MOSDNS_DIR/conf.d/forward-foreign.yaml" || fail "--keep-config изменил существующий forward-foreign.yaml"
 cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "--keep-config не обновил скрипты"
+
+setup_vm
+cat >> "$MOSDNS_DIR/config.yaml" <<'YAML'
+
+  - tag: alternate_udp
+    type: udp_server
+    args:
+      entry: main
+      listen: "127.0.0.1:15453"
+YAML
+cp "$MOSDNS_DIR/config.yaml" "$WORK/ambiguous-config.yaml"
+if upgrade --from "$ROOT" > "$WORK/ambiguous-plan.log" 2>&1; then fail "приняты неоднозначные привязки UDP"; fi
+grep -Fq 'ожидается один udp_server' "$WORK/ambiguous-plan.log"
+cmp -s "$WORK/ambiguous-config.yaml" "$MOSDNS_DIR/config.yaml" || fail "изменён config.yaml с неоднозначными привязками"
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "установлены скрипты при неоднозначных привязках"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "служба перезапущена при неоднозначных привязках"
 
 setup_vm
 printf '# custom foreign\n' >> "$MOSDNS_DIR/conf.d/forward-foreign.yaml"

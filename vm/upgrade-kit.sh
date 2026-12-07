@@ -93,7 +93,11 @@ rollback_kit() {
   fi
   log "прежние файлы восстановлены"
   if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then
-    if ! restart_service || ! wait_for_config_dns 10; then
+    restored_udp=
+    if [ -f "$kit_pending/previous-udp" ]; then
+      IFS= read -r restored_udp < "$kit_pending/previous-udp" || return 1
+    fi
+    if ! restart_service || ! wait_for_config_dns 10 "$restored_udp"; then
       log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
       return 1
     fi
@@ -211,59 +215,116 @@ if [ ! -r "$cache_helper" ] && grep -Fq '/usr/local/lib/mosdns/prepare-cache.py'
 fi
 
 # ---------------------------------------------------------------- подготовка config.yaml
+read_listeners() {
+  rm -f -- "$WORK/listeners.json" || return 1
+  "$MOSDNS_BIN" config conv -i "$1" -o "$WORK/listeners.json" >/dev/null 2>&1 || return 1
+  python3 -B -X utf8 - "$WORK/listeners.json" "$2" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+
+if sys.argv[2] == "check-api" and (config.get("api") or {}).get("http") != "127.0.0.1:9099":
+    sys.exit("config.yaml обязан оставлять api.http на 127.0.0.1:9099")
+
+listeners = []
+for protocol in ("udp", "tcp"):
+    plugins = [p for p in config.get("plugins", []) if p.get("type") == f"{protocol}_server"]
+    if len(plugins) != 1:
+        sys.exit(f"ожидается один {protocol}_server в config.yaml")
+    address = plugins[0].get("args", {}).get("listen")
+    if not isinstance(address, str) or not re.fullmatch(r"[A-Za-z0-9._%:\[\]-]+", address):
+        sys.exit(f"не удалось прочитать listen для {protocol}_server")
+    listeners.append(address)
+print(*listeners)
+PY
+}
+
+# В штатном шаблоне имена секций известны. После переноса проверяем результат
+# штатным парсером или побайтовым сравнением с работающей копией шаблона.
+render_listeners() {
+  awk -v udp="$2" -v tcp="$3" '
+    /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*udp_server([[:space:]]|$)/ { role = "udp"; print; next }
+    /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*tcp_server([[:space:]]|$)/ { role = "tcp"; print; next }
+    /^[[:space:]]*-[[:space:]]*tag:/ { role = ""; print; next }
+    role != "" && /^[[:space:]]*listen:[[:space:]]*/ {
+      count[role]++
+      sub(/listen:[^\r]*/, "listen: \"" (role == "udp" ? udp : tcp) "\"")
+    }
+    { print }
+    END { exit !(count["udp"] == 1 && count["tcp"] == 1) }
+  ' "$1"
+}
+
 stage_config() {
   src_cfg=$1
   cur_cfg=$2
   out_cfg=$3
-  udp_listen=
-  tcp_listen=
-  if [ -r "$cur_cfg" ]; then
-    eval "$(awk '
-      /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*udp_server([[:space:]]|$)/ { role = "udp"; next }
-      /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*tcp_server([[:space:]]|$)/ { role = "tcp"; next }
+  if [ -e "$cur_cfg" ] && [ ! -r "$cur_cfg" ]; then
+    die "не удалось прочитать действующий config.yaml"
+  fi
+  if [ -x "$MOSDNS_BIN" ]; then
+    need_cmd python3
+    if [ -r "$cur_cfg" ]; then
+      expected=$(read_listeners "$cur_cfg" keep-api) || die "не удалось определить привязки действующего config.yaml; используйте --keep-config"
+      previous_udp=${expected%% *}
+    else
+      expected=$(read_listeners "$src_cfg" check-api) || die "не удалось разобрать config.yaml из комплекта"
+    fi
+    render_listeners "$src_cfg" "${expected%% *}" "${expected#* }" > "$out_cfg" || die "не удалось перенести привязки в config.yaml из комплекта"
+    actual=$(read_listeners "$out_cfg" check-api) || die "не удалось проверить подготовленный config.yaml"
+    [ "$actual" = "$expected" ] || die "подготовленный config.yaml изменяет привязки DNS"
+    return 0
+  fi
+
+  # Без mosdns разрешаем сохранение существующих привязок только для точной
+  # копии штатного шаблона с изменёнными значениями listen.
+  cp "$src_cfg" "$out_cfg" || die "не удалось подготовить config.yaml"
+  if [ -r "$cur_cfg" ] && ! cmp -s "$cur_cfg" "$src_cfg"; then
+    expected=$(awk '
+      /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*udp_server[[:space:]]*$/ { role = "udp"; next }
+      /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*tcp_server[[:space:]]*$/ { role = "tcp"; next }
       /^[[:space:]]*-[[:space:]]*tag:/ { role = ""; next }
       role != "" && /^[[:space:]]*listen:[[:space:]]*/ {
-        val = $0
-        sub(/^[[:space:]]*listen:[[:space:]]*/, "", val)
-        sub(/[[:space:]]*(#.*)?$/, "", val)
-        gsub(/^["\047]|["\047]$/, "", val)
-        if (val !~ /^[]A-Za-z0-9._:[-]+$/) next
-        if (role == "udp") udp = val
-        if (role == "tcp") tcp = val
+        value = $0
+        sub(/^[[:space:]]*listen:[[:space:]]*/, "", value)
+        sub(/\r$/, "", value)
+        if (value !~ /^"[]A-Za-z0-9._%:[-]+"$/) { bad = 1; next }
+        count[role]++
+        listen[role] = substr(value, 2, length(value) - 2)
       }
       END {
-        printf "udp_listen=\047%s\047\n", udp
-        printf "tcp_listen=\047%s\047\n", tcp
+        if (bad || count["udp"] != 1 || count["tcp"] != 1) exit 1
+        print listen["udp"], listen["tcp"]
       }
-    ' "$cur_cfg")"
+    ' "$cur_cfg") || die "не удалось прочитать привязки без mosdns; используйте --keep-config"
+    if ! render_listeners "$src_cfg" "${expected%% *}" "${expected#* }" > "$out_cfg" ||
+      ! cmp -s "$cur_cfg" "$out_cfg"; then
+      die "без mosdns нельзя проверить привязки действующего config.yaml; используйте --keep-config"
+    fi
   fi
-  awk -v udp="$udp_listen" -v tcp="$tcp_listen" '
-    /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*udp_server([[:space:]]|$)/ { role = "udp"; print; next }
-    /^[[:space:]]*-[[:space:]]*tag:[[:space:]]*tcp_server([[:space:]]|$)/ { role = "tcp"; print; next }
-    /^[[:space:]]*-[[:space:]]*tag:/ { role = ""; print; next }
-    role == "udp" && udp != "" && /^[[:space:]]*listen:[[:space:]]*/ {
-      sub(/listen:.*/, "listen: \"" udp "\"")
-      print; next
-    }
-    role == "tcp" && tcp != "" && /^[[:space:]]*listen:[[:space:]]*/ {
-      sub(/listen:.*/, "listen: \"" tcp "\"")
-      print; next
-    }
-    { print }
-  ' "$src_cfg" > "$out_cfg"
-
   awk '
-    $1 == "http:" {
-      gsub(/["\047]/, "", $2)
-      if ($2 == "127.0.0.1:9099") found = 1
+    /^[^[:space:]#]/ {
+      api = ($0 ~ /^api:[[:space:]]*(#.*)?$/)
+      if (api) sections++
+      else if ($0 ~ /^(api|"api"|\047api\047)[[:space:]]*:/) bad = 1
+      next
+    }
+    api && !/^[[:space:]]*(#.*)?$/ {
+      if ($0 ~ /^  http:[[:space:]]+"127\.0\.0\.1:9099"[[:space:]]*(#.*)?$/) listeners++
       else bad = 1
     }
-    END { exit !(found && !bad) }
+    END { exit !(sections == 1 && listeners == 1 && !bad) }
   ' "$out_cfg" || die "config.yaml обязан оставлять api.http на 127.0.0.1:9099"
 }
 
 STAGED_CONFIG=$WORK/config.yaml
-stage_config "$SRC/config.yaml" "$MOSDNS_DIR/config.yaml" "$STAGED_CONFIG"
+previous_udp=
+if [ "$keep_config" -eq 0 ]; then
+  stage_config "$SRC/config.yaml" "$MOSDNS_DIR/config.yaml" "$STAGED_CONFIG"
+fi
 
 # ---------------------------------------------------------------- план изменений
 plan_count=0
@@ -440,6 +501,7 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; t
   save_original "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
+if [ -n "$previous_udp" ]; then printf '%s\n' "$previous_udp" > "$backup_stage/previous-udp"; fi
 
 publishing=1
 mv -fT "$backup_stage" "$kit_pending"

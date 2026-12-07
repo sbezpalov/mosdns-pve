@@ -217,11 +217,11 @@ render_listener_config() {
          -e "s|(http:[[:space:]]*)[\"']?[^\"'#[:space:]]+[\"']?|\\1\"127.0.0.1:$3\"|g" "$1"
 }
 
-# dns_probe_endpoint — адрес и порт для UDP-пробы, разделённые пробелом.
+# dns_probe_endpoint [LISTEN] — адрес и порт для UDP-пробы, разделённые пробелом.
 dns_probe_endpoint() (
   cfg=${MOSDNS_DIR:-/etc/mosdns}/config.yaml
-  listen=
-  if [ -r "$cfg" ]; then
+  listen=${1:-}
+  if [ -z "$listen" ] && [ -r "$cfg" ]; then
     listen=$(awk '
       /^[[:space:]]*-[[:space:]]*tag:/ {
         udp = ($0 ~ /tag:[[:space:]]*["\047]?udp_server["\047]?([[:space:]#]|$)/)
@@ -285,9 +285,9 @@ wait_for_dns() {
   return 1
 }
 
-# wait_for_config_dns ATTEMPTS — проверяет действующий адрес и порт, с переопределением CHECK_PORT.
+# wait_for_config_dns ATTEMPTS [LISTEN] — проверяет действующий адрес и порт, с переопределением CHECK_PORT.
 wait_for_config_dns() {
-  endpoint=$(dns_probe_endpoint) || return 1
+  endpoint=$(dns_probe_endpoint "${2:-}") || return 1
   wait_for_dns "${CHECK_PORT:-${endpoint##* }}" "$1" "${endpoint% *}"
 }
 
