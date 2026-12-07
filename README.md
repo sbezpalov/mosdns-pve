@@ -420,6 +420,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/docker-test.sh` | Рендеринг и итоговая конфигурация Compose. При доступном демоне проверяет образ, DNS из соседнего контейнера, API на loopback и подготовку SSH на чистом Alpine |
 | `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |
+| `bash tests/test-dns-release.sh` | Скачивание закреплённой сборки mosdns с проверкой SHA-256 и запуск того же DNS-набора под Linux, macOS или Windows Git Bash |
 
 Для офлайн-проверок под Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, а для `mcp/` — Go 1.25. На Windows DNS-тест можно
 запускать напрямую с `mosdns.exe`, а shell-тесты запускать через Git Bash с `python3` и `jq` в PATH.

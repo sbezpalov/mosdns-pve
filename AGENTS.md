@@ -25,7 +25,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 - Go 1.25 — отдельный модуль `mcp/` (MCP-сервер, официальный `github.com/modelcontextprotocol/go-sdk`). В скрипты комплекта не входит.
 - YAML — конфигурация mosdns v5 (`config.yaml`, `mosdns/conf.d/`), шаблон cloud-init, шаблон Zabbix 7.0, compose Docker.
 - Alpine Linux (cloud-образ nocloud), cloud-init, OpenRC, Proxmox VE 8.x/9.x (`qm`, `pct`, `pvesm`).
-- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `.github/workflows/checks.yml`).
+- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `tests/test-dns-release.sh`).
 - GitHub Actions (`ubuntu-24.04`), pre-commit (необязательно, повторяет проверки CI).
 
 ## 3. Структура
@@ -112,19 +112,19 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   bash tests/installer-remote-test.sh
   bash tests/gen-self-signed-cert-test.sh
   bash tests/docker-test.sh
-  python3 -B tests/test_dns_offline.py /path/to/mosdns   # mosdns v5.3.4, нужна сверка SHA-256 как в CI
+  bash tests/test-dns-release.sh   # mosdns v5.3.4 со сверкой SHA-256 на Linux, Windows и macOS
   pwsh -NoProfile -File tests/installer-powershell-test.ps1
   ( cd mcp && unformatted=$(gofmt -l .) && test -z "$unformatted" && go vet ./... && go test -race -count=1 ./... )
   ```
   Для Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, для `mcp/` — Go 1.25, для проверки установщика — `pwsh`. `pre-commit run --all-files` запускает shellcheck и yamllint.
 - На Windows (Git Bash) команды из `checks.yml` тоже работают, с оговорками:
-  - `python3` из Microsoft Store — заглушка (код выхода 9009). Офлайн-тесты сами подбирают рабочий интерпретатор через `tests/lib-python.sh` (`python3` → `python` → `py -3`) и кладут shim `python3` в PATH; Python-файлы напрямую запускайте как `py -3 -B tests/test_flatten_dlc.py` (и `zabbix-template-test.py`, `test_dns_offline.py`).
+  - `python3` из Microsoft Store может быть заглушкой с кодом выхода 9009. Офлайн-тесты проверяют интерпретаторы через `tests/lib-python.sh` (`python3` → `python` → `py -3`) и при необходимости добавляют shim `python3` в PATH. Python-файлы напрямую можно запускать через `py -3 -B`.
   - `shellcheck` — `winget install koalaman.shellcheck`, `yamllint` — `py -3 -m pip install --user yamllint`; `flock` в Git Bash нет, тесты подставляют заглушку сами.
-  - Для DNS-теста подходит и Windows-сборка mosdns v5.3.4 (`mosdns-windows-amd64.zip` из того же релиза; SHA-256 в `checks.yml` закреплён только для linux-amd64).
+  - `bash tests/test-dns-release.sh` загружает и проверяет Windows-сборку. Уже проверенный `mosdns.exe` можно передать напрямую в `test_dns_offline.py`.
   - Без gcc (`CGO_ENABLED=0`) `go test -race` недоступен — локально запускайте `go test -count=1 ./...`.
 - Создание VM и всё остальное, что трогает хост PVE, проверяйте только через `--dry-run` и тесты с подставными командами.
 - Меняете логику — меняйте и тест; поведение, видимое пользователю, отражайте в `README.md` и `CHANGELOG.md` (раздел `Unreleased`).
-- Закреплённые значения (версия mosdns, SHA-256 в `checks.yml`, SHA коммитов действий GitHub) обновляйте осознанно и вместе с проверкой суммы.
+- Закреплённые значения (версия mosdns, SHA-256 в `tests/test-dns-release.sh`, SHA коммитов действий GitHub) обновляйте осознанно и вместе с проверкой суммы.
 - Не переписывайте рабочий код и логику ради стиля: правки минимальные, одна логическая правка на коммит (Conventional Commits: `fix:`, `docs:`, `chore:`).
 - Ветка и PR; в `main` напрямую не коммитьте. PR не вливайте сами: слияние — решение владельца.
 - Файлы `mosdns/lists/*` — стартовые заглушки, настоящие списки скачивает VM при первом запуске; не заменяйте их большими выгрузками.

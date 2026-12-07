@@ -88,17 +88,7 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
       - name: Test DNS routes with mosdns v5.3.4
-        run: |
-          work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
-          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
-            https://github.com/IrineSistiana/mosdns/releases/download/v5.3.4/mosdns-linux-amd64.zip \
-            -o "$work/mosdns.zip"
-          printf '%s  %s\n' 3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85 "$work/mosdns.zip" \
-            | sha256sum --check
-          unzip -p "$work/mosdns.zip" mosdns > "$work/mosdns"
-          chmod 0755 "$work/mosdns"
-          python3 -B tests/test_dns_offline.py "$work/mosdns"
+        run: bash tests/test-dns-release.sh
 
   native:
     name: Native checks (${{ matrix.os }})
@@ -132,6 +122,8 @@ jobs:
         run: |
           "$MOSDNS_TEST_PYTHON" -B tests/test_flatten_dlc.py
           "$MOSDNS_TEST_PYTHON" -B tests/test_threat_feeds.py
+      - name: Test DNS routes with mosdns v5.3.4
+        run: bash tests/test-dns-release.sh
       - name: Test MCP server
         working-directory: mcp
         env:

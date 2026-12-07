@@ -1,6 +1,8 @@
 """Exercise the production DNS routing with a real mosdns and local upstreams."""
 
 import contextlib
+import errno
+import random
 import re
 import shutil
 import socket
@@ -40,14 +42,14 @@ def decode_name(message, offset):
     raise ValueError("invalid DNS name")
 
 
-def query(port, name, kind=1, *, tcp=False, source="127.0.0.1", timeout=1):
+def query(port, name, kind=1, *, tcp=False, timeout=1):
     request_id = 1234
     labels = name.rstrip(".").encode("ascii").split(b".")
     question = b"".join(bytes([len(label)]) + label for label in labels) + b"\0"
     payload = HEADER.pack(request_id, 0x0100, 1, 0, 0, 0) + question + QUESTION.pack(kind, 1)
     with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
-        sock.bind((source, 0))
+        sock.bind(("127.0.0.1", 0))
         sock.connect(("127.0.0.1", port))
         if tcp:
             sock.sendall(LENGTH.pack(len(payload)) + payload)
@@ -119,10 +121,28 @@ def upstream(addresses):
             worker.join()
 
 
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+@contextlib.contextmanager
+def reserve_router_ports():
+    # TCP and UDP exclusions may cover different consecutive ranges on Windows.
+    candidates = list(range(49152, 65536))
+    random.shuffle(candidates)
+    for dns_port in candidates:
+        with contextlib.ExitStack() as sockets:
+            udp = sockets.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            tcp = sockets.enter_context(socket.socket())
+            api = sockets.enter_context(socket.socket())
+            try:
+                udp.bind(("127.0.0.1", dns_port))
+                tcp.bind(("127.0.0.1", dns_port))
+            except OSError as error:
+                # Port exclusions and availability can differ for UDP and TCP.
+                if error.errno not in (errno.EACCES, errno.EADDRINUSE):
+                    raise
+                continue
+            api.bind(("127.0.0.1", 0))
+            yield dns_port, api.getsockname()[1]
+            return
+    raise RuntimeError("could not reserve a shared UDP/TCP DNS port on loopback")
 
 
 def api_get(port, route):
@@ -132,23 +152,18 @@ def api_get(port, route):
 
 
 @contextlib.contextmanager
-def router(binary, tree, *, ports=None):
-    if ports is None:
-        port = free_port()
-        api = free_port()
-        while api == port:
-            api = free_port()
-    else:
-        port, api = ports
-    config = (ROOT / "config.yaml").read_text(encoding="utf-8")
-    dns_listener = 'listen: "0.0.0.0:53"'
-    api_listener = 'http: "127.0.0.1:9099"'
-    if config.count(dns_listener) != 2 or config.count(api_listener) != 1:
-        raise RuntimeError("expected two DNS listeners and a loopback API in config.yaml")
-    config = config.replace(dns_listener, f'listen: "127.0.0.1:{port}"')
-    config = config.replace(api_listener, f'http: "127.0.0.1:{api}"')
-    (tree / "config.yaml").write_text(config, encoding="utf-8")
-    subprocess.run([sys.executable, "-B", ROOT / "vm/prepare-cache.py", tree], check=True)
+def router(binary, tree, *, ports=None, ready_rcode=3):
+    reservation = reserve_router_ports() if ports is None else contextlib.nullcontext(ports)
+    with reservation as (port, api):
+        config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+        dns_listener = 'listen: "0.0.0.0:53"'
+        api_listener = 'http: "127.0.0.1:9099"'
+        if config.count(dns_listener) != 2 or config.count(api_listener) != 1:
+            raise RuntimeError("expected two DNS listeners and a loopback API in config.yaml")
+        config = config.replace(dns_listener, f'listen: "127.0.0.1:{port}"')
+        config = config.replace(api_listener, f'http: "127.0.0.1:{api}"')
+        (tree / "config.yaml").write_text(config, encoding="utf-8")
+        subprocess.run([sys.executable, "-B", ROOT / "vm/prepare-cache.py", tree], check=True)
     log_path = tree / "mosdns.log"
     with log_path.open("wb") as log:
         process = subprocess.Popen([binary, "start", "-c", "config.yaml"], cwd=tree, stdout=log, stderr=log)
@@ -157,7 +172,7 @@ def router(binary, tree, *, ports=None):
             if process.poll() is not None:
                 break
             try:
-                ready = query(port, "probe.home.arpa") == (3, [])
+                ready = query(port, "probe.home.arpa") == (ready_rcode, [])
                 if ready:
                     api_get(api, "/metrics")
             except OSError:
@@ -277,7 +292,11 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "missing.home.arpa"), (3, []))
         self.assertEqual(query(self.port, "2.10.10.10.in-addr.arpa", 12), (0, ["wb.home.arpa"]))
         self.assertEqual(query(self.port, "99.10.10.10.in-addr.arpa", 12), (3, []))
-        self.assertEqual(query(self.port, "wb.home.arpa", source="127.0.0.2"), (5, []))
+        with self.restart_fixture() as tree:
+            (tree / "lan-clients.txt").write_text("192.0.2.53/32\n", encoding="ascii")
+            with router(self.binary, tree, ready_rcode=5) as (port, _):
+                self.assertEqual(query(port, "wb.home.arpa"), (5, []))
+                self.assertEqual(query(port, "wb.home.arpa", tcp=True), (5, []))
 
     def test_ad_forwarding(self):
         # прямая зона: AD-апстрим выигрывает у внешнего канала
