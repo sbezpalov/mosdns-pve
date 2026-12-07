@@ -676,7 +676,7 @@ trial_start() (
   render_listener_config "$dir/config.yaml" "$port" "$api" "$dir/trial-ports" > "$dir/config.trial.json" || exit 1
   trial_ports_free "$dir/trial-ports" || exit 1
   lock_startup "$dir" || exit 1
-  (exec_trial_mosdns "$dir" "$dir/config.trial.json" "$api" "$starter") > "$dir/trial.log" 2>&1 &
+  (exec_trial_mosdns "$dir" "$dir/config.trial.json" "$api" "$starter") 8>&- > "$dir/trial.log" 2>&1 &
   pid=$!
   unlock_startup
   stop_trial() {

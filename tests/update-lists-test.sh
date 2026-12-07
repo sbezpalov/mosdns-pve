@@ -87,11 +87,15 @@ cat > "$WORK/bin/mosdns" <<'SH'
 if [ "${1:-}:${2:-}" = config:conv ]; then
   exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
 fi
+if [ "${CHECK_TRIAL_PUBLICATION_LOCK:-0}" = 1 ] && [ -e /proc/self/fd/8 ]; then exit 1; fi
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
 status=NOERROR
+if [ "${CHECK_TRIAL_PUBLICATION_LOCK:-0}" = 1 ] && [ "$7" = "${TRIAL_PORT:-15353}" ]; then
+  [ -e /proc/self/fd/8 ] || exit 1
+fi
 if [ "$7" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] \
   && [ "$(cat "$RESTART_STATE")" = 1 ]; then
   status=SERVFAIL
@@ -118,6 +122,12 @@ fi
 SH
 cat > "$WORK/bin/mv" <<'SH'
 #!/bin/sh
+if [ "${PUBLISH_SCENARIO:-}" = confirm-interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/.prev/ru-domains.txt" ]; then
+  [ "$PPID" = "$(cat "$FIXTURE_DIR/interrupted-updater")" ] || exit 2
+  "$REAL_MV" "$@" || exit 1
+  kill -KILL "$PPID"
+  exit 0
+fi
 if [ "${PUBLISH_SCENARIO:-}" = interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/ads-domains.txt" ]; then
   case "$2" in
     */.update.*/ads-domains.txt)
@@ -285,11 +295,39 @@ interrupt_update() {
 prepare
 interrupt_update
 [ "$(cat "$RESTART_STATE")" = 0 ]
+abandoned=("$MOSDNS_DIR/lists/".update.*)
+[ "${#abandoned[@]}" = 1 ]
+[ -d "${abandoned[0]}" ]
+mkdir -p "$MOSDNS_DIR/lists/.update.legacy/confirmed-previous" "$MOSDNS_DIR/lists/.update.operator-copy"
+printf 'legacy snapshot\n' > "$MOSDNS_DIR/lists/.update.legacy/confirmed-previous/retained.txt"
+printf 'operator backup\n' > "$MOSDNS_DIR/lists/.update.operator-copy/retained.txt"
+scope_target="$WORK/keep-outside-lists"
+mkdir "$scope_target"
+printf 'outside lists\n' > "$scope_target/retained.txt"
+scope_link="$MOSDNS_DIR/lists/.update.BKlink"
+if ln -s "$scope_target" "$scope_link" 2>/dev/null && [ -L "$scope_link" ]; then
+  scope_link_created=1
+else
+  scope_link_created=0
+fi
+if [ ! -e "$WORK/bin/flock" ]; then
+  (
+    exec 8>>"$MOSDNS_DIR/lists/.publish.flock"
+    flock -n 8
+    if updater 8>&-; then exit 1; fi
+    [ -d "${abandoned[0]}" ]
+  )
+fi
 if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
 if ! unchanged; then
   printf 'После SIGKILL и ошибки загрузки остались частично опубликованные списки.\n' >&2
   exit 1
 fi
+[ ! -e "${abandoned[0]}" ] || { printf 'После восстановления остался брошенный каталог загрузки.\n' >&2; exit 1; }
+grep -Fxq 'legacy snapshot' "$MOSDNS_DIR/lists/.update.legacy/confirmed-previous/retained.txt"
+grep -Fxq 'operator backup' "$MOSDNS_DIR/lists/.update.operator-copy/retained.txt"
+grep -Fxq 'outside lists' "$scope_target/retained.txt"
+if [ "$scope_link_created" = 1 ]; then [ -L "$scope_link" ]; fi
 grep -Fxq 'domain:old-ads.example' "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
 [ "$(cat "$RESTART_STATE")" = 1 ]
 [ ! -e "$MOSDNS_DIR/lists/.pending" ]
@@ -316,6 +354,42 @@ if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater --no-restart; then exit 1; fi
 unchanged
 [ "$(cat "$RESTART_STATE")" = 0 ]
 [ ! -e "$MOSDNS_DIR/lists/.pending" ]
+
+# Служба уже подтвердила новый набор, но запись .prev прервана после первого файла.
+check_interrupted_previous() {
+  local MOSDNS_DIR="$WORK/confirmed-prev-config" RESTART_STATE="$WORK/confirmed-prev-restarts"
+  local CHECK_TRIAL_PUBLICATION_LOCK=0
+  export MOSDNS_DIR RESTART_STATE CHECK_TRIAL_PUBLICATION_LOCK
+  if [ ! -e "$WORK/bin/flock" ] && [ -d /proc/self/fd ]; then CHECK_TRIAL_PUBLICATION_LOCK=1; fi
+  prepare
+  interrupt_update confirm-interrupt
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+  grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/.prev/ru-domains.txt"
+  if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+  grep -Fxq 'domain:old-ru.example' "$MOSDNS_DIR/lists/.prev/ru-domains.txt"
+  grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/.prev/geoip-ru.txt" \
+    || { printf 'После прерывания не завершена запись прежнего списка GeoIP.\n' >&2; exit 1; }
+  [ ! -e "$MOSDNS_DIR/lists/.prev/ads-domains.txt" ]
+  [ ! -e "$MOSDNS_DIR/lists/.pending" ]
+  [ ! -e "$MOSDNS_DIR/lists/.prev.pending" ]
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+  if compgen -G "$MOSDNS_DIR/lists/.update.*" >/dev/null; then exit 1; fi
+
+  MOSDNS_DIR="$WORK/previous-write-failure"
+  prepare
+  rm -- "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+  mkdir "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+  if updater; then exit 1; fi
+  [ -f "$MOSDNS_DIR/lists/.prev.pending/ads-domains.absent" ]
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+  rmdir "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
+  if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+  grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/.prev/geoip-ru.txt"
+  [ ! -e "$MOSDNS_DIR/lists/.prev.pending" ]
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+}
+check_interrupted_previous
 
 # OpenRC и Docker используют этот путь до запуска mosdns. Повторный запуск
 # восстанавливает исходный набор, даже если первая попытка отката прервалась.

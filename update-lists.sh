@@ -81,13 +81,52 @@ info() { [ "$quiet" -eq 1 ] || log "$*"; }
 
 LISTS_DIR="$MOSDNS_DIR/lists"
 PENDING="$LISTS_DIR/.pending"
+PREV="$LISTS_DIR/.prev"
+PREV_PENDING="$LISTS_DIR/.prev.pending"
 mkdir -p "$LISTS_DIR"
 
 lock_maintenance "$LOCK_FILE"
 try_lock_list_publication "$LISTS_DIR" || die "не удалось получить блокировку публикации списков"
-WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
 publishing=0
 restart_attempted=0
+
+remove_abandoned_list_work() (
+  root=$(cd -- "$LISTS_DIR" && pwd -P) || exit 1
+  for orphan in "$root"/.update.*; do
+    [ -d "$orphan" ] && [ ! -L "$orphan" ] || continue
+    name=${orphan##*/}
+    case "$name" in
+      .update.restore.*) suffix=${name#.update.restore.} ;;
+      .update.recovered.*) suffix=${name#.update.recovered.} ;;
+      *) suffix=${name#.update.} ;;
+    esac
+    [ "${#suffix}" -eq 6 ] || continue
+    case "$suffix" in *[!0-9a-zA-Z]*) continue ;; esac
+    # Старые версии оставляли подтверждённую копию внутри рабочего каталога.
+    [ ! -e "$orphan/confirmed-previous" ] && [ ! -L "$orphan/confirmed-previous" ] || continue
+    physical=$(cd -- "$orphan" && pwd -P) || continue
+    [ "$physical" = "$orphan" ] || continue
+    rm -rf -- "$orphan" || log "ПРЕДУПРЕЖДЕНИЕ: не удалось убрать временный каталог $orphan"
+  done
+)
+
+finish_previous_lists() {
+  [ -e "$PREV_PENDING" ] || [ -L "$PREV_PENDING" ] || return 0
+  [ -d "$PREV_PENDING" ] && [ ! -L "$PREV_PENDING" ] || return 1
+  mkdir -p -- "$PREV" || return 1
+  for previous_name in $mosdns_list_names; do
+    previous_file="$PREV_PENDING/$previous_name.txt"
+    previous_absent="$PREV_PENDING/$previous_name.absent"
+    if [ -f "$previous_file" ] || [ -L "$previous_file" ]; then
+      mv -fT "$previous_file" "$PREV/$previous_name.txt" || return 1
+    elif [ -f "$previous_absent" ]; then
+      rm -f -- "$PREV/$previous_name.txt" || return 1
+      rm -f -- "$previous_absent" || return 1
+    fi
+  done
+  rm -f -- "$PREV_PENDING/.not-restarted" "$PREV_PENDING/.restart-ready" || return 1
+  rmdir -- "$PREV_PENDING"
+}
 
 restart_service() {
   rm -f -- "$PENDING/.not-restarted" || return 1
@@ -117,9 +156,7 @@ cleanup() {
   rm -rf -- "$WORK"
   exit "$result"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+remove_abandoned_list_work || log "ПРЕДУПРЕЖДЕНИЕ: не удалось проверить временные каталоги списков"
 if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
   # Старый снимок без отметки мог остаться после начала перезапуска.
   if [ "$restart" -eq 0 ] && [ ! -f "$PENDING/.not-restarted" ]; then
@@ -127,6 +164,11 @@ if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
   fi
   rollback_list_update "$restart" || die "не удалось завершить предыдущий откат, резервные файлы в $PENDING"
 fi
+finish_previous_lists || die "не удалось завершить запись .prev, прежние файлы в $PREV_PENDING"
+WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 need_cmd curl python3 awk sort cmp mktemp dig
 case "$BASE_MAX_BYTES" in *[!0-9]*) die "BASE_MAX_BYTES должен быть положительным целым числом" ;; esac
 base_remaining=$(printf '%s\n' "$BASE_MAX_BYTES" | sed 's/^0*//')
@@ -497,10 +539,10 @@ copy_tree "$MOSDNS_DIR" "$WORK/tree"
 for f in $mosdns_list_names; do
   cp -f "$WORK/$f.txt" "$WORK/tree/lists/$f.txt"
 done
-trial_start "$WORK/tree" 8>&- 9>&- || die "mosdns не стартовал с новыми списками, рабочие списки не тронуты"
+# Пробная оболочка удерживает блокировку публикации до остановки пробного процесса.
+trial_start "$WORK/tree" 9>&- || die "mosdns не стартовал с новыми списками, рабочие списки не тронуты"
 
 # ---------------------------------------------------------------- снимок и подмена
-PREV="$LISTS_DIR/.prev"
 mkdir -p "$PREV" "$WORK/previous"
 : > "$WORK/previous/.not-restarted"
 for f in $mosdns_list_names; do
@@ -527,16 +569,9 @@ if [ "$restart" -eq 1 ]; then
   wait_for_config_dns 10 || die "сервис не подтвердил готовность после обновления"
   info "сервис отвечает"
 fi
-mv -fT "$PENDING" "$WORK/confirmed-previous"
+mv -fT "$PENDING" "$PREV_PENDING"
 publishing=0
 mark_base_lists_updated
 commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
-for f in $mosdns_list_names; do
-  old="$WORK/confirmed-previous/$f.txt"
-  if [ -e "$old" ] || [ -L "$old" ]; then
-    mv -fT "$old" "$PREV/$f.txt"
-  else
-    rm -f -- "$PREV/$f.txt"
-  fi
-done
+finish_previous_lists || die "не удалось завершить запись .prev, прежние файлы в $PREV_PENDING"
 info "готово: списки обновлены"
