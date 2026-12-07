@@ -32,25 +32,18 @@ func MutateForwardZone(content, action, zone string) (string, error) {
 		return "", err
 	}
 	lines := splitLines(content)
-	found := -1
-	for i, line := range lines {
-		token, ok := ruleToken(line)
-		if ok && strings.EqualFold(token, checked) {
-			found = i
-			break
-		}
-	}
+	matches := findRuleMatches(lines, checked)
 	switch action {
 	case "add":
-		if found >= 0 {
+		if len(matches) > 0 {
 			return joinLines(lines), nil
 		}
 		lines = append(lines, checked)
 	case "delete":
-		if found < 0 {
+		if len(matches) == 0 {
 			return "", fmt.Errorf("зона %s в списке не найдена", checked)
 		}
-		lines = append(lines[:found], lines[found+1:]...)
+		lines = filterOutLines(lines, matches)
 	}
 	return joinLines(lines), nil
 }

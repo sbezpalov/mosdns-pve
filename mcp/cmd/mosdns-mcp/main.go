@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -130,23 +131,22 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, gate
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
+	var tlsPair *tls.Certificate
 	if cfg.TLSCert != "" {
-		if err := auth.CheckPrivateFileMode(cfg.TLSKey); err != nil {
+		pair, err := loadTLSKeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
 			return err
 		}
+		tlsPair = &pair
 	}
 	ln, err := listen(cfg)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	if cfg.TLSCert != "" {
-		pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-		if err != nil {
-			return fmt.Errorf("пара TLS: %w", err)
-		}
+	if tlsPair != nil {
 		ln = tls.NewListener(ln, &tls.Config{
-			Certificates: []tls.Certificate{pair},
+			Certificates: []tls.Certificate{*tlsPair},
 			MinVersion:   tls.VersionTLS12,
 		})
 		logger.Info("слушатель TLS", "addr", cfg.Listen)
@@ -177,20 +177,42 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, gate
 	}
 }
 
+const maxTLSKeyBytes = 1 << 20
+
+func loadTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
+	f, err := os.Open(keyPath)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("ключ TLS %s: %w", keyPath, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("ключ TLS %s: %w", keyPath, err)
+	}
+	if err := auth.CheckPrivateFileInfo(info, keyPath); err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPEM, err := io.ReadAll(io.LimitReader(f, maxTLSKeyBytes+1))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("ключ TLS %s: %w", keyPath, err)
+	}
+	if len(keyPEM) > maxTLSKeyBytes {
+		return tls.Certificate{}, fmt.Errorf("ключ TLS %s превышает %d байт", keyPath, maxTLSKeyBytes)
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("сертификат TLS %s: %w", certPath, err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("пара TLS: %w", err)
+	}
+	return pair, nil
+}
+
 func listen(cfg config.Config) (net.Listener, error) {
 	if path, ok := cfg.UnixSocket(); ok {
-		if err := removeStaleSocket(path); err != nil {
-			return nil, err
-		}
-		ln, err := net.Listen("unix", path)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(path, cfg.SocketMode); err != nil {
-			_ = ln.Close()
-			return nil, err
-		}
-		return ln, nil
+		return listenUnix(path, cfg.SocketMode)
 	}
 	return net.Listen("tcp", cfg.Listen)
 }

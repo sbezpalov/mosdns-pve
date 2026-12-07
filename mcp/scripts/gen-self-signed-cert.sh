@@ -27,6 +27,11 @@ if [ "$cert" = "$key" ]; then
   echo "Пути сертификата и ключа не должны совпадать: $cert" >&2
   exit 1
 fi
+case "$cert:$key" in
+  */|*/:*|*:)
+    echo "Ожидается путь к файлу, а не каталогу" >&2
+    exit 1 ;;
+esac
 if [ -e "$cert" ] || [ -L "$cert" ] || [ -e "$key" ] || [ -L "$key" ]; then
   echo "Файл уже есть: не перезаписываю $cert или $key" >&2
   exit 1
@@ -45,7 +50,9 @@ valid_ipv4() {
   esac
   awk -F. -v ip="$1" 'BEGIN {
     if (split(ip, o, ".") != 4) exit 1
-    for (i = 1; i <= 4; i++) if (o[i] == "" || o[i] + 0 > 255) exit 1
+    for (i = 1; i <= 4; i++) {
+      if (o[i] == "" || (length(o[i]) > 1 && substr(o[i], 1, 1) == "0") || o[i] + 0 > 255) exit 1
+    }
   }'
 }
 
@@ -72,6 +79,13 @@ fi
 if [ ! -d "$key_dir" ]; then
   mkdir -p -- "$key_dir"
   chmod 0700 "$key_dir"
+fi
+
+cert_real=$(cd -- "$cert_dir" && pwd -P)/$(basename -- "$cert")
+key_real=$(cd -- "$key_dir" && pwd -P)/$(basename -- "$key")
+if [ "$cert_real" = "$key_real" ]; then
+  echo "Пути сертификата и ключа не должны совпадать: $cert" >&2
+  exit 1
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-cert.XXXXXX")
@@ -101,8 +115,11 @@ openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
 
 chmod 0600 "$work/key.pem"
 chmod 0644 "$work/cert.pem"
-mv -f "$work/key.pem" "$key"
-mv -f "$work/cert.pem" "$cert"
+mv -f -- "$work/key.pem" "$key"
+if ! mv -f -- "$work/cert.pem" "$cert"; then
+  rm -f -- "$key"
+  exit 1
+fi
 
 echo "Сертификат: $cert (CN=$fqdn, SAN=$san_list)"
 echo "Ключ: $key"

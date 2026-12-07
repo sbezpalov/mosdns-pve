@@ -1,6 +1,8 @@
 package store
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -293,5 +295,70 @@ func TestZones(t *testing.T) {
 	}
 	if _, ok := ZoneFor("example.com", zones); ok {
 		t.Fatal("чужая зона принята")
+	}
+}
+
+func TestMutateDeduplicatesShadowedLinesAndCanonicalizesPTR(t *testing.T) {
+	hostsDup := "wb.home.arpa 10.10.10.2 # primary\nwb.home.arpa 10.10.10.99\nother.home.arpa 10.10.10.5\n"
+	updated, err := MutateHosts(hostsDup, "update", "wb.home.arpa", "10.10.10.3", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(updated, "wb.home.arpa") != 1 || !strings.Contains(updated, "wb.home.arpa  10.10.10.3 # primary") {
+		t.Fatalf("update не убрал дубль:\n%s", updated)
+	}
+	deleted, err := MutateHosts(hostsDup, "delete", "WB.home.arpa", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(deleted, "wb.home.arpa") {
+		t.Fatalf("delete не удалил все дубли:\n%s", deleted)
+	}
+
+	rulesDup := "Example.COM\nkeep.com\nexample.com\n"
+	removedRule, err := MutateRule(rulesDup, "remove", "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(removedRule), "example.com") || !strings.Contains(removedRule, "keep.com") {
+		t.Fatalf("MutateRule remove не удалил все дубли:\n%s", removedRule)
+	}
+
+	zonesDup := "corp.example\nlab.example\nCORP.example\n"
+	removedZone, err := MutateForwardZone(zonesDup, "delete", "corp.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(removedZone), "corp.example") || !strings.Contains(removedZone, "lab.example") {
+		t.Fatalf("MutateForwardZone delete не удалил все дубли:\n%s", removedZone)
+	}
+
+	ptrNets := "10.10.10.5/24\n10.10.10.0/24\n192.168.1.0/24\n"
+	if _, err := MutatePTRNet(ptrNets, "add", "10.10.10.0/24"); err == nil {
+		t.Fatal("канонический дубль CIDR принят")
+	}
+	removedNet, err := MutatePTRNet(ptrNets, "delete", "10.10.10.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(removedNet, "10.10.10.") || !strings.Contains(removedNet, "192.168.1.0/24") {
+		t.Fatalf("MutatePTRNet delete не удалил все эквивалентные строки:\n%s", removedNet)
+	}
+}
+
+func TestAtomicOperationsRejectDirectories(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Backup(dir, sub); err == nil {
+		t.Fatal("Backup принял каталог")
+	}
+	if err := WriteAtomic(sub, []byte("x\n"), 0o644); err == nil {
+		t.Fatal("WriteAtomic принял каталог")
+	}
+	if err := CopyAtomic(filepath.Join(dir, "out.txt"), sub); err == nil {
+		t.Fatal("CopyAtomic принял каталог")
 	}
 }

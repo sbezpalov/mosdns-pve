@@ -6,6 +6,13 @@
 
 ### Исправлено
 
+- В MCP-сервере (`mcp/`):
+  - Unix-сокет создаётся во временном каталоге `0700` (или под `umask 0077`) с `chmod` до переименования, а проверка режима и чтение TLS-ключа разделяют один открытый дескриптор.
+  - Блокировка каталога (`lockDir`) поддерживает отмену и таймаут по `ctx.Done()`.
+  - Запись, копирование, резервное копирование и снимки `last-good` проверяют тип цели через `os.Lstat` и отклоняют символические ссылки, каталоги и FIFO.
+  - Мутации `hosts-home.txt`, списков правил, зон пересылки и `ptr-nets.txt` удаляют все дублирующиеся строки (с канонизацией CIDR в `ptr-nets.txt`).
+  - Ужесточены валидация DoT-адресов (`validate.UpstreamAddr`), проверка канонических путей и ведущих нулей IPv4 в `gen-self-signed-cert.sh`, контроль `checkpath`/`retry` в `mcp/openrc/mosdns-mcp` и раздельный таймаут `Reload`/`API.Ready` при откате.
+
 - В шаблоне Zabbix (`zabbix/templates/mosdns-pve.yaml`, `7.0-3`) на целочисленных метриках Prometheus (`UNSIGNED`) добавлен шаг `MULTIPLIER: 1` после `PROMETHEUS_PATTERN` для корректного разбора научной записи (`1e+06`), а элементам и правилу LLD UserParameter выставлен `timeout: 10s` (выше `Timeout=8` агента и `TIMEOUT=5` скрипта).
 
 - `zabbix/libexec/mosdns-metrics.sh` поддерживает fallback на BSD `stat -f %m` и при недоступности mtime возвращает `"age_sec":null` вместо ложного `0` без записи в stderr.
