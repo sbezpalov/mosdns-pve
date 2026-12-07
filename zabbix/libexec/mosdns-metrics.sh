@@ -249,8 +249,19 @@ cmd_lists() {
   case $now in
     ''|*[!0-9]*) now=$(date +%s) ;;
   esac
-  td_enabled=$(conf_url_enabled THREAT_DOMAIN_URLS)
-  ti_enabled=$(conf_url_enabled THREAT_IP_URLS)
+  settings=
+  settings_file="$MOSDNS_DIR/lists/.threat-enabled"
+  if [ -f "$settings_file" ]; then
+    IFS= read -r settings 2>/dev/null < "$settings_file" || settings=
+  fi
+  case "$settings" in
+    '0 0'|'0 1'|'1 0'|'1 1')
+      td_enabled=${settings% *}
+      ti_enabled=${settings#* } ;;
+    *)
+      td_enabled=$(conf_url_enabled THREAT_DOMAIN_URLS)
+      ti_enabled=$(conf_url_enabled THREAT_IP_URLS) ;;
+  esac
   printf '{"lists":{'
   emit_list_json ru_domains ru-domains 1 .last-update "$now"
   printf ','

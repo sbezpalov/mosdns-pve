@@ -321,6 +321,33 @@ assert d["threat_domains"] == {"present": 1, "enabled": 1, "rules": 3, "age_sec"
 assert d["threat_ips"] == {"present": 1, "enabled": 1, "rules": 1, "age_sec": 200000}, d["threat_ips"]
 PY
 
+# Флаги обновлятора учитывают вычисленную конфигурацию даже без доступа к ней.
+cat > "$lists_etc/update-lists.conf" <<'CONF'
+THREAT_DOMAIN_URLS="https://fixture.invalid/domains"
+THREAT_IP_URLS=""
+CONF
+printf '%s\n' '0 1' > "$lists_etc/lists/.threat-enabled"
+lists_ti=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+python3 - "$lists_ti" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["threat_domains"]["enabled"] == 0, d["threat_domains"]
+assert d["threat_ips"]["enabled"] == 1, d["threat_ips"]
+PY
+printf '%s\n' 'broken' > "$lists_etc/lists/.threat-enabled"
+lists_ti=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists)
+python3 - "$lists_ti" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["threat_domains"]["enabled"] == 1, d["threat_domains"]
+assert d["threat_ips"]["enabled"] == 0, d["threat_ips"]
+PY
+rm "$lists_etc/lists/.threat-enabled"
+mkdir "$lists_etc/lists/.threat-enabled"
+lists_directory=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$now_epoch" "$SCRIPT" lists 2>"$WORK/lists.err")
+[ "$lists_directory" = "$lists_ti" ] || fail "каталог вместо флагов не должен менять метрики"
+[ ! -s "$WORK/lists.err" ] || fail "каталог вместо флагов не должен попадать в вывод агента"
+
 # Отсутствующие файлы дают present=0 и не ломают JSON; conf не исполняется как shell
 lists_empty=$WORK/lists-empty
 mkdir -p "$lists_empty"

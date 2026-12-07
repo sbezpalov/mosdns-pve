@@ -752,7 +752,7 @@ zabbix_export:
           key: 'mosdns.lists.threat_domains.enabled'
           delay: '0'
           value_type: UNSIGNED
-          description: '1, если в /etc/mosdns/update-lists.conf задан THREAT_DOMAIN_URLS.'
+          description: '1, если обновлятор запущен с непустым THREAT_DOMAIN_URLS.'
           master_item:
             key: 'mosdns.lists'
           preprocessing:
@@ -778,7 +778,7 @@ zabbix_export:
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.rules)=0'
               name: 'mosdns: TI-фид threat-domains включён, но пуст'
               priority: WARNING
-              description: 'THREAT_DOMAIN_URLS задан, но в threat-domains.txt нет правил.'
+              description: 'Доменный TI-фид включён, число активных правил равно нулю.'
               manual_close: 'YES'
 
         - uuid: 7b4c9e10a2f34d81b560c0de0000000a
@@ -809,7 +809,7 @@ zabbix_export:
           key: 'mosdns.lists.threat_ips.enabled'
           delay: '0'
           value_type: UNSIGNED
-          description: '1, если в /etc/mosdns/update-lists.conf задан THREAT_IP_URLS.'
+          description: '1, если обновлятор запущен с непустым THREAT_IP_URLS.'
           master_item:
             key: 'mosdns.lists'
           preprocessing:
@@ -835,7 +835,7 @@ zabbix_export:
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.rules)=0'
               name: 'mosdns: TI-фид threat-ips включён, но пуст'
               priority: WARNING
-              description: 'THREAT_IP_URLS задан, но в threat-ips.txt нет правил.'
+              description: 'IP TI-фид включён, число активных правил равно нулю.'
               manual_close: 'YES'
 
         - uuid: 7b4c9e10a2f34d81b560c0de0000000d

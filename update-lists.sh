@@ -188,6 +188,20 @@ rollback_list_update() {
   log "откат списков завершён"
 }
 
+publish_threat_settings() (
+  # Используем то же разбиение, что и при выборе источников TI.
+  set -f
+  # shellcheck disable=SC2086
+  set -- $THREAT_DOMAIN_URLS
+  domain_enabled=$(( $# > 0 ))
+  # shellcheck disable=SC2086
+  set -- $THREAT_IP_URLS
+  ip_enabled=$(( $# > 0 ))
+  settings="$WORK/.threat-enabled"
+  printf '%s %s\n' "$domain_enabled" "$ip_enabled" > "$settings" &&
+    chmod 0644 "$settings" && mv -fT "$settings" "$LISTS_DIR/.threat-enabled"
+)
+
 cleanup() {
   result=$?
   trap '' INT TERM
@@ -212,6 +226,7 @@ WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+publish_threat_settings || log 'ПРЕДУПРЕЖДЕНИЕ: не удалось записать признаки включения TI-фидов'
 need_cmd curl python3 awk sort cmp mktemp dig
 case "$BASE_MAX_BYTES" in *[!0-9]*) die "BASE_MAX_BYTES должен быть положительным целым числом" ;; esac
 base_remaining=$(printf '%s\n' "$BASE_MAX_BYTES" | sed 's/^0*//')

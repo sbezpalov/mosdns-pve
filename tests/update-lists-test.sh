@@ -495,6 +495,28 @@ cp "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/sys-ca.pem"
 
 domain_urls='https://fixture/ti-domains.txt https://fixture/ti-extra-domains.txt'
 ip_urls='https://fixture/ti-ips.txt'
+
+# Признаки описывают настройки запуска, даже если обязательный список недоступен.
+check_threat_settings() {
+  local MOSDNS_DIR="$WORK/threat-settings-config" RESTART_STATE="$WORK/threat-settings-restarts"
+  local GEOIP_RU_V6_URLS="$WORK/geo6-empty" MOSDNS_UPDATE_CONF="$MOSDNS_DIR/update-lists.conf"
+  export MOSDNS_DIR RESTART_STATE GEOIP_RU_V6_URLS MOSDNS_UPDATE_CONF
+  prepare
+  cat > "$MOSDNS_UPDATE_CONF" <<'CONF'
+THREAT_DOMAIN_URLS=${FIXTURE_DOMAIN_URLS:-}
+THREAT_IP_URLS=${FIXTURE_IP_URLS:-}
+CONF
+  chmod 0600 "$MOSDNS_UPDATE_CONF"
+  if FIXTURE_DOMAIN_URLS="$domain_urls" FIXTURE_IP_URLS=$' \t' updater; then exit 1; fi
+  grep -Fxq '1 0' "$MOSDNS_DIR/lists/.threat-enabled"
+  if FIXTURE_DOMAIN_URLS='' FIXTURE_IP_URLS="$ip_urls" updater; then exit 1; fi
+  grep -Fxq '0 1' "$MOSDNS_DIR/lists/.threat-enabled"
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+  [ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+  unchanged
+}
+check_threat_settings
+
 threat_updater() {
   THREAT_DOMAIN_URLS="$1" \
   THREAT_IP_URLS="${2:-}" \
