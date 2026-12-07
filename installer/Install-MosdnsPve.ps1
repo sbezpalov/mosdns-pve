@@ -766,6 +766,20 @@ function Get-SshPrefix {
   return $prefix
 }
 
+function Get-OpenSshToolPath {
+  param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('ssh', 'scp')]
+    [string]$Name
+  )
+  # Штатный OpenSSH Windows парсит командную строку предсказуемо. MSYS-сборка из Git
+  # (попадает в PATH раньше System32) ломает сложные кавычки в удалённой команде
+  # («unterminated quoted string»), поэтому System32 предпочтителен.
+  $winTool = Join-Path $env:SystemRoot "System32\OpenSSH\$Name.exe"
+  if (Test-Path -LiteralPath $winTool -PathType Leaf) { return $winTool }
+  return (Get-Command $Name -ErrorAction Stop).Source
+}
+
 function Invoke-OpenSshProcess {
   param(
     [Parameter(Mandatory = $true)][string]$FileName,
@@ -950,7 +964,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
   }
   else {
     $cfg = $script:Cfg
-    $ssh = (Get-Command ssh -ErrorAction Stop).Source
+    $ssh = Get-OpenSshToolPath -Name 'ssh'
     $sshArgs = @(Get-SshPrefix) + @('-p', [string]$cfg['Port'], '--', "$($cfg['User'])@$($cfg['PveHost'])", $remote)
     $result = Invoke-OpenSshProcess -FileName $ssh -ArgumentList $sshArgs -TimeoutSec $TimeoutSec -Live:$Live
   }
@@ -1189,7 +1203,7 @@ function Send-StageToNode {
   }
   else {
     $cfg = $script:Cfg
-    $scp = (Get-Command scp -ErrorAction Stop).Source
+    $scp = Get-OpenSshToolPath -Name 'scp'
     $hostSpec = $cfg['PveHost']
     if ($hostSpec -match ':') { $hostSpec = "[$hostSpec]" }
     $target = "$($cfg['User'])@${hostSpec}:$($script:UploadPath)/"
@@ -1702,7 +1716,7 @@ function Send-UpgradeArchiveToGuest {
   }
   else {
     $cfg = $script:Cfg
-    $scp = (Get-Command scp -ErrorAction Stop).Source
+    $scp = Get-OpenSshToolPath -Name 'scp'
     $hostSpec = $cfg['PveHost']
     if ($hostSpec -match ':') { $hostSpec = "[$hostSpec]" }
     $target = "$($cfg['User'])@${hostSpec}:$created/"
