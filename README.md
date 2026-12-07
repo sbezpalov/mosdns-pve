@@ -428,7 +428,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 |---|---|
 | `bash tests/render-user-data-test.sh` | `--dry-run`, сборку и клонирование с подставными командами PVE, сверку SHA-512, настройки сети и cloud-init |
 | `python3 -B tests/test_flatten_dlc.py` | Чтение архива v2fly, фильтрацию включений и обработку некорректных категорий |
-| `python3 -B tests/test_threat_feeds.py` | Нормализация доменных/IP TI-фидов (`drop_private`), проверка URL/токена `0600` и пин `INCO Enterprise Root` |
+| `python3 -B tests/test_threat_feeds.py` | Нормализация доменных/IP TI-фидов (`drop_private`), проверка URL/токена `0600` и пин `INCO Enterprise Root`. Зависший вспомогательный процесс завершает тест с именем команды и тайм-аутом |
 | `bash tests/update-lists-test.sh` | Обновление списков с локальными источниками и откат при сбоях |
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации, конфликты пробного порта и восстановление прежних файлов |

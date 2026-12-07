@@ -6,22 +6,35 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "vm" / "threat-feeds.py"
 INCO_CA = ROOT / "vm" / "inco-enterprise-ca.pem"
 
 
-def run_helper(*args):
-    return subprocess.run(
-        [sys.executable, str(HELPER), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def run_helper(*args, timeout=15):
+    try:
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "-B", str(HELPER), *args],
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"threat-feeds.py {args[0]} did not finish within {timeout} s") from None
 
 
 class ThreatFeedsHelperTest(unittest.TestCase):
+    def test_helper_timeout_reports_the_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stalled = Path(tmp) / "stalled-helper.py"
+            stalled.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+            with patch(f"{__name__}.HELPER", stalled):
+                with self.assertRaisesRegex(AssertionError, r"threat-feeds\.py validate-url.*0\.25 s"):
+                    run_helper("validate-url", "https://example.test/", timeout=0.25)
+
     def test_validate_url(self):
         self.assertEqual(run_helper("validate-url", "https://hub.mscs.ru/feeds/domain-blocklist").returncode, 0)
         for bad in (
