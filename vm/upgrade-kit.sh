@@ -93,11 +93,7 @@ rollback_kit() {
   fi
   log "прежние файлы восстановлены"
   if [ "$restart" -eq 1 ] && [ -f "$kit_pending/.restart" ]; then
-    restored_udp=
-    if [ -f "$kit_pending/previous-udp" ]; then
-      IFS= read -r restored_udp < "$kit_pending/previous-udp" || return 1
-    fi
-    if ! restart_service || ! wait_for_config_dns 10 "$restored_udp"; then
+    if ! restart_service || ! wait_for_config_dns 10; then
       log "ОШИБКА: файлы восстановлены, но сервис не подтвердил готовность"
       return 1
     fi
@@ -270,7 +266,6 @@ stage_config() {
     need_cmd python3
     if [ -r "$cur_cfg" ]; then
       expected=$(read_listeners "$cur_cfg" keep-api) || die "не удалось определить привязки действующего config.yaml; используйте --keep-config"
-      previous_udp=${expected%% *}
     else
       expected=$(read_listeners "$src_cfg" check-api) || die "не удалось разобрать config.yaml из комплекта"
     fi
@@ -310,7 +305,6 @@ stage_config() {
 }
 
 STAGED_CONFIG=$WORK/config.yaml
-previous_udp=
 if [ "$keep_config" -eq 0 ]; then
   stage_config "$SRC/config.yaml" "$MOSDNS_DIR/config.yaml" "$STAGED_CONFIG"
 fi
@@ -488,7 +482,6 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; t
   save_original "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
-if [ -n "$previous_udp" ]; then printf '%s\n' "$previous_udp" > "$backup_stage/previous-udp"; fi
 
 publishing=1
 mv -fT "$backup_stage" "$kit_pending"

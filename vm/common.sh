@@ -307,30 +307,90 @@ dns_probe_target() {
   printf '%s\n' "${endpoint% *}"
 }
 
-# Успешный DNS-ответ в локальной зоне, включая отсутствие имени.
-dns_healthy() {
-  probe_host=${2:-127.0.0.1}
-  dns_answer=$(dig +time=1 +tries=1 +noall +comments -p "$1" "@$probe_host" probe.home.arpa A 2>/dev/null) \
-    || return 1
-  printf '%s\n' "$dns_answer" | grep -Eq 'status: (NOERROR|NXDOMAIN),'
-}
+# mosdns_dns_endpoints CONFIG — протокол, адрес и порт для каждого слушателя.
+mosdns_dns_endpoints() (
+  parsed=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$parsed"' EXIT
+  mosdns_config_json "$1" "$parsed/config.json" || exit 1
+  python3 -B - "$parsed/config.json" <<'PY'
+import json
+import re
+import sys
 
-wait_for_dns() {
-  attempts=$2
-  probe_host=${3:-127.0.0.1}
+sys.stdout.reconfigure(newline="\n")
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+
+endpoints = {"udp_server": [], "tcp_server": []}
+for plugin in config.get("plugins", []):
+    kind = plugin.get("type")
+    if kind not in endpoints:
+        continue
+    listen = plugin.get("args", {}).get("listen")
+    if not isinstance(listen, str):
+        sys.exit(1)
+    host, separator, port = listen.rpartition(":")
+    if not separator or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+        sys.exit(1)
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
+        sys.exit(1)
+    endpoints[kind].append((host, int(port)))
+
+if not all(endpoints.values()):
+    sys.exit("в конфигурации нужны DNS-слушатели UDP и TCP")
+for kind, addresses in endpoints.items():
+    for host, port in addresses:
+        print(kind.split("_", 1)[0], host, port)
+PY
+)
+
+# Успешный DNS-ответ в локальной зоне по указанному транспорту.
+dns_healthy() (
+  port=$1
+  host=$2
+  protocol=$3
+  case "$protocol" in
+    udp) set -- +notcp +ignore ;;
+    tcp) set -- +tcp ;;
+    *) exit 1 ;;
+  esac
+  answer=$(dig -r +time=1 +tries=1 +noall +comments -p "$port" "@$host" probe.home.arpa A "$@" 2>/dev/null) \
+    || exit 1
+  if printf '%s\n' "$answer" | grep -Eq '^;; flags:([^;]*[[:blank:]])tc([[:blank:];])'; then
+    exit 1
+  fi
+  printf '%s\n' "$answer" | grep -Eq '^;; .*status: (NOERROR|NXDOMAIN),'
+)
+
+# CHECK_PORT переопределяет порт UDP-пробы. TCP проверяет свой listen.
+wait_for_config_dns() (
+  attempts=$1
+  [ "$attempts" -gt 0 ] || exit 1
+  endpoints=$(mosdns_dns_endpoints "$MOSDNS_DIR/config.yaml") || {
+    log "не удалось определить привязки DNS для проверки"
+    exit 1
+  }
   while [ "$attempts" -gt 0 ]; do
-    dns_healthy "$1" "$probe_host" && return 0
+    failed=
+    while IFS=' ' read -r protocol host port; do
+      if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
+      if ! dns_healthy "$port" "$host" "$protocol"; then
+        failed="$protocol $host порт $port"
+        break
+      fi
+    done <<EOF
+$endpoints
+EOF
+    [ -n "$failed" ] || exit 0
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done
-  return 1
-}
-
-# wait_for_config_dns ATTEMPTS [LISTEN] — проверяет действующий адрес и порт, с переопределением CHECK_PORT.
-wait_for_config_dns() {
-  endpoint=$(dns_probe_endpoint "${2:-}") || return 1
-  wait_for_dns "${CHECK_PORT:-${endpoint##* }}" "$1" "${endpoint% *}"
-}
+  log "DNS не отвечает: $failed"
+  exit 1
+)
 
 # Проверяем, что пробный запуск может занять свои адреса и освободил их после
 # остановки. TCP на POSIX использует тот же SO_REUSEADDR, что и слушатели Go.
@@ -395,7 +455,7 @@ trial_start() (
     if ! kill -0 "$pid" 2>/dev/null; then
       break
     fi
-    if dns_healthy "$port" && kill -0 "$pid" 2>/dev/null; then
+    if dns_healthy "$port" 127.0.0.1 udp && dns_healthy "$port" 127.0.0.1 tcp && kill -0 "$pid" 2>/dev/null; then
       ok=1
       break
     fi

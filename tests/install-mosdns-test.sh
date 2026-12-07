@@ -18,6 +18,7 @@ export RESTART_STATE="$WORK/restart-count" DOWNLOAD_STATE="$WORK/downloaded"
 export MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_BIN="$WORK/target/mosdns" MOSDNS_DIR="$WORK/etc"
 export MOSDNS_STATE_DIR="$WORK/state" MOSDNS_LOG_DIR="$WORK/log" MAINTENANCE_LOCK="$WORK/lock"
 export CHECK_PORT=15553 REAL_SLEEP
+export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"
 REAL_SLEEP=$(command -v sleep)
 mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated"
 cp "$ROOT/config.yaml" "$MOSDNS_DIR/"
@@ -65,6 +66,9 @@ status=NOERROR
 if [ "${DNS_SCENARIO:-}" = servfail ] && [ "$(cat "$RESTART_STATE")" = 1 ]; then
   status=SERVFAIL
 fi
+case "${DNS_SCENARIO:-}:$(cat "$RESTART_STATE"): $* " in
+  'tcp-fail:1: '*'+tcp '*) exit 9 ;;
+esac
 printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 100\n' "$status"
 SH
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/getent"
@@ -90,6 +94,9 @@ ver = sys.argv[2]
 fail_start = sys.argv[3] == "1"
 body = (
     "#!/bin/sh\n"
+    'if [ "${1:-}:${2:-}" = config:conv ]; then\n'
+    '  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"\n'
+    'fi\n'
     'if [ "$1" = start ]; then\n'
     + ('  exit 1\n' if fail_start else '  while :; do "$REAL_SLEEP" 0.1; done\n')
     + 'fi\n'
@@ -113,7 +120,13 @@ make_release() {
 install_test() { sh "$ROOT/vm/install-mosdns.sh" "$@"; }
 old_version() { [ "$("$MOSDNS_BIN" version)" = v5.3.40 ]; }
 prepare() {
-  printf '#!/bin/sh\nprintf "v5.3.40\\n"\n' > "$MOSDNS_BIN"
+  cat > "$MOSDNS_BIN" <<'SH'
+#!/bin/sh
+if [ "${1:-}:${2:-}" = config:conv ]; then
+  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
+fi
+printf 'v5.3.40\n'
+SH
   chmod +x "$MOSDNS_BIN"
   printf '0\n' > "$RESTART_STATE"
 }
@@ -155,10 +168,12 @@ if RESTART_SCENARIO=fail install_test; then exit 1; fi
 old_version
 [ "$("$MOSDNS_BIN.prev" version)" = v5.3.39 ]
 
-prepare
-if DNS_SCENARIO=servfail install_test; then exit 1; fi
-[ "$(cat "$RESTART_STATE")" = 2 ]
-old_version
+for scenario in servfail tcp-fail; do
+  prepare
+  if DNS_SCENARIO=$scenario install_test; then exit 1; fi
+  [ "$(cat "$RESTART_STATE")" = 2 ]
+  old_version
+done
 
 # Прерывание сразу после публикации кандидата оставляет полноценную копию
 # для восстановления, даже если GitHub при следующем запуске недоступен.

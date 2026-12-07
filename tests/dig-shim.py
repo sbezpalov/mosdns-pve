@@ -2,7 +2,7 @@
 """Минимальная замена dig для проверок на машине без bind-tools (использует dnspython).
 
 Поддерживает только то, что нужно скриптам комплекта и tests/local-test.sh:
-  dig [+short] [+noall] [+comments] [+time=N] [+tries=N] [+tcp] [-p PORT] [@SERVER] NAME [TYPE]
+  dig [+short] [+noall] [+comments] [+time=N] [+tries=N] [+tcp|+notcp] [+ignore] [-p PORT] [@SERVER] NAME [TYPE]
   dig -x ADDRESS ...
 На VM используется настоящий dig из пакета bind-tools; этот файл в архив комплекта
 попадает только как тестовый инструмент.
@@ -22,6 +22,7 @@ def main(argv):
     timeout = 5.0
     tries = 3
     tcp = False
+    ignore_truncation = False
     port = 53
     server = "127.0.0.1"
     name = None
@@ -41,6 +42,10 @@ def main(argv):
             tries = int(a.split("=", 1)[1])
         elif a == "+tcp":
             tcp = True
+        elif a == "+notcp":
+            tcp = False
+        elif a == "+ignore":
+            ignore_truncation = True
         elif a in ("+noall", "+nocomments", "+answer", "+nostats", "+noedns"):
             pass
         elif a == "-p":
@@ -75,7 +80,7 @@ def main(argv):
     for _ in range(max(tries, 1)):
         try:
             resp = dns.query.tcp(q, server, timeout=timeout, port=port) if tcp else dns.query.udp(q, server, timeout=timeout, port=port)
-            if resp.flags & dns.flags.TC and not tcp:
+            if resp.flags & dns.flags.TC and not tcp and not ignore_truncation:
                 resp = dns.query.tcp(q, server, timeout=timeout, port=port)
             break
         except (dns.exception.Timeout, OSError):
@@ -90,6 +95,7 @@ def main(argv):
         return 0
     if comments:
         print(";; ->>HEADER<<- opcode: QUERY, status: %s, id: %d" % (dns.rcode.to_text(resp.rcode()), resp.id))
+        print(f";; flags: {dns.flags.to_text(resp.flags).lower()};")
         return 0
     print(resp.to_text())
     return 0

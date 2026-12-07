@@ -48,14 +48,14 @@ fi
 
 # 5. Поднимаем DNS со списками из комплекта до обращения к интернет-источникам.
 rc-service mosdns start
-wait_for_dns 53 10 || die "mosdns не отвечает; см. /var/log/mosdns/mosdns.log"
-log "mosdns отвечает на 127.0.0.1:53"
+wait_for_config_dns 10 || die "mosdns не отвечает; см. /var/log/mosdns/mosdns.log"
+log "mosdns отвечает по UDP и TCP"
 
 # 6. Обновлятор проверяет новые списки, перезапускает службу и откатывается при сбое.
 if /usr/local/sbin/mosdns-update-lists; then
   log "списки проверены и обновлены при необходимости"
 else
-  wait_for_dns 53 10 || die "mosdns не восстановился после попытки обновления списков"
+  wait_for_config_dns 10 || die "mosdns не восстановился после попытки обновления списков"
   log "ПРЕДУПРЕЖДЕНИЕ: работают прежние списки; следующая попытка по cron (daily)"
 fi
 echo "=== готово ==="

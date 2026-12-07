@@ -15,6 +15,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
 export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
+export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" PROBE_LOG="$WORK/probe-log"
 printf '0\n' > "$RESTART_COUNT"
 REAL_SLEEP=$(command -v sleep)
 REAL_MV=$(command -v mv)
@@ -22,30 +23,27 @@ REAL_MV=$(command -v mv)
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
 if [ "${1:-}:${2:-}" = config:conv ]; then
-  exec python3 - "$4" "$6" <<'PY'
-import json
-import re
-import sys
-from pathlib import Path
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-api = re.search(r'^api:\n  http: "([^"]+)"', text, re.M)
-plugins = []
-for block in re.split(r"\n  - tag: [^\n]+\n", text)[1:]:
-    kind = re.search(r"^    type: (udp_server|tcp_server)\s*$", block, re.M)
-    address = re.search(r'^      listen: "([^"]+)"', block, re.M)
-    if kind and address:
-        plugins.append({"type": kind[1], "args": {"listen": address[1]}})
-with Path(sys.argv[2]).open("x", encoding="utf-8") as stream:
-    json.dump({"api": {"http": api[1] if api else None}, "plugins": plugins}, stream)
-PY
+  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
 fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
-if [ "$6" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] && [ "$(cat "$RESTART_COUNT")" = 1 ]; then
+port=$7
+host=$8
+count=$(cat "$RESTART_COUNT")
+transport=udp
+case " $* " in
+  *' +tcp '*) transport=tcp ;;
+esac
+printf '%s %s %s %s\n' "$count" "$transport" "$host" "$port" >> "$PROBE_LOG"
+if [ "$transport" = tcp ]; then
+  case "${DNS_SCENARIO:-}:$count" in
+    tcp-trial:0|tcp-fail:1|tcp-fail-rollback:1|tcp-fail-rollback:2) exit 9 ;;
+  esac
+fi
+if [ "$port" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] && [ "$count" = 1 ]; then
   printf ';; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 100\n'
   exit 0
 fi
@@ -126,6 +124,7 @@ setup_vm() {
   printf 'export MOSDNS_QUERY_LOG=1\n' > "$CONFD_DIR/mosdns"
   printf 'Server=10.10.10.100\n' > "$WORK/vm/etc/zabbix/zabbix_agent2.d/mosdns.conf"
   printf '0\n' > "$RESTART_COUNT"
+  : > "$PROBE_LOG"
 }
 
 upgrade() { sh "$ROOT/vm/upgrade-kit.sh" "$@"; }
@@ -275,6 +274,14 @@ grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "п�
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой вызвал перезапуск"
 
 setup_vm
+if DNS_SCENARIO=tcp-trial upgrade --from "$ROOT" > "$WORK/tcp-trial.log" 2>&1; then
+  fail "комплект опубликован после отказа TCP в пробном запуске"
+fi
+grep -Fxq '0 tcp @127.0.0.1 15353' "$PROBE_LOG" || fail "пробный запуск не проверил TCP"
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "пробный сбой TCP изменил mosdns-ctl"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой TCP вызвал перезапуск"
+
+setup_vm
 if RESTART_SCENARIO=fail upgrade --from "$ROOT" 2>/dev/null; then
   fail "сбой перезапуска не остановил обновление"
 fi
@@ -290,6 +297,34 @@ fi
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при SERVFAIL не вернул mosdns-ctl"
 [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат при SERVFAIL не удалил ad-zones.txt"
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате после SERVFAIL"
+
+setup_vm
+sed -i -e '/type: udp_server/,/listen:/s/listen: .*/listen: "10.10.10.53:15451"/' \
+       -e '/type: tcp_server/,/listen:/s/listen: .*/listen: "[::1]:15452"/' "$MOSDNS_DIR/config.yaml"
+cp "$MOSDNS_DIR/config.yaml" "$WORK/tcp-previous.yaml"
+if CHECK_PORT='' DNS_SCENARIO=tcp-fail upgrade --from "$ROOT" > "$WORK/tcp-fail.log" 2>&1; then
+  fail "обновление подтвердилось при недоступном TCP"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при отказе TCP не вернул mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат при отказе TCP не удалил новый ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате после отказа TCP"
+cmp -s "$WORK/tcp-previous.yaml" "$MOSDNS_DIR/config.yaml" || fail "откат не восстановил привязки DNS"
+for restart in 1 2; do
+  grep -Fxq "$restart udp @10.10.10.53 15451" "$PROBE_LOG" || fail "не проверен прежний IPv4-слушатель UDP"
+  grep -Fxq "$restart tcp @::1 15452" "$PROBE_LOG" || fail "не проверен прежний IPv6-слушатель TCP"
+done
+[ ! -e "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "после подтверждения отката остался снимок"
+
+setup_vm
+if DNS_SCENARIO=tcp-fail-rollback upgrade --from "$ROOT" > "$WORK/tcp-rollback.log" 2>&1; then
+  fail "подтверждён неудачный откат TCP"
+fi
+pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
+[ -d "$pending" ] || fail "потерян снимок после неудачного отката TCP"
+printf '10.10.10.53:53\n' > "$pending/previous-udp"
+if upgrade --from "$WORK/unavailable.tar.gz" > "$WORK/tcp-recovery.log" 2>&1; then fail "несуществующий архив принят"; fi
+grep -Fxq '3 tcp @10.10.10.53 53' "$PROBE_LOG" || fail "снимок прежнего формата не проверен по TCP"
+[ ! -e "$pending" ] || fail "снимок остался после восстановления TCP"
 
 # 7. Другой процесс успел обновить файлы перед получением блокировки.
 setup_vm

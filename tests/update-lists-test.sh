@@ -22,6 +22,7 @@ printf '192.0.2.0/24\n' > "$WORK/geo6-wrong-family"
 printf '# empty feed\n' > "$WORK/geo6-empty"
 
 export REAL_MV REAL_SLEEP RESTART_STATE="$WORK/restart-count" FIXTURE_DIR="$WORK" TI_CURL_LOG="$WORK/ti-curl.log"
+export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"
 REAL_MV=$(command -v mv)
 REAL_SLEEP=$(command -v sleep)
 cat > "$WORK/bin/curl" <<'SH'
@@ -60,15 +61,21 @@ esac
 SH
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
+if [ "${1:-}:${2:-}" = config:conv ]; then
+  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
+fi
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
 status=NOERROR
-if [ "$6" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] \
+if [ "$7" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] \
   && [ "$(cat "$RESTART_STATE")" = 1 ]; then
   status=SERVFAIL
 fi
+case "${DNS_SCENARIO:-}:$(cat "$RESTART_STATE"): $* " in
+  'tcp-fail:1: '*'+tcp '*) exit 9 ;;
+esac
 printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 100\n' "$status"
 SH
 cat > "$WORK/bin/restart-test" <<'SH'
@@ -208,11 +215,13 @@ if RESTART_SCENARIO=fail updater; then exit 1; fi
 unchanged
 [ "$(cat "$RESTART_STATE")" = 2 ]
 
-prepare
-if DNS_SCENARIO=servfail updater; then exit 1; fi
-unchanged
-[ "$(cat "$RESTART_STATE")" = 2 ]
-[ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+for scenario in servfail tcp-fail; do
+  prepare
+  if DNS_SCENARIO=$scenario updater; then exit 1; fi
+  unchanged
+  [ "$(cat "$RESTART_STATE")" = 2 ]
+  [ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+done
 
 prepare
 if MIN_RU_DOMAINS=10 updater; then exit 1; fi

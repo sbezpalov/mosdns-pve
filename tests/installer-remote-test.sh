@@ -427,6 +427,16 @@ done
 # --- probe-guest.sh: факты о гостевой VM/LXC и права doas/sudo ----------------
 guest_bin=$WORK/guest-bin
 mkdir -p "$guest_bin"
+export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" REAL_GUEST_SLEEP
+REAL_GUEST_SLEEP=$(command -v sleep)
+cat > "$guest_bin/mosdns" <<'SH'
+#!/bin/sh
+if [ "${1:-}:${2:-}" = config:conv ]; then
+  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
+fi
+[ "$1" = start ] || exit 2
+while :; do "$REAL_GUEST_SLEEP" 0.1; done
+SH
 cat > "$guest_bin/dig" <<'SH'
 #!/bin/sh
 printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 100\n'
@@ -560,7 +570,8 @@ grep -Fxq '# old ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "guest-upgrade --dry
 [ ! -e "$MOSDNS_SBIN_DIR/mosdns-upgrade" ] || fail "guest-upgrade --dry-run установил mosdns-upgrade"
 
 setup_fake_guest
-PATH="$guest_bin:$PATH" RESTART_CMD="$guest_bin/restart-ok" \
+cp "$ROOT/mosdns/conf.d/"*.yaml "$MOSDNS_DIR/conf.d/"
+PATH="$guest_bin:$PATH" MOSDNS_BIN="$guest_bin/mosdns" RESTART_CMD="$guest_bin/restart-ok" \
   sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$kit_sha" --with-zabbix
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "guest-upgrade не установил mosdns-upgrade"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "guest-upgrade не установил inco-enterprise-ca.pem"

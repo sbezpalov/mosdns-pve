@@ -27,18 +27,24 @@ mkdir -p "$WORK/bin" "$WORK/config/generated"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$ROOT/vm/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP
+export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"
 printf '0\n' > "$RESTART_COUNT"
 REAL_SLEEP=$(command -v sleep)
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
+if [ "${1:-}:${2:-}" = config:conv ]; then
+  exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
+fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
-[ "$6" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
-if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$6" != "${TRIAL_PORT:-15353}" ]; then
-  [ "$6" = "$EXPECTED_LIVE_PORT" ] && [ "$7" = "@10.10.10.53" ] || exit 1
+[ "$7" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
+if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$7" != "${TRIAL_PORT:-15353}" ]; then
+  port=$EXPECTED_LIVE_PORT
+  case " $* " in *' +tcp '*) port=15453 ;; esac
+  [ "$7" = "$port" ] && [ "$8" = "@10.10.10.53" ] || exit 1
 fi
 if [ -n "${COLLISION_DIR:-}" ]; then
   : > "$COLLISION_DIR/start"
