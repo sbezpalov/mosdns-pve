@@ -6,6 +6,14 @@
 
 ### Исправлено
 
+- В установщике PVE, LXC и CI:
+  - `installer/Install-MosdnsPve.ps1` и `installer/remote/lxc-deploy.sh` включают файлы Zabbix в staging на узле PVE, передают `INSTALL_ZABBIX_AGENT`, устанавливают агент в LXC при включении и допускают пустой `SEARCH_DOMAIN` без ошибки.
+  - `Install-MosdnsPve.ps1` безопасно пакует архив обновления при отсутствующем `SystemRoot` и на Windows PowerShell 5.1 при выводе `tar` в `stderr`, проверяет наличие `python3`/`flock` на госте, очищает временный root-каталог загрузки при прерванной отправке и стримит `stderr` в режиме `-Live`.
+  - `installer/remote/ct-prep.sh` публикует drop-in OpenSSH как `00-mosdns-pve.conf` (приоритет «первое совпадение») и проверяет итоговые параметры через `sshd -T`.
+  - `lib/render-user-data.sh` перезаписывает все прежние IPv4-адреса и плейсхолдеры у `dns.home.arpa` (и убирает дубли строки) при сохранении IPv6 и комментариев.
+  - `tests/dig-shim.py` поддерживает флаг `+answer` в паре с `+comments`, `tests/local-test.sh` сбрасывает дисковый кеш перед проверкой отказа локального резолвера, а `tests/lib-python.sh` требует Python 3.9+.
+  - В `.github/workflows/release.yml` добавлены `.dockerignore`, детерминированные параметры `tar` и `--prerelease` для предрелизных тегов; `.github/workflows/checks.yml` и `AGENTS.md` синхронизированы для проверки фикстур и `lib/pve-guest.sh`.
+
 - В MCP-сервере (`mcp/`):
   - Unix-сокет создаётся во временном каталоге `0700` (или под `umask 0077`) с `chmod` до переименования, а проверка режима и чтение TLS-ключа разделяют один открытый дескриптор.
   - Блокировка каталога (`lockDir`) поддерживает отмену и таймаут по `ctx.Done()`.

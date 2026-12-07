@@ -29,7 +29,7 @@ require VM_CIDR "${VM_CIDR-}"
 require GATEWAY "${GATEWAY-}"
 require VM_HOSTNAME "${VM_HOSTNAME-}"
 require VM_NAMESERVER "${VM_NAMESERVER-}"
-require SEARCH_DOMAIN "${SEARCH_DOMAIN-}"
+SEARCH_DOMAIN=${SEARCH_DOMAIN-}
 require SSH_PUBKEY_FILE "${SSH_PUBKEY_FILE-}"
 require MOSDNS_VERSION "${MOSDNS_VERSION-}"
 require CORES "${CORES-}"
@@ -180,8 +180,10 @@ create_args=(
   --onboot 0
   --ssh-public-keys "$SSH_PUBKEY_FILE"
   --nameserver "$VM_NAMESERVER"
-  --searchdomain "$SEARCH_DOMAIN"
 )
+if [ -n "$SEARCH_DOMAIN" ]; then
+  create_args+=(--searchdomain "$SEARCH_DOMAIN")
+fi
 startup='order=1,up=30'
 create_args+=(--startup "$startup")
 if [ "$net_mode" = veth ]; then
@@ -228,10 +230,12 @@ iface eth0 inet static
     address ${VM_IP}/${VM_CIDR}
     gateway ${GATEWAY}
 EOF
-  cat > "$work/resolv.conf" <<EOF
-nameserver ${VM_NAMESERVER}
-search ${SEARCH_DOMAIN}
-EOF
+  {
+    printf 'nameserver %s\n' "$VM_NAMESERVER"
+    if [ -n "$SEARCH_DOMAIN" ]; then
+      printf 'search %s\n' "$SEARCH_DOMAIN"
+    fi
+  } > "$work/resolv.conf"
   pct push "$CTID" "$work/interfaces" /etc/network/interfaces
   pct push "$CTID" "$work/resolv.conf" /etc/resolv.conf
   pct exec "$CTID" -- touch /etc/network/.pve-ignore.interfaces
@@ -270,6 +274,10 @@ pct exec "$CTID" -- chmod 755 /usr/local/sbin/mosdns-dns-check
 
 msg "первичная настройка mosdns (это может занять несколько минут)"
 pct exec "$CTID" -- /usr/local/sbin/mosdns-firstboot "$MOSDNS_VERSION"
+if [ -f "$work/root/usr/local/sbin/mosdns-zabbix-install" ]; then
+  msg "установка Zabbix Agent 2 в контейнер $CTID"
+  pct exec "$CTID" -- /usr/local/sbin/mosdns-zabbix-install
+fi
 
 printf 'result_net=%s\n' "$net_mode"
 printf 'result_ip=%s\n' "$VM_IP"

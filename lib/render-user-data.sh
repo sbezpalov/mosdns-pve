@@ -50,13 +50,22 @@ hosts_src=${HOSTS_FILE:-$ROOT/mosdns/hosts-home.txt}
 awk -v ip="$VM_IP" '
   { sub(/\r$/, "") }
   tolower($1) ~ /^(full:)?dns[.]home[.]arpa[.]?$/ {
-    $1 = "dns.home.arpa"
-    if ($2 ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/) {
-      $2 = ip
-    } else {
-      $1 = $1 " " ip
+    if (found) next
+    line = $0
+    comment = ""
+    if (match(line, /[[:space:]]+#.*$/)) {
+      comment = substr(line, RSTART)
+      line = substr(line, 1, RSTART - 1)
     }
+    sub(/^[[:space:]]+/, "", line)
+    n = split(line, tok, /[[:space:]]+/)
+    out = "dns.home.arpa " ip
+    for (i = 2; i <= n; i++) {
+      if (tok[i] ~ /:/) out = out " " tok[i]
+    }
+    print out comment
     found = 1
+    next
   }
   { print }
   END { if (!found) print "dns.home.arpa " ip }

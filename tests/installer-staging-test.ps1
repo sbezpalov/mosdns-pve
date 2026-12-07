@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $root 'installer/Install-MosdnsPve.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
-$functions = @('Initialize-StageDirectory', 'Get-UpgradeKitRelativePath', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
+$functions = @('Initialize-StageDirectory', 'Copy-TextUnix', 'Get-TailText', 'Get-KitRelativePath', 'Get-UpgradeKitRelativePath', 'New-UpgradeKitArchive', 'Clear-StageDirectory')
 foreach ($name in $functions) {
   $definition = $ast.Find({
     param($node)
@@ -43,10 +43,36 @@ try {
   }
 
   $script:RepoRoot = $root
+  $pveRels = @(Get-KitRelativePath)
+  foreach ($zFile in @('zabbix/zabbix_agent2.d/mosdns.conf', 'zabbix/install-agent.sh', 'zabbix/libexec/mosdns-metrics.sh')) {
+    if ($pveRels -notcontains $zFile) {
+      throw "Get-KitRelativePath missing $zFile"
+    }
+  }
   $kitRels = @(Get-UpgradeKitRelativePath)
   if ($kitRels -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf') {
     throw 'Get-UpgradeKitRelativePath missing zabbix/zabbix_agent2.d/mosdns.conf'
   }
+
+  $script:Cfg = @{ KitArchive = ''; KitSha256 = '' }
+  $builtArchive = New-UpgradeKitArchive
+  if (-not (Test-Path -LiteralPath $builtArchive.Path -PathType Leaf)) {
+    throw 'New-UpgradeKitArchive did not create archive'
+  }
+  $builtHash = (Get-FileHash -LiteralPath $builtArchive.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($builtArchive.Sha256 -notmatch '^[0-9a-f]{64}$' -or $builtArchive.Sha256 -ne $builtHash) {
+    throw 'New-UpgradeKitArchive SHA-256 mismatch'
+  }
+  $tarExe = 'tar'
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+    $winTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $winTar -PathType Leaf) { $tarExe = $winTar }
+  }
+  $tarList = & $tarExe -tzf $builtArchive.Path
+  if ($LASTEXITCODE -ne 0 -or ($tarList -notcontains 'config.yaml') -or ($tarList -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf')) {
+    throw 'New-UpgradeKitArchive archive missing expected kit entries'
+  }
+  Clear-StageDirectory
 
   $sourceArchive = Join-Path $fixture 'source.tar.gz'
   Set-Content -LiteralPath $sourceArchive -Value 'offline fixture'

@@ -213,6 +213,11 @@ set -e
 mkdir -p "$2/etc/mosdns"
 printf 'api: {}\n' > "$2/etc/mosdns/config.yaml"
 printf '0644 /etc/mosdns/config.yaml\n' > "$3"
+if [ "${MOCK_LXC_ZABBIX:-0}" = 1 ]; then
+  mkdir -p "$2/usr/local/sbin"
+  printf '#!/bin/sh\nexit 0\n' > "$2/usr/local/sbin/mosdns-zabbix-install"
+  printf '0755 /usr/local/sbin/mosdns-zabbix-install\n' >> "$3"
+fi
 SH
 chmod +x "$lxc_kit/lib/render-user-data.sh" "$lxc_kit/remote/decode-user-data.sh"
 
@@ -242,7 +247,7 @@ lxc_storage_plan() (
   if [ "$lxc_network_case" != veth ]; then
     PARENT_NIC=lan0
   fi
-  export PARENT_NIC
+  export PARENT_NIC MOCK_LXC_ZABBIX="${MOCK_LXC_ZABBIX:-0}"
   pct() {
     if [ "$1" = create ]; then printf 'create %s\n' "$3" >> "$lxc_template_calls"; fi
     if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
@@ -267,6 +272,7 @@ lxc_storage_plan() (
             *' ifup eth0') printf 'start interface\n' >> "$lxc_events" ;;
             *' ip -4 addr show dev eth0') printf 'inet 192.0.2.53/24\n' ;;
             *' /usr/local/sbin/mosdns-firstboot v5.3.4') printf 'firstboot\n' >> "$lxc_events" ;;
+            *' -- /usr/local/sbin/mosdns-zabbix-install') printf 'zabbix\n' >> "$lxc_events" ;;
           esac
           return 0 ;;
       esac
@@ -326,7 +332,7 @@ lxc_storage_plan() (
   export -f pct qm pveam ip pvesm
   KIT_DIR="$lxc_kit" CTID=153 STORAGE="$1" VZTMPL_STORAGE=local BRIDGE=vmbr0 \
     VM_IP=192.0.2.53 VM_CIDR=24 GATEWAY=192.0.2.1 VM_HOSTNAME=mosdns \
-    VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN=home.arpa SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
+    VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN="${MOCK_SEARCH_DOMAIN-home.arpa}" SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
     bash "$lxc_script"
 )
@@ -407,6 +413,14 @@ lxc_out=$(lxc_storage_plan ct-only 2 macvlan 2>&1) || fail "не прошла с
 printf '%s\n' "$lxc_out" | grep -Fx 'result_net=macvlan' >/dev/null || fail "установщик не выбрал macvlan"
 printf 'persist interfaces\nregister network boot\nstart interface\nfirstboot\n' \
   | cmp - "$lxc_kit/events-macvlan" || fail "нарушен порядок настройки macvlan"
+
+lxc_out=$(MOCK_SEARCH_DOMAIN="" MOCK_LXC_ZABBIX=1 lxc_storage_plan ct-only 2 macvlan 2>&1) \
+  || fail "lxc-deploy отверг пустой SEARCH_DOMAIN или INSTALL_ZABBIX_AGENT: $lxc_out"
+if grep -Fxq -- '--searchdomain' "$lxc_kit/pct-create"; then
+  fail "пустой SEARCH_DOMAIN не должен передавать --searchdomain в pct create"
+fi
+printf 'persist interfaces\nregister network boot\nstart interface\nfirstboot\nzabbix\n' \
+  | cmp - "$lxc_kit/events-macvlan" || fail "lxc-deploy не запустил mosdns-zabbix-install после firstboot"
 
 if lxc_out=$(lxc_storage_plan ct-only 2 boot-failure 2>&1); then
   fail "установщик продолжил развёртывание после ошибки rc-update networking: $lxc_out"
@@ -679,6 +693,8 @@ printf '%s\n' "$probe_out" | grep -Fxq 'sudo=no' || fail "probe-guest: не оп
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_dir=yes' || fail "probe-guest: не нашёл MOSDNS_DIR/config.yaml"
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_bin=yes' || fail "probe-guest: не нашёл MOSDNS_BIN"
 printf '%s\n' "$probe_out" | grep -Fxq 'mosdns_upgrade=no' || fail "probe-guest: неверный статус mosdns_upgrade"
+printf '%s\n' "$probe_out" | grep -Eq '^python3=(yes|no)$' || fail "probe-guest: нет статуса python3"
+printf '%s\n' "$probe_out" | grep -Eq '^flock=(yes|no)$' || fail "probe-guest: нет статуса flock"
 printf '%s\n' "$probe_out" | grep -Fxq 'service_status=started' || fail "probe-guest: не определил service_status=started"
 
 probe_missing=$(MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" probe_guest)

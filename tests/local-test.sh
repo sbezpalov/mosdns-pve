@@ -210,6 +210,7 @@ sed -i '/^www\.iana\.org$/d' "$E/force-block.txt"
 
 say "== fallback: локальный резолвер недоступен -> RU-домен всё равно резолвится через DoH"
 cp "$ROOT/tests/forward-local.dead.yaml" "$E/conf.d/forward-local.yaml"
+rm -f -- "$WORK/state/"*.dump "$E/state/"*.dump
 start || { say "mosdns не стартовал (dead local)"; FAIL=$((FAIL + 1)); }
 expect "ya.ru при мёртвом локальном резолвере" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short ya.ru A | tail -n 1)"
 if [ -n "$RECHECK_DOMAIN" ]; then

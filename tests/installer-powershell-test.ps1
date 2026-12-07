@@ -64,9 +64,13 @@ exit 7
 '@
     $quickArgs = @('-NoProfile', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($quick)))
     foreach ($live in @($false, $true)) {
+      $liveLines.Clear()
       $result = Invoke-OpenSshProcess -FileName $executable -ArgumentList $quickArgs -TimeoutSec 10 -Live:$live
       if ($result.ExitCode -ne 7 -or $result.Stdout.Trim() -ne 'stdout fixture' -or $result.Stderr.Trim() -ne 'stderr fixture') {
         throw "Failed to capture output and exit status (Live=$live)"
+      }
+      if ($live -and (($liveLines -notcontains 'stdout fixture') -or ($liveLines -notcontains 'stderr fixture'))) {
+        throw 'Live OpenSSH mode did not forward both stdout and stderr lines'
       }
     }
     $liveLines.Clear()
