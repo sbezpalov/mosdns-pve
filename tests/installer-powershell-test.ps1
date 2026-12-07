@@ -132,7 +132,7 @@ try {
     function Add-Check { }
     function Wait-GuestAgent { }
     function Invoke-CloudInitWait { }
-    function Get-VmAddress { return '192.0.2.53' }
+    function Get-VmAddress { return $script:Cfg['Ip'] }
     function Invoke-ServiceCheck { }
     function Invoke-ApiCheck { }
     function Invoke-LxcProvision { $steps.Add('lxc-firstboot'); return $scenario.Net }
@@ -148,7 +148,9 @@ try {
         $status = 'NOERROR'
         $tool = 'dig'
         $code = 0
-        $answer = '192.0.2.2'
+        $answer = '203.0.113.80'
+        if ($Body -like "*'dns.home.arpa'*") { $answer = $script:Cfg['Ip'] }
+        elseif ($Body -notlike "*'example.com'*") { $status = 'NXDOMAIN'; $answer = '' }
         if ($node -and $scenario.Node -eq 'missing-tool') {
           $status = 'NO_TOOL'
           $tool = 'none'
@@ -176,8 +178,6 @@ try {
       Mode = 'Vm'; Vmid = 153; TemplateVmid = 9053; Hostname = 'mosdns'; Storage = 'local-lvm'
       Ip = '192.0.2.53'; Cidr = 24; Gateway = '192.0.2.1'
     }
-    $script:LocalName = 'wb.home.arpa'
-    $script:LocalExpected = '192.0.2.2'
     $script:ExternalName = 'example.com'
     $scenarios = @(
       @{ Mode = 'Vm'; Net = 'virtio'; Node = 'ok'; Tcp = 'ok'; Expected = $true; Fallback = 0 },
@@ -190,6 +190,7 @@ try {
     )
     foreach ($scenario in $scenarios) {
       $script:Cfg['Mode'] = $scenario.Mode
+      $script:Cfg['Ip'] = if ($scenario.Mode -eq 'Vm') { '192.0.2.53' } else { '198.51.100.54' }
       $steps = [System.Collections.Generic.List[string]]::new()
       $enableOnboot = "pct set '153' --onboot 1"
       if ($scenario.Mode -eq 'Vm') { $enableOnboot = "qm set '153' --onboot 1" }

@@ -51,8 +51,6 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 
 $script:RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $script:ExpectedPveVersion = '9.2.32'
-$script:LocalName = 'wb.home.arpa'
-$script:LocalExpected = '10.10.10.2'
 $script:ExternalName = 'example.com'
 $script:Checks = New-Object System.Collections.Generic.List[object]
 $script:Secrets = New-Object System.Collections.Generic.List[Security.SecureString]
@@ -1406,7 +1404,7 @@ function Add-DnsRow {
 function Invoke-NameLookup {
   param([string]$Kind, [string]$Address, [string]$NetMode)
   $pairs = @(
-    @{ Title = 'локальное имя'; Name = $script:LocalName; Expected = $script:LocalExpected },
+    @{ Title = 'локальное имя'; Name = 'dns.home.arpa'; Expected = $Address },
     @{ Title = 'внешний домен'; Name = $script:ExternalName; Expected = '' }
   )
   $failed = $false

@@ -182,9 +182,9 @@ extract /etc/init.d/mosdns | cmp "$ROOT/vm/openrc-mosdns" - \
   || fail "в cloud-init нет актуальной службы OpenRC"
 grep -Eq '^wb\.lan[[:space:]]' <<< "$(extract /etc/mosdns/hosts-home.txt)" || fail "не включена зона .lan из --params"
 
-printf 'custom.home.arpa 198.51.100.7\n' > "$WORK/custom-hosts"
+printf 'custom.home.arpa 198.51.100.7' > "$WORK/custom-hosts"
 deploy --mosdns-version v5.3.4 --block-aaaa no --local-dns 203.0.113.1 --hosts-file "$WORK/custom-hosts" \
-  --bridge vmbr2 --vlan '' --nameserver 203.0.113.53
+  --bridge vmbr2 --vlan '' --nameserver 203.0.113.53 --ip 192.0.2.53
 grep -Eq -- '--net0 virtio=02:00:00:00:00:53,firewall=1,mtu=1450,bridge=vmbr2$' "$MOCK_PVE_CALLS" \
   || fail "флаги моста и пустого VLAN не применены"
 grep -Fq '"v5.3.4"' "$snippet" || fail "флаг версии не переопределил --params"
@@ -192,7 +192,16 @@ grep -Fxq "    - '203.0.113.53'" "$snippet" || fail "флаг --nameserver не 
 grep -Fq 'addr: 203.0.113.1' <<< "$(extract /etc/mosdns/conf.d/forward-local.yaml)" || fail "потерян флаг --local-dns"
 extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" - \
   || fail "флаг --block-aaaa не переопределил --params"
-extract /etc/mosdns/hosts-home.txt | cmp "$WORK/custom-hosts" - || fail "потерян флаг --hosts-file"
+host_entries=$(extract /etc/mosdns/hosts-home.txt)
+grep -Fxq 'custom.home.arpa 198.51.100.7' <<< "$host_entries" || fail "потерян флаг --hosts-file"
+grep -Eq '^dns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$host_entries" \
+  || fail "свой файл hosts должен получать служебную запись dns.home.arpa"
+
+printf '  full:DNS.HOME.ARPA. 192.0.2.99 2001:db8::53 # DNS\r\n' > "$WORK/custom-dns-hosts"
+deploy --hosts-file "$WORK/custom-dns-hosts" --ip 192.0.2.53
+host_entries=$(extract /etc/mosdns/hosts-home.txt)
+[ "$host_entries" = 'dns.home.arpa 192.0.2.53 2001:db8::53 # DNS' ] \
+  || fail "служебная запись должна получить новый IPv4 и сохранить дополнительные данные"
 
 cp "$snippet" "$WORK/expected.yaml"
 if deploy --mosdns-version v4.0.0; then fail "принята версия вне ветки v5"; fi

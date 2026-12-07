@@ -144,6 +144,6 @@ cat >&2 <<DONE
 
 Готово: VM $NEW_VMID ($VM_NAME), $VM_IP/$VM_CIDR, шлюз $GATEWAY.
 Проверка (через 2–3 минуты):
-  dig @$VM_IP wb.home.arpa +short        # ожидается 10.10.10.2
+  dig @$VM_IP dns.home.arpa +short       # ожидается $VM_IP
   ssh alpine@$VM_IP 'doas mosdns-ctl status'
 DONE

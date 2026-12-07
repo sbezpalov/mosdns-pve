@@ -46,12 +46,26 @@ mkdir -p "$STAGE"
 # ---- файлы, зависящие от параметров ----------------------------------------
 hosts_src=${HOSTS_FILE:-$ROOT/mosdns/hosts-home.txt}
 [ -r "$hosts_src" ] || fail "нет файла hosts: $hosts_src"
-cp "$hosts_src" "$STAGE/hosts-home.txt"
+# dns.home.arpa нужен для проверки готовности на адресе нового гостя.
+awk -v ip="$VM_IP" '
+  { sub(/\r$/, "") }
+  tolower($1) ~ /^(full:)?dns[.]home[.]arpa[.]?$/ {
+    $1 = "dns.home.arpa"
+    if ($2 ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/) {
+      $2 = ip
+    } else {
+      $1 = $1 " " ip
+    }
+    found = 1
+  }
+  { print }
+  END { if (!found) print "dns.home.arpa " ip }
+' "$hosts_src" > "$STAGE/hosts-home.txt"
 cp "$ROOT/mosdns/local-zones.txt" "$STAGE/local-zones.txt"
-sed -i 's/\r$//' "$STAGE/hosts-home.txt" "$STAGE/local-zones.txt"
+sed -i 's/\r$//' "$STAGE/local-zones.txt"
 # IP самой VM и шлюза — в служебных записях dns/gw
 sed -i -E \
-  -e "s/^((#lan: )?dns\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$VM_IP/" \
+  -e "s/^((#lan: )?dns\.lan[[:space:]]+)[0-9.]+/\1$VM_IP/" \
   -e "s/^((#lan: )?gw\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$GATEWAY/" \
   "$STAGE/hosts-home.txt"
 if [ "$ENABLE_LAN_ZONE" = yes ]; then
