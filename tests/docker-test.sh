@@ -632,11 +632,17 @@ wait_smoke
 
 # Ошибка загрузки с новым шаблоном запускает сервис с предыдущей политикой.
 "${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+. "$MOSDNS_LIB"
 cd /etc/mosdns
 cp conf.d/aaaa-policy.pass.yaml /tmp/startup-pass.yaml
 cp conf.d/aaaa-policy.yaml /tmp/startup-active.yaml
 cp generated/ptr-home.txt /tmp/startup-ptr.txt
 cp /var/lib/mosdns/.params-applied /tmp/startup-params
+cp hosts-home.txt /tmp/startup-hosts
+mkdir -m 0700 "$kit_pending"
+save_snapshot_file "$kit_pending" 1 /etc/mosdns/hosts-home.txt
+printf '1\n' > "$kit_pending/count"
+printf '# публикация комплекта прервана\n' >> hosts-home.txt
 cat > conf.d/aaaa-policy.pass.yaml <<'YAML'
 plugins:
   - tag: startup_failure_fixture
@@ -653,7 +659,9 @@ cd /etc/mosdns
 cmp /tmp/startup-active.yaml conf.d/aaaa-policy.yaml
 cmp /tmp/startup-ptr.txt generated/ptr-home.txt
 cmp /tmp/startup-params /var/lib/mosdns/.params-applied
+cmp /tmp/startup-hosts hosts-home.txt
 test ! -e .mosdns-params.pending
+test ! -e .mosdns-upgrade.pending
 mv -f /tmp/startup-pass.yaml conf.d/aaaa-policy.pass.yaml
 SH
 ok "Docker откатывает неподтверждённые параметры и восстанавливает DNS"
@@ -742,8 +750,15 @@ ok "smoke: DNS по UDP/TCP из соседнего контейнера и API 
 tini_uid=$("${DOCKER[@]}" exec "$name" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/1/status)
 [ "$tini_uid" = 10053 ] || fail "tini запущен от uid $tini_uid, ожидался 10053"
 cache_routes=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns/cache-routes.sha256)
+# shellcheck disable=SC2016  # Переменные раскрывает оболочка контейнера.
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  . "$MOSDNS_LIB"
   sed -i -e "/^api:$/c api: {http: \"127.0.0.1:9099\"}" -e "/^  http:/d" /etc/mosdns/config.yaml
+  mkdir -m 0700 "$kit_pending"
+  save_snapshot_file "$kit_pending" 1 /etc/mosdns/hosts-home.txt
+  sed -i "/^dns.home.arpa[[:space:]]/s/192\.0\.2\.53/192.0.2.58/" "$kit_pending/orig-1"
+  grep -Eq "^dns.home.arpa[[:space:]]+192\.0\.2\.58" "$kit_pending/orig-1"
+  printf "1\n" > "$kit_pending/count"
   mkdir -m 0700 /etc/mosdns/lists/.update.fixture
   printf "pending\n" > /etc/mosdns/lists/.update.fixture/pending
   mkdir -m 0700 /etc/mosdns/lists/.pending
@@ -765,11 +780,16 @@ ok "штатная остановка контейнера"
 
 "${DOCKER[@]}" start "$name" >/dev/null
 wait_smoke
+# shellcheck disable=SC2016  # Переменные раскрывает оболочка контейнера.
 "${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
   grep -Fxq "api: {http: \"127.0.0.1:9099\"}" /etc/mosdns/config.yaml
   grep -Fxq pending /etc/mosdns/lists/.update.fixture/pending
   grep -Fxq operator /etc/mosdns/ownership/file
   test ! -e /etc/mosdns/lists/.pending
+  test ! -e /etc/mosdns/.mosdns-upgrade.pending
+  for transport in +notcp +tcp; do
+    test "$(dig -r +short +time=1 +tries=1 "$transport" @127.0.0.1 dns.home.arpa A)" = 192.0.2.53
+  done
   cmp /etc/mosdns/lists/ru-domains.txt /usr/local/share/mosdns-seed/lists/ru-domains.txt
 '
 cache_after=$("${DOCKER[@]}" exec --user 10053:10053 "$name" cat /var/lib/mosdns/cache-routes.sha256)
@@ -778,26 +798,95 @@ restart_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
 grep -Fq 'Сброшен сохранённый DNS-кэш' <<< "$restart_logs" || fail "контейнер загрузил кеш прежних маршрутов"
 ok "повторный запуск с восстановлением списков и сбросом кеша прежних маршрутов"
 
-# Публикация .lan на томе прервана. Автоперезапуск должен прочитать восстановленные файлы.
+# Прерванная публикация .lan и списков сохраняет снимки до готовности нового процесса.
 "${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
 . "$MOSDNS_LIB"
 zones=$MOSDNS_DIR/local-zones.txt
+config=$MOSDNS_DIR/config.yaml
+lists=$MOSDNS_DIR/lists
 cp "$zones" /tmp/docker-zones-before
+cp "$config" /tmp/docker-config-before
+cp "$lists/ru-domains.txt" /tmp/docker-list-before
+mkfifo -m 0600 /tmp/docker-recovery.fifo
 mkdir -m 0700 "$kit_pending"
 save_snapshot_file "$kit_pending" 1 "$zones"
-printf '1\n' > "$kit_pending/count"
+save_snapshot_file "$kit_pending" 2 "$config"
+printf '2\n' > "$kit_pending/count"
+cat >> "$kit_pending/orig-2" <<'YAML'
+  - type: ip_set
+    args:
+      files: ["/tmp/docker-recovery.fifo"]
+YAML
 touch "$kit_pending/.switch"
 sed -i 's/^#lan: lan$/lan #lan/' "$zones"
 grep -Fxq 'lan #lan' "$zones"
+mkdir -m 0700 "$lists/.pending"
+cp -p "$lists"/*.txt "$lists/.pending/"
+printf 'domain:interrupted-docker-list.test\n' > "$lists/ru-domains.txt"
 kill -TERM "$(cat "$MOSDNS_PIDFILE")"
 SH
-for _ in {1..10}; do
-  if "${DOCKER[@]}" exec --user 10053:10053 "$name" test ! -e /etc/mosdns/.mosdns-upgrade.pending; then break; fi
-  sleep 1
-done
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" python3 -B - <<'PY'
+import errno
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+kit = Path("/etc/mosdns/.mosdns-upgrade.pending")
+lists = Path("/etc/mosdns/lists/.pending")
+pid_file = Path("/run/mosdns/mosdns.pid")
+locks = (kit.with_suffix(".pending.flock"), lists.parent / ".publish.flock")
+
+
+def loading(previous=None):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            pid = int(pid_file.read_text().strip())
+        except FileNotFoundError:
+            pid = None
+        if pid is not None and pid != previous:
+            try:
+                writer = os.open("/tmp/docker-recovery.fifo", os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as error:
+                if error.errno != errno.ENXIO:
+                    raise
+            else:
+                return pid, writer
+        time.sleep(0.1)
+    raise SystemExit("восстановленный mosdns не дошёл до последнего плагина")
+
+
+def check_snapshots():
+    if not kit.is_dir() or not lists.is_dir():
+        raise SystemExit("Docker удалил снимок до загрузки mosdns")
+    for lock in locks:
+        if subprocess.run(["flock", "-n", "-E", "75", lock, "true"]).returncode != 75:
+            raise SystemExit(f"снимок не защищён блокировкой: {lock}")
+
+
+first, writer = loading()
+try:
+    check_snapshots()
+    os.kill(first, signal.SIGKILL)
+finally:
+    os.close(writer)
+_, writer = loading(first)
+with os.fdopen(writer, "wb") as stream:
+    check_snapshots()
+    stream.write(b"127.0.0.1/32\n")
+PY
 wait_smoke
-"${DOCKER[@]}" exec --user 10053:10053 "$name" cmp /tmp/docker-zones-before /etc/mosdns/local-zones.txt
-ok "автоперезапуск Docker восстанавливает прерванное переключение .lan на томе"
+"${DOCKER[@]}" exec --user 10053:10053 "$name" sh -ec '
+  test ! -e /etc/mosdns/.mosdns-upgrade.pending
+  test ! -e /etc/mosdns/lists/.pending
+  cmp /tmp/docker-zones-before /etc/mosdns/local-zones.txt
+  cmp /tmp/docker-list-before /etc/mosdns/lists/ru-domains.txt
+  cp /tmp/docker-config-before /etc/mosdns/config.yaml
+  rm /tmp/docker-recovery.fifo
+'
+ok "автоперезапуск Docker сохраняет снимки до подтверждения DNS"
 
 "${DOCKER[@]}" exec --user 10053:10053 "$name" mosdns-restart
 wait_smoke

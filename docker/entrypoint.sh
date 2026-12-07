@@ -35,7 +35,9 @@ case "$interval" in
 esac
 
 lock_startup || die "не удалось получить блокировку запуска"
-recover_kit_before_start
+recover_kit_for_start : retain
+recovered_lists=0
+recovered_binary=0
 
 if [ -e /etc/mosdns/state ] && [ ! -L /etc/mosdns/state ]; then
   die "/etc/mosdns/state должен быть ссылкой на /var/lib/mosdns"
@@ -62,7 +64,6 @@ fi
 pidfile=${MOSDNS_PIDFILE:-/run/mosdns/mosdns.pid}
 runtime_config_dir=$(mktemp -d "$(dirname -- "$pidfile")/.mosdns-config.XXXXXX")
 runtime_config=$runtime_config_dir/config.yaml
-startup_ready=$runtime_config_dir/loaded
 rm -f -- "$pidfile" "$pidfile.tmp"
 updater_pid=
 child=
@@ -158,23 +159,19 @@ prepare_mosdns_start() {
 }
 
 start_mosdns() {
-  python3 -B /usr/local/lib/mosdns/start-mosdns.py "$MOSDNS_BIN" "$MOSDNS_DIR" "$runtime_config" "$@" &
+  python3 -B /usr/local/lib/mosdns/start-mosdns.py "$MOSDNS_BIN" "$MOSDNS_DIR" "$runtime_config" "$@" 6>&- 8>&- &
   child=$!
   printf '%s\n' "$child" > "$pidfile.tmp"
   mv -f "$pidfile.tmp" "$pidfile"
 }
 
-wait_for_parameter_start() {
-  # Помощник отводит по 30 секунд на разбор и загрузку файла.
-  remaining=65
-  while [ ! -f "$startup_ready" ]; do
-    [ "$remaining" -gt 0 ] && kill -0 "$child" 2>/dev/null || return 1
-    remaining=$((remaining - 1))
-    sleep 1
-  done
+verify_startup() {
+  wait_for_mosdns_load "$child" "$1" || return 1
+  dns_plan=$(mosdns_listener_verification_plan "$runtime_config") || return 1
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 "$child" 2>/dev/null || return 1
-    if dns_healthy 53 127.0.0.1 udp && dns_healthy 53 127.0.0.1 tcp &&
+    if probe_dns_plan "$dns_plan" >/dev/null &&
+      dns_healthy 53 127.0.0.1 udp && dns_healthy 53 127.0.0.1 tcp &&
       mosdns_api_ok 3 && kill -0 "$child" 2>/dev/null; then
       return 0
     fi
@@ -185,31 +182,46 @@ wait_for_parameter_start() {
 
 while :; do
   lock_startup || die "не удалось получить блокировку запуска"
-  recover_kit_before_start
+  # Снимок, восстановленный перед подстановкой параметров, повторно не применяем.
+  if [ "$recovered_kit" -eq 0 ]; then recover_kit_for_start : retain; fi
   if [ "$params_waiting" -eq 0 ]; then /usr/local/sbin/mosdns-apply-params --recover; fi
-  recover_lists_before_start
+  if [ "$recovered_lists" -eq 0 ]; then recover_lists_for_start retain; fi
   if ! prepare_mosdns_start; then
     [ "$params_waiting" -eq 1 ] || die 'не удалось подготовить запуск mosdns'
     rollback_startup_params
     continue
   fi
-  if [ "$params_waiting" -eq 1 ]; then
-    start_mosdns --ready-file "$startup_ready"
-    if wait_for_parameter_start && /usr/local/sbin/mosdns-apply-params --accept-start; then
+  recovery_pending=$((recovered_kit + recovered_lists))
+  if [ "$params_waiting" -eq 1 ] || [ "$recovery_pending" -gt 0 ]; then
+    start_check=$(mktemp -d "$runtime_config_dir/.start.XXXXXX")
+    start_mosdns --ready-file "$start_check/loaded"
+    if verify_startup "$start_check/loaded" &&
+      { [ "$params_waiting" -eq 0 ] || /usr/local/sbin/mosdns-apply-params --accept-start; }; then
       params_waiting=0
+      if [ "$recovery_pending" -gt 0 ]; then retire_startup_recovery; fi
     else
       stop_mosdns
       rm -f -- "$pidfile"
-      rollback_startup_params
-      continue
+      if [ "$params_waiting" -eq 1 ]; then
+        rm -rf -- "$start_check"
+        rollback_startup_params
+        continue
+      fi
+      log 'запуск Docker не подтвердил восстановление, снимки сохранены'
     fi
+    rm -rf -- "$start_check"
   else
     start_mosdns
   fi
   unlock_startup
-  if [ "$interval" -gt 0 ] && [ -z "$updater_pid" ]; then start_updater; fi
-  wait "$child" || true
-  child=
-  rm -f -- "$pidfile"
+  exec 6>&- 8>&-
+  recovered_kit=0
+  recovered_lists=0
+  if [ -n "$child" ]; then
+    if [ "$interval" -gt 0 ] && [ -z "$updater_pid" ]; then start_updater; fi
+    wait "$child" || true
+    child=
+    rm -f -- "$pidfile"
+  fi
   sleep 1
 done

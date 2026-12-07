@@ -333,29 +333,37 @@ recover_lists_for_start() {
   exec 8>&-
 }
 
-# Эту проверку запускает только восстановивший снимки процесс. Его фоновой
-# проверке передаются блокировки публикации, а самому mosdns — только блокировка загрузки.
-confirm_startup_recovery() (
-  recovery_dir=$2
-  trap 'rm -rf -- "$recovery_dir"' EXIT
+wait_for_mosdns_load() {
   # Разбор и загрузка конфигурации занимают до 30 секунд каждый в помощнике запуска.
   remaining=65
-  while [ ! -f "$recovery_dir/loaded" ]; do
-    if [ "$remaining" -eq 0 ] || ! kill -0 "$1" 2>/dev/null; then
-      log 'запуск не подтверждён, снимки восстановления сохранены'
-      exit 1
-    fi
+  while [ ! -f "$2" ]; do
+    [ "$remaining" -gt 0 ] && kill -0 "$1" 2>/dev/null || return 1
     sleep 1
     remaining=$((remaining - 1))
   done
-  if ! kill -0 "$1" 2>/dev/null || ! wait_for_config_dns 10 "$3" || ! kill -0 "$1" 2>/dev/null; then
-    log 'DNS не подтвердил восстановление, снимки сохранены'
-    exit 1
-  fi
+  kill -0 "$1" 2>/dev/null
+}
+
+retire_startup_recovery() {
   [ "$recovered_kit" -eq 0 ] || retire_pending_kit || die "не удалось убрать снимок $kit_pending"
   [ "$recovered_binary" -eq 0 ] || retire_pending_binary || die "не удалось убрать снимок $MOSDNS_BIN.pending"
   [ "$recovered_lists" -eq 0 ] || retire_pending_lists "$MOSDNS_DIR/lists" || die "не удалось убрать снимок списков"
   log 'восстановление подтверждено ответами DNS'
+}
+
+# Фоновая проверка OpenRC удерживает только блокировки публикации.
+confirm_startup_recovery() (
+  recovery_dir=$2
+  trap 'rm -rf -- "$recovery_dir"' EXIT
+  if ! wait_for_mosdns_load "$1" "$recovery_dir/loaded"; then
+    log 'запуск не подтверждён, снимки восстановления сохранены'
+    exit 1
+  fi
+  if ! wait_for_config_dns 10 "$3" || ! kill -0 "$1" 2>/dev/null; then
+    log 'DNS не подтвердил восстановление, снимки сохранены'
+    exit 1
+  fi
+  retire_startup_recovery
 )
 
 # copy_tree SRC DST — копия «живого» дерева конфигурации для пробного запуска
@@ -713,6 +721,23 @@ dns_healthy() (
 )
 
 # CHECK_PORT переопределяет порт пробы, когда есть только один UDP-слушатель.
+probe_dns_plan() (
+  plan=$1
+  udp_override=
+  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$plan" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
+    udp_override=$CHECK_PORT
+  fi
+  while IFS=' ' read -r protocol host port _ expected_a; do
+    if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
+    if ! dns_healthy "$port" "$host" "$protocol" "$expected_a"; then
+      printf 'DNS не прошёл проверку по %s на %s, порт %s\n' "$protocol" "$host" "$port"
+      exit 1
+    fi
+  done <<EOF
+$plan
+EOF
+)
+
 wait_for_config_dns() (
   attempts=$1
   [ "$attempts" -gt 0 ] || exit 1
@@ -720,27 +745,13 @@ wait_for_config_dns() (
     log "не удалось подготовить проверку DNS"
     exit 1
   }
-  udp_override=
-  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$plan" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
-    udp_override=$CHECK_PORT
-  fi
   while [ "$attempts" -gt 0 ]; do
     if startup_read_lock "$MOSDNS_DIR"; then
-      failed=
-      while IFS=' ' read -r protocol host port _ expected_a; do
-        if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
-        if ! dns_healthy "$port" "$host" "$protocol" "$expected_a"; then
-          failed="DNS не прошёл проверку по $protocol на $host, порт $port"
-          break
-        fi
-      done <<EOF
-$plan
-EOF
+      if failed=$(probe_dns_plan "$plan"); then exit 0; fi
     else
       failed="mosdns ещё загружает конфигурацию"
     fi
     unlock_startup
-    [ -n "$failed" ] || exit 0
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done
