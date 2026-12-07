@@ -282,11 +282,12 @@ else
 fi
 run_id=${WORK##*.}
 name=mosdns-pve-smoke-$run_id
+cancel_name=$name-cancel
 net=$name-net
 image=mosdns-pve-smoke:$run_id
 ssh_image=mosdns-pve-smoke:$run_id-ssh
 cleanup_smoke() {
-  "${DOCKER[@]}" rm -fv "$name" >/dev/null 2>&1 || true
+  "${DOCKER[@]}" rm -fv "$name" "$cancel_name" >/dev/null 2>&1 || true
   "${DOCKER[@]}" network rm "$net" >/dev/null 2>&1 || true
   "${DOCKER[@]}" image rm "$image" "$ssh_image" >/dev/null 2>&1 || true
 }
@@ -390,6 +391,44 @@ wait_smoke
   grep -Fxq operator /etc/mosdns/ownership/file
 '
 ok "повторный запуск с закрытым каталогом списков и новым файлом оператора"
+
+# Штатная остановка должна прерывать уже выполняющуюся загрузку списка.
+slow_curl=$(cat <<'SH'
+#!/bin/sh
+trap 'printf "cancelled\n" > /var/lib/mosdns/curl-result; exit 1' TERM
+sleep 60 &
+printf 'started\n' > /var/lib/mosdns/curl-started
+wait "$!"
+SH
+)
+# shellcheck disable=SC2016  # Аргумент раскрывает shell тестового контейнера.
+"${DOCKER[@]}" run -d --pull never --name "$cancel_name" --network "$net" \
+  --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+  -e UPDATE_LISTS_INTERVAL=86400 -e MOSDNS_APPLY_PARAMS=never \
+  --mount type=volume,dst=/var/lib/mosdns \
+  --entrypoint /bin/sh "$image" -ec '
+    printf "%s\n" "$1" > /usr/local/bin/curl
+    chmod 0755 /usr/local/bin/curl
+    exec /usr/local/sbin/docker-entrypoint.sh
+  ' setup "$slow_curl" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if "${DOCKER[@]}" exec "$cancel_name" test -f /var/lib/mosdns/curl-started 2>/dev/null; then break; fi
+  sleep 1
+done
+if ! "${DOCKER[@]}" exec "$cancel_name" test -f /var/lib/mosdns/curl-started; then
+  "${DOCKER[@]}" logs --tail 25 "$cancel_name" >&2 || true
+  fail "фоновое обновление списков не дошло до загрузки"
+fi
+"${DOCKER[@]}" stop --time 10 "$cancel_name" >/dev/null
+exit_code=$("${DOCKER[@]}" inspect -f '{{.State.ExitCode}}' "$cancel_name")
+[ "$exit_code" = 0 ] || fail "docker stop во время загрузки завершился с кодом $exit_code"
+"${DOCKER[@]}" cp "$cancel_name:/var/lib/mosdns/curl-result" "$WORK/curl-result"
+grep -Fxq cancelled "$WORK/curl-result" || fail "загрузчик не получил сигнал остановки"
+"${DOCKER[@]}" cp "$cancel_name:/etc/mosdns/lists" "$WORK/cancelled-lists"
+if compgen -G "$WORK/cancelled-lists/.update.*" >/dev/null; then
+  fail "остался временный каталог прерванного обновления"
+fi
+ok "штатная остановка во время фоновой загрузки списков"
 
 # Проверяем ct-prep с настоящим OpenSSH на чистом Alpine из той же закреплённой базы.
 ssh_context=$WORK/ssh

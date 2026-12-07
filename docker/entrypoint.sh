@@ -63,31 +63,51 @@ trap shutdown TERM INT
 if [ "$interval" -gt 0 ]; then
   (
     sleep_pid=
-    trap '[ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT
+    update_pid=
+    trap '
+      trap "" TERM INT
+      if [ -n "$sleep_pid" ]; then
+        kill -TERM "$sleep_pid" 2>/dev/null || true
+        wait "$sleep_pid" 2>/dev/null || true
+      fi
+      if [ -n "$update_pid" ]; then
+        # Прерываем и оболочку обновлятора, и загрузчик, чтобы сработала очистка.
+        kill -TERM "-$update_pid" 2>/dev/null || kill -TERM "$update_pid" 2>/dev/null || true
+        wait "$update_pid" 2>/dev/null || true
+      fi
+      exit 0
+    ' TERM INT
+
+    run_update() {
+      setsid /usr/local/sbin/mosdns-update-lists --quiet &
+      update_pid=$!
+      if wait "$update_pid"; then
+        : > /var/lib/mosdns/.lists-initialized
+      fi
+      update_pid=
+    }
+
+    pause_updates() {
+      sleep "$1" &
+      sleep_pid=$!
+      wait "$sleep_pid" || exit 0
+      sleep_pid=
+    }
+
     if [ ! -f /var/lib/mosdns/.lists-initialized ]; then
       i=0
       while [ "$i" -lt 15 ]; do
         if dig +time=1 +tries=1 +noall +comments @127.0.0.1 probe.home.arpa A 2>/dev/null | grep -Eq 'status: (NOERROR|NXDOMAIN),'; then
-          if /usr/local/sbin/mosdns-update-lists --quiet; then
-            : > /var/lib/mosdns/.lists-initialized
-          fi
+          run_update
           break
         fi
-        sleep 1 &
-        sleep_pid=$!
-        wait "$sleep_pid" || exit 0
-        sleep_pid=
+        pause_updates 1
         i=$((i + 1))
       done
     fi
     while true; do
-      sleep "$interval" &
-      sleep_pid=$!
-      wait "$sleep_pid" || exit 0
-      sleep_pid=
-      if /usr/local/sbin/mosdns-update-lists --quiet; then
-        : > /var/lib/mosdns/.lists-initialized
-      fi
+      pause_updates "$interval"
+      run_update
     done
   ) &
   updater_pid=$!
