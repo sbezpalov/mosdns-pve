@@ -188,13 +188,17 @@ cp "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/sys-ca.pem"
 : > "$TI_CURL_LOG"
 
 domain_urls='https://fixture/ti-domains.txt https://fixture/ti-extra-domains.txt'
-THREAT_DOMAIN_URLS="$domain_urls" \
-THREAT_IP_URLS="https://fixture/ti-ips.txt" \
-THREAT_TOKEN_FILE="$WORK/ti.token" \
-THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
-THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
-THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
-  updater
+ip_urls='https://fixture/ti-ips.txt'
+threat_updater() {
+  THREAT_DOMAIN_URLS="$1" \
+  THREAT_IP_URLS="${2:-}" \
+  THREAT_TOKEN_FILE="$WORK/ti.token" \
+  THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+  THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+  THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+    updater
+}
+threat_updater "$domain_urls" "$ip_urls"
 
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 grep -Fxq 'domain:phish.example' "$MOSDNS_DIR/lists/threat-domains.txt"
@@ -207,24 +211,39 @@ fi
 grep -Fq 'cacert=1 auth=1 redirs=0' "$TI_CURL_LOG"
 [ "$(cat "$RESTART_STATE")" = 3 ]
 
-# Сбой TI-источника не ломает базовые списки и использует сохранённую копию
-TI_CURL_FAIL=1 \
-THREAT_DOMAIN_URLS="$domain_urls" \
-THREAT_IP_URLS="https://fixture/ti-ips.txt" \
-THREAT_TOKEN_FILE="$WORK/ti.token" \
-THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
-THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
-THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
-  updater
+# Прежняя схема кэша остаётся читаемой. Новая загрузка тех же правил обновляет возраст без рестарта.
+cache="$MOSDNS_DIR/lists/.threat-cache"
+cp "$MOSDNS_DIR/lists/threat-domains.txt" "$cache/threat-domains.txt"
+printf '%s\n' "$domain_urls" > "$cache/threat-domains.urls"
+TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+touch -t 200001010000 "$cache/threat-domains.txt"
+threat_updater "$domain_urls" "$ip_urls"
+grep -Eq '^# mosdns-ti-cache-v1 [0-9a-f]{64}$' "$cache/threat-domains.txt"
+[ ! -e "$cache/threat-domains.urls" ]
+[ "$(cat "$RESTART_STATE")" = 3 ]
+
+# Непрошедший проверку набор не становится запасным при следующем сбое источника.
+printf 'unconfirmed.example\n' > "$WORK/ti-domains.txt"
+printf '0\n' > "$RESTART_STATE"
+if RESTART_SCENARIO=fail threat_updater "$domain_urls" "$ip_urls"; then
+  printf 'Не замечен сбой перезапуска с новыми TI-списками.\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+[ "$(cat "$RESTART_STATE")" = 2 ]
+
+# Сбой TI-источника не ломает базовые списки и использует сохранённую копию
+TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+if ! grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; then
+  printf 'Запасная копия TI-фида содержит набор, отклонённый предыдущим обновлением.\n' >&2
+  exit 1
+fi
 grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+[ "$(cat "$RESTART_STATE")" = 2 ]
 
 # Ошибка конфигурации (http:// вместо https://) не поднимает кэш и не ломает базовые списки
-THREAT_DOMAIN_URLS="http://fixture/ti-domains.txt" \
-THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
-THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
-THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
-  updater
+threat_updater 'http://fixture/ti-domains.txt'
 if grep -Fq 'malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; then
   exit 1
 fi

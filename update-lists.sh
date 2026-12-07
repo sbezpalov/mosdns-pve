@@ -129,6 +129,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+mkdir "$WORK/threat-cache"
 
 # ---------------------------------------------------------------- awk-скрипты
 # Списки в формате AdGuard/hosts/«один домен на строку» -> domain:...
@@ -216,24 +217,51 @@ write_threat_stub() { # write_threat_stub NAME OUT
   esac
 }
 
-clear_threat_cache() { # clear_threat_cache NAME
-  rm -f -- "$LISTS_DIR/.threat-cache/$1.txt" "$LISTS_DIR/.threat-cache/$1.urls"
+disable_threat_layer() { # disable_threat_layer NAME OUT
+  : > "$WORK/threat-cache/$1.txt"
+  write_threat_stub "$1" "$2"
 }
 
-use_threat_stale_or_stub() { # use_threat_stale_or_stub NAME NORM_URLS OUT
+commit_threat_cache() (
   cache_dir="$LISTS_DIR/.threat-cache"
-  cache_txt="$cache_dir/$1.txt"
-  cache_urls="$cache_dir/$1.urls"
-  if [ -r "$cache_txt" ] && [ -r "$cache_urls" ] && [ "$(cat "$cache_urls")" = "$2" ]; then
+  for staged in "$WORK/threat-cache/"*.txt; do
+    [ -f "$staged" ] || continue
+    file=${staged##*/}
+    if [ -s "$staged" ]; then
+      mkdir -p "$cache_dir" && mv -fT "$staged" "$cache_dir/$file" || exit 1
+    else
+      rm -f -- "$cache_dir/$file" || exit 1
+    fi
+    rm -f -- "$cache_dir/${file%.txt}.urls" || exit 1
+  done
+)
+
+use_threat_stale_or_stub() ( # NAME NORM_URLS CACHE_HEADER OUT
+  cache_txt="$LISTS_DIR/.threat-cache/$1.txt"
+  cache_urls="$LISTS_DIR/.threat-cache/$1.urls"
+  format=
+  if [ -r "$cache_txt" ] && IFS= read -r header < "$cache_txt"; then
+    case "$header" in
+      "$3") format=current ;;
+      '# mosdns-ti-cache-v1 '*) ;;
+      *)
+        if [ -r "$cache_urls" ] && [ "$(cat "$cache_urls")" = "$2" ]; then format=legacy; fi ;;
+    esac
+  fi
+  if [ -n "$format" ]; then
     if age=$(python3 "$THREAT_HELPER" check-stale --file "$cache_txt" --max-days "$THREAT_MAX_STALE_DAYS" 2>/dev/null); then
-      cp -f "$cache_txt" "$3"
+      if [ "$format" = current ]; then
+        tail -n +2 "$cache_txt" > "$4"
+      else
+        cp -f "$cache_txt" "$4"
+      fi
       log "ПРЕДУПРЕЖДЕНИЕ: используется сохранённая копия $1 (возраст ${age} с, лимит ${THREAT_MAX_STALE_DAYS} сут.)"
-      return 0
+      exit 0
     fi
     log "ПРЕДУПРЕЖДЕНИЕ: сохранённая копия $1 устарела (> ${THREAT_MAX_STALE_DAYS} сут.), список очищен"
   fi
-  write_threat_stub "$1" "$3"
-}
+  write_threat_stub "$1" "$4"
+)
 
 threat_ready=0
 threat_config_err=0
@@ -307,24 +335,24 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   done
 
   if [ -z "$norm_urls" ]; then
-    clear_threat_cache "$name"
-    write_threat_stub "$name" "$out"
+    disable_threat_layer "$name" "$out"
     return 0
   fi
 
   if [ "$threat_config_err" -eq 1 ] || ! prepare_threat_fetch; then
-    clear_threat_cache "$name"
-    write_threat_stub "$name" "$out"
+    disable_threat_layer "$name" "$out"
     return 0
   fi
 
   for u in "$@"; do
     if ! python3 "$THREAT_HELPER" validate-url -- "$u"; then
-      clear_threat_cache "$name"
-      write_threat_stub "$name" "$out"
+      disable_threat_layer "$name" "$out"
       return 0
     fi
   done
+  cache_hash=$(printf '%s' "$norm_urls" | python3 -c \
+    'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  cache_header="# mosdns-ti-cache-v1 $cache_hash"
 
   info "загрузка TI-фида $name"
   dl_ok=1
@@ -341,43 +369,20 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
 
   if [ "$dl_ok" -eq 1 ]; then
     set -- "$WORK/$name-dl-"*.txt
-    if [ "$kind" = domains ]; then
-      if python3 "$THREAT_HELPER" normalize-domains \
-          --out "$WORK/$name-norm.txt" \
-          --max-bytes "$THREAT_MAX_BYTES" \
-          --max-entries "$THREAT_MAX_ENTRIES" \
-          -- "$@"; then
-        mv -fT "$WORK/$name-norm.txt" "$out"
-        cache_dir="$LISTS_DIR/.threat-cache"
-        mkdir -p "$cache_dir"
-        cp -f "$out" "$cache_dir/$name.txt.tmp"
-        printf '%s\n' "$norm_urls" > "$cache_dir/$name.urls.tmp"
-        mv -fT "$cache_dir/$name.txt.tmp" "$cache_dir/$name.txt"
-        mv -fT "$cache_dir/$name.urls.tmp" "$cache_dir/$name.urls"
-        return 0
-      fi
+    if [ "$kind" = ips ]; then
+      set -- --drop-private "$THREAT_IP_DROP_PRIVATE" -- "$@"
     else
-      if python3 "$THREAT_HELPER" normalize-ips \
-          --out "$WORK/$name-norm.txt" \
-          --drop-private "$THREAT_IP_DROP_PRIVATE" \
-          --max-bytes "$THREAT_MAX_BYTES" \
-          --max-entries "$THREAT_MAX_ENTRIES" \
-          -- "$@"; then
-        mv -fT "$WORK/$name-norm.txt" "$out"
-        cache_dir="$LISTS_DIR/.threat-cache"
-        mkdir -p "$cache_dir"
-        cp -f "$out" "$cache_dir/$name.txt.tmp"
-        printf '%s\n' "$norm_urls" > "$cache_dir/$name.urls.tmp"
-        mv -fT "$cache_dir/$name.txt.tmp" "$cache_dir/$name.txt"
-        mv -fT "$cache_dir/$name.urls.tmp" "$cache_dir/$name.urls"
-        return 0
-      fi
+      set -- -- "$@"
+    fi
+    if python3 "$THREAT_HELPER" "normalize-$kind" --out "$out" \
+      --max-bytes "$THREAT_MAX_BYTES" --max-entries "$THREAT_MAX_ENTRIES" "$@"; then
+      { printf '%s\n' "$cache_header"; cat "$out"; } > "$WORK/threat-cache/$name.txt"
+      return 0
     fi
     log "ПРЕДУПРЕЖДЕНИЕ: некорректное содержимое TI-фида $name"
   fi
 
-  use_threat_stale_or_stub "$name" "$norm_urls" "$out"
-  return 0
+  use_threat_stale_or_stub "$name" "$norm_urls" "$cache_header" "$out"
 }
 
 # ---------------------------------------------------------------- загрузка
@@ -428,6 +433,7 @@ for f in $list_names; do
   fi
 done
 if [ "$changed" -eq 0 ] && [ "$force" -eq 0 ]; then
+  commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
   info "списки не изменились, перезапуск не нужен"
   exit 0
 fi
@@ -465,6 +471,7 @@ if [ "$restart" -eq 1 ]; then
   info "сервис отвечает"
 fi
 publishing=0
+commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
 for f in $list_names; do
   if [ -e "$WORK/backup-$f.txt" ] || [ -L "$WORK/backup-$f.txt" ]; then
     mv -fT "$WORK/backup-$f.txt" "$PREV/$f.txt"
