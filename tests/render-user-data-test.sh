@@ -176,6 +176,8 @@ extract /usr/local/lib/mosdns/prepare-cache.py | cmp "$ROOT/vm/prepare-cache.py"
   || fail "в cloud-init нет скрипта подготовки DNS-кеша"
 extract /usr/local/lib/mosdns/start-mosdns.py | cmp "$ROOT/vm/start-mosdns.py" - \
   || fail "в cloud-init нет помощника запуска"
+extract /usr/local/lib/mosdns/listener-config.py | cmp "$ROOT/vm/listener-config.py" - \
+  || fail "в cloud-init нет помощника для пробной конфигурации"
 extract /usr/local/sbin/mosdns-ctl | cmp "$ROOT/vm/mosdns-ctl.sh" - \
   || fail "в cloud-init нет mosdns-ctl для запуска OpenRC"
 extract /etc/init.d/mosdns | cmp "$ROOT/vm/openrc-mosdns" - \

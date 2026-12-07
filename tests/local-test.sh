@@ -76,8 +76,6 @@ export MOSDNS_DIR=$E MOSDNS_BIN MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_STATE_DIR
        LOCK_DIR=$WORK/lock TRIAL_PORT=$((PORT + 10))
 # shellcheck source=vm/common.sh
 . "$MOSDNS_LIB"
-# config.yaml остаётся боевым; для запуска теста порты подменяются в отдельной копии.
-render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" > "$E/config.run.yaml" || exit 1
 if ! command -v dig >/dev/null 2>&1; then
   mkdir -p "$WORK/bin"
   printf '#!/bin/sh\nexec python3 %q/tests/dig-shim.py "$@"\n' "$ROOT" > "$WORK/bin/dig"
@@ -91,7 +89,9 @@ sh "$ROOT/update-lists.sh" --no-restart || { say "update-lists.sh заверши
 wc -l "$E"/lists/*.txt
 
 start() {
-  "$MOSDNS_BIN" start -c "$E/config.run.yaml" -d "$E" > "$WORK/mosdns.log" 2>&1 &
+  # Включаем текущие версии фрагментов после каждого изменения в тесте.
+  render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" > "$E/config.run.json" || return 1
+  "$MOSDNS_BIN" start -c "$E/config.run.json" -d "$E" > "$WORK/mosdns.log" 2>&1 &
   PID=$!
   for _ in $(seq 1 30); do
     q probe.home.arpa +noall +comments >/dev/null 2>&1 && return 0

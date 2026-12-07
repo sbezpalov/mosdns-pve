@@ -25,8 +25,9 @@ elif [ -r "$_self_dir/common.sh" ]; then
 else
   _common_lib=/usr/local/lib/mosdns/common.sh
 fi
+export MOSDNS_LIB="$_common_lib"
 # shellcheck source=vm/common.sh
-. "$_common_lib"
+. "$MOSDNS_LIB"
 
 from=
 sha256_want=
@@ -191,6 +192,10 @@ startup_helper="$SRC/vm/start-mosdns.py"
 if [ ! -r "$startup_helper" ] && grep -Fq 'start-mosdns.py' "$SRC/vm/mosdns-ctl.sh"; then
   die "нет помощника запуска start-mosdns.py в комплекте"
 fi
+listener_helper="$SRC/vm/listener-config.py"
+if [ ! -r "$listener_helper" ] && grep -Fq 'listener-config.py' "$SRC/vm/common.sh"; then
+  die "нет помощника для пробной конфигурации listener-config.py в комплекте"
+fi
 
 # ---------------------------------------------------------------- подготовка config.yaml
 read_listeners() {
@@ -342,6 +347,9 @@ if [ -r "$cache_helper" ]; then
 fi
 if [ -r "$startup_helper" ]; then
   add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
+fi
+if [ -r "$listener_helper" ]; then
+  add_plan always 0644 "$listener_helper" "$MOSDNS_LIB_DIR/listener-config.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys

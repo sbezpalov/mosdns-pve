@@ -26,6 +26,7 @@ cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+cp "$ROOT/vm/listener-config.py" "$WORK/"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED
@@ -240,9 +241,17 @@ CHECK_PORT=15553 EXPECTED_LIVE_PORT=15553 ctl reload
 (
   # shellcheck source=vm/common.sh
   . "$MOSDNS_LIB"
-  render_listener_config "$WORK/custom-listen.yaml" 15353 15354 > "$WORK/trial.yaml"
-  [ "$(grep -c 'listen: "127.0.0.1:15353"' "$WORK/trial.yaml")" = 2 ]
-  grep -Fq 'http: "127.0.0.1:15354"' "$WORK/trial.yaml"
+  render_listener_config "$WORK/custom-listen.yaml" 15353 15354 "$WORK/trial-ports" > "$WORK/trial.json"
+  python3 -B - "$WORK/trial.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config = json.loads(Path(sys.argv[1]).read_bytes())
+assert config["api"]["http"] == "127.0.0.1:15354"
+assert [plugin["args"]["listen"] for plugin in config["plugins"]] == ["127.0.0.1:15353"] * 2
+PY
+  printf 'tcp 15354 0\nudp 15353 1\ntcp 15353 1\n' | cmp - "$WORK/trial-ports"
   MOSDNS_DIR=$WORK
   cp "$WORK/custom-listen.yaml" "$WORK/config.yaml"
   [ "$(dns_probe_target)" = "10.10.10.53" ]

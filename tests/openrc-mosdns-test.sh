@@ -44,6 +44,96 @@ cmp "$config" /run/mosdns/config.yaml
 [ "$(stat -c '%a %U:%G' /run/mosdns)" = '750 root:mosdns' ]
 [ "$(stat -c '%a %U:%G' /run/mosdns/config.yaml)" = '640 root:mosdns' ]
 
+# Тот же допустимый YAML должен проверяться и запускаться одинаково.
+python3 -B - "$config" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+config = path.read_text()
+config = config.replace('api:\n  http: "127.0.0.1:9099"', 'api: {http: 127.0.0.1:9099}')
+config = config.replace('    args:\n      entry: main\n      listen: "0.0.0.0:53"',
+                        '    args: {entry: main, listen: 0.0.0.0:53}')
+path.write_text(config)
+PY
+rc-service -D mosdns restart
+wait_for_service "$pid_before"
+/usr/local/sbin/mosdns-ctl check
+cp /tmp/openrc-original.yaml "$config"
+
+# Вложенный TCP-слушатель работает на пробном порту, его обычный порт свободен.
+mkdir -p /etc/mosdns/conf.d/test
+cat > /etc/mosdns/conf.d/test-include.yml <<'YAML'
+include: [conf.d/test/listener.yaml]
+YAML
+cat > /etc/mosdns/conf.d/test/listener.yaml <<'YAML'
+plugins:
+  - tag: trial_extra
+    type: sequence
+    args: [{exec: reject 3}]
+  - type: tcp_server
+    args: {entry: trial_extra, listen: "127.0.0.1:15479"}
+  - type: http_server
+    args: {entries: [{exec: trial_extra, path: /dns-query}], listen: "127.0.0.1:15480"}
+YAML
+mkfifo -m 0644 /tmp/openrc-trial-include.fifo
+sed -i '/^include:$/a\  - conf.d/test-include.yml' "$config"
+cp "$config" /tmp/openrc-with-includes.yaml
+cat >> "$config" <<'YAML'
+  - type: ip_set
+    args: {files: ["/tmp/openrc-trial-include.fifo"]}
+YAML
+python3 -B - <<'PY'
+import errno
+import os
+import socket
+import subprocess
+import time
+
+with subprocess.Popen(["/usr/local/sbin/mosdns-ctl", "check"], stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT, text=True) as task:
+    for attempt in range(100):
+        try:
+            writer = os.open("/tmp/openrc-trial-include.fifo", os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            if task.poll() is not None:
+                raise SystemExit(task.stdout.read())
+            time.sleep(0.1)
+        else:
+            break
+    else:
+        raise SystemExit("пробный mosdns не дошёл до чтения последнего плагина")
+
+    with os.fdopen(writer, "wb") as stream:
+        for port in (15479, 15480):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    raise SystemExit(f"пробный запуск открыл рабочий порт {port} из include")
+            except ConnectionRefusedError:
+                pass
+        with socket.create_connection(("127.0.0.1", 15355), timeout=1):
+            pass
+        for port, status in (("15353", "NXDOMAIN"), ("15356", "NOERROR")):
+            response = subprocess.check_output(
+                ["dig", "-r", "+tcp", "+time=1", "+tries=1", "@127.0.0.1", "-p", port, "wb.home.arpa", "A"],
+                text=True,
+            )
+            if f"status: {status}," not in response:
+                raise SystemExit(f"порт {port}: ожидался {status}, получен {response}")
+        stream.write(b"127.0.0.1/32\n")
+    output, _ = task.communicate(timeout=10)
+    if task.returncode != 0:
+        raise SystemExit(output)
+PY
+cp /tmp/openrc-with-includes.yaml "$config"
+/usr/local/sbin/mosdns-ctl reload
+wait_for_service "$pid"
+dig -r +tcp +time=1 +tries=1 @127.0.0.1 -p 15479 wb.home.arpa A | grep -F 'status: NXDOMAIN,'
+pid_before=$pid
+cp /tmp/openrc-original.yaml "$config"
+
 # Первый include уже читается самим mosdns, но остальные файлы ещё не загружены.
 mkfifo -m 0644 /tmp/openrc-input.fifo
 cat > /tmp/openrc-input.yaml <<'YAML'

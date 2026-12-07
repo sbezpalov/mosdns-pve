@@ -287,22 +287,42 @@ copy_tree() {
   dst=$2
   mkdir -p "$dst/lists" "$dst/generated" "$dst/state" "$dst/conf.d" || return 1
   cp -f "$src/config.yaml" "$dst/" || return 1
-  cp -f "$src"/conf.d/*.yaml "$dst/conf.d/" || return 1
-  for f in "$src"/*.txt "$src"/lists/*.txt "$src"/generated/*.txt; do
+  if [ -d "$src/conf.d" ]; then
+    cp -RP "$src/conf.d/." "$dst/conf.d/" || return 1
+  fi
+  for f in "$src"/*.txt "$src"/*.yaml "$src"/*.yml "$src"/*.json "$src"/*.pem "$src"/*.crt "$src"/*.key \
+    "$src"/lists/*.txt "$src"/generated/*.txt; do
     [ -e "$f" ] || continue
     relative=${f#"$src"/}
+    [ "$relative" != config.yaml ] || continue
     cp -f "$f" "$dst/$relative" || return 1
   done
 }
 
-# render_listener_config CONFIG DNS_PORT API_PORT — переназначает порты копии.
-render_listener_config() {
-  sed -E -e "s|(listen:[[:space:]]*)[\"']?[^\"'#[:space:]]+[\"']?|\\1\"127.0.0.1:$2\"|g" \
-         -e "s|(http:[[:space:]]*)[\"']?[^\"'#[:space:]]+[\"']?|\\1\"127.0.0.1:$3\"|g" "$1"
-}
-
 mosdns_config_json() {
   "$MOSDNS_BIN" config conv -i "$1" -o "$2" >/dev/null 2>&1
+}
+
+# listener_config CONFIG DIR HELPER MODE ... — читает дерево конфигурации через штатный парсер.
+listener_config() (
+  config=$1
+  directory=$2
+  helper=$3
+  mode=$4
+  shift 4
+  parsed=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$parsed"' EXIT
+  mosdns_config_json "$config" "$parsed/config.json" || {
+    log "не удалось разобрать конфигурацию $config"
+    exit 1
+  }
+  python3 -B "$helper" "$mode" "$MOSDNS_BIN" "$parsed/config.json" "$directory" "$@"
+)
+
+# render_listener_config CONFIG DNS_PORT API_PORT [PLAN] [HELPER]
+render_listener_config() {
+  listener_config "$1" "$(dirname -- "$1")" "${5:-$(dirname -- "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}")/listener-config.py}" \
+    trial "$2" "$3" "${4:-}"
 }
 
 mosdns_api_loopback() (
@@ -389,45 +409,10 @@ dns_probe_target() {
   printf '%s\n' "${endpoint% *}"
 }
 
-# mosdns_dns_endpoints CONFIG — протокол, адрес и порт для каждого слушателя.
-mosdns_dns_endpoints() (
-  parsed=$(mktemp -d) || exit 1
-  trap 'rm -rf -- "$parsed"' EXIT
-  mosdns_config_json "$1" "$parsed/config.json" || exit 1
-  python3 -B - "$parsed/config.json" <<'PY'
-import json
-import re
-import sys
-
-sys.stdout.reconfigure(newline="\n")
-with open(sys.argv[1], encoding="utf-8") as stream:
-    config = json.load(stream)
-
-endpoints = {"udp_server": [], "tcp_server": []}
-for plugin in config.get("plugins", []):
-    kind = plugin.get("type")
-    if kind not in endpoints:
-        continue
-    listen = plugin.get("args", {}).get("listen")
-    if not isinstance(listen, str):
-        sys.exit(1)
-    host, separator, port = listen.rpartition(":")
-    if not separator or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
-        sys.exit(1)
-    if host.startswith("[") and host.endswith("]"):
-        host = host[1:-1]
-    host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-    if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
-        sys.exit(1)
-    endpoints[kind].append((host, int(port)))
-
-if not all(endpoints.values()):
-    sys.exit("в конфигурации нужны DNS-слушатели UDP и TCP")
-for kind, addresses in endpoints.items():
-    for host, port in addresses:
-        print(kind.split("_", 1)[0], host, port)
-PY
-)
+# mosdns_dns_endpoints CONFIG — протокол, адрес и порт обычных DNS-слушателей.
+mosdns_dns_endpoints() {
+  listener_config "$1" "$MOSDNS_DIR" "$(dirname -- "${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}")/listener-config.py" endpoints
+}
 
 # Успешный DNS-ответ в локальной зоне по указанному транспорту.
 dns_healthy() (
@@ -447,7 +432,7 @@ dns_healthy() (
   printf '%s\n' "$answer" | grep -Eq '^;; .*status: (NOERROR|NXDOMAIN),'
 )
 
-# CHECK_PORT переопределяет порт UDP-пробы. TCP проверяет свой listen.
+# CHECK_PORT переопределяет порт пробы, когда есть только один UDP-слушатель.
 wait_for_config_dns() (
   attempts=$1
   [ "$attempts" -gt 0 ] || exit 1
@@ -455,11 +440,15 @@ wait_for_config_dns() (
     log "не удалось определить привязки DNS для проверки"
     exit 1
   }
+  udp_override=
+  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$endpoints" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
+    udp_override=$CHECK_PORT
+  fi
   while [ "$attempts" -gt 0 ]; do
     if startup_read_lock "$MOSDNS_DIR"; then
       failed=
       while IFS=' ' read -r protocol host port; do
-        if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
+        if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
         if ! dns_healthy "$port" "$host" "$protocol"; then
           failed="DNS не отвечает по $protocol на $host, порт $port"
           break
@@ -482,29 +471,35 @@ EOF
 # Проверяем, что пробный запуск может занять свои адреса и освободил их после
 # остановки. TCP на POSIX использует тот же SO_REUSEADDR, что и слушатели Go.
 trial_ports_free() {
-  python3 -B -X utf8 - "$1" "$2" <<'PY'
+  python3 -B -X utf8 - "$1" <<'PY'
 import socket
 import sys
+from pathlib import Path
 
-dns, api = (int(arg) for arg in sys.argv[1:])
-for port, protocol, kind in (
-    (dns, "udp", socket.SOCK_DGRAM),
-    (dns, "tcp", socket.SOCK_STREAM),
-    (api, "tcp", socket.SOCK_STREAM),
-):
+for line in Path(sys.argv[1]).read_text(encoding="ascii").splitlines():
+    protocol, port, _ = line.split()
+    kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
     try:
         with socket.socket(socket.AF_INET, kind) as sock:
             if sys.platform == "win32":
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             elif kind == socket.SOCK_STREAM:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("127.0.0.1", port))
+            sock.bind(("127.0.0.1", int(port)))
             if kind == socket.SOCK_STREAM:
                 sock.listen(1)
     except OSError as exc:
         sys.exit(f"Пробный порт 127.0.0.1:{port}/{protocol} недоступен: {exc}")
 PY
 }
+
+trial_dns_healthy() (
+  startup_read_lock "$1" || exit 1
+  while read -r protocol port probe; do
+    [ "$probe" -eq 1 ] || continue
+    dns_healthy "$port" 127.0.0.1 "$protocol" || exit 1
+  done < "$1/trial-ports"
+)
 
 exec_trial_mosdns() {
   exec python3 -B "$4" "$MOSDNS_BIN" "$1" "$2" "$3"
@@ -521,19 +516,12 @@ trial_start() (
   esac
   [ "${#port}" -le 5 ] && [ "$port" -le 65534 ] || die "TRIAL_PORT должен быть целым числом от 1 до 65534"
   api=$((port + 1))
-  render_listener_config "$dir/config.yaml" "$port" "$api" > "$dir/config.trial.yaml" || exit 1
-  grep -Fq "listen: \"127.0.0.1:$port\"" "$dir/config.trial.yaml" || {
-    log "не удалось переназначить listen в пробной конфигурации"
-    exit 1
-  }
-  grep -Fq "http: \"127.0.0.1:$api\"" "$dir/config.trial.yaml" || {
-    log "не удалось переназначить api.http в пробной конфигурации"
-    exit 1
-  }
   need_cmd python3
-  trial_ports_free "$port" "$api" || exit 1
+  render_listener_config "$dir/config.yaml" "$port" "$api" "$dir/trial-ports" \
+    "$(dirname -- "$starter")/listener-config.py" > "$dir/config.trial.json" || exit 1
+  trial_ports_free "$dir/trial-ports" || exit 1
   lock_startup "$dir" || exit 1
-  (exec_trial_mosdns "$dir" "$dir/config.trial.yaml" "$api" "$starter") > "$dir/trial.log" 2>&1 &
+  (exec_trial_mosdns "$dir" "$dir/config.trial.json" "$api" "$starter") > "$dir/trial.log" 2>&1 &
   pid=$!
   unlock_startup
   stop_trial() {
@@ -549,8 +537,7 @@ trial_start() (
     if ! kill -0 "$pid" 2>/dev/null; then
       break
     fi
-    if (startup_read_lock "$dir" && dns_healthy "$port" 127.0.0.1 udp &&
-      dns_healthy "$port" 127.0.0.1 tcp && kill -0 "$pid" 2>/dev/null); then
+    if trial_dns_healthy "$dir" && kill -0 "$pid" 2>/dev/null; then
       ok=1
       break
     fi
@@ -564,5 +551,5 @@ trial_start() (
   fi
   stop_trial
   trap - EXIT
-  trial_ports_free "$port" "$api"
+  trial_ports_free "$dir/trial-ports"
 )
