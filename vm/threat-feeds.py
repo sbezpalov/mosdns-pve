@@ -413,6 +413,20 @@ def cmd_check_stale(args: argparse.Namespace) -> None:
     print(age)
 
 
+def cmd_curl_with_limit(args: argparse.Namespace) -> None:
+    import resource
+    import signal
+
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        limit = min(value for value in (args.max_bytes, soft, hard) if value != resource.RLIM_INFINITY)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        os.execvp("curl", ["curl", *args.options])
+    except (OSError, OverflowError, ValueError) as exc:
+        _fail(f"не удалось запустить curl с лимитом файла: {exc}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Threat intelligence feed helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -448,6 +462,10 @@ def main() -> None:
     p_stale.add_argument("--file", required=True)
     p_stale.add_argument("--max-days", type=int, default=7)
 
+    p_curl = sub.add_parser("curl-with-limit", add_help=False)
+    p_curl.add_argument("max_bytes", type=int)
+    p_curl.add_argument("options", nargs=argparse.REMAINDER)
+
     args = parser.parse_args()
     handlers = {
         "validate-url": cmd_validate_url,
@@ -456,6 +474,7 @@ def main() -> None:
         "normalize-domains": cmd_normalize_domains,
         "normalize-ips": cmd_normalize_ips,
         "check-stale": cmd_check_stale,
+        "curl-with-limit": cmd_curl_with_limit,
     }
     handlers[args.cmd](args)
 

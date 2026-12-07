@@ -1,6 +1,7 @@
 """Unit tests for vm/threat-feeds.py (Python standard library only)."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -213,6 +214,21 @@ class ThreatFeedsHelperTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("не является обычным файлом", result.stderr)
             self.assertFalse(out.exists())
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("curl"), "requires POSIX curl")
+    def test_curl_cannot_write_past_the_file_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "large.txt"
+            target = Path(tmp) / "download.txt"
+            source.write_bytes(b"x" * 4096)
+            result = run_helper("curl-with-limit", "32", "--disable", "-fsS", source.as_uri(), "-o", str(target))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(target.exists())
+            self.assertLessEqual(target.stat().st_size, 32)
+            source.write_bytes(b"x" * 32)
+            exact = run_helper("curl-with-limit", "32", "--disable", "-fsS", source.as_uri(), "-o", str(target))
+            self.assertEqual(exact.returncode, 0, exact.stderr)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
 
     def test_normalize_ips(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -32,13 +32,15 @@ out=
 has_k=0
 has_cacert=0
 max_redirs=
+max_filesize=
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
     -K) has_k=1; [ -f "$2" ] || exit 3; shift 2 ;;
     --cacert) has_cacert=1; [ -s "$2" ] || exit 4; shift 2 ;;
     --max-redirs) max_redirs=$2; shift 2 ;;
-    --proto|--proto-redir|--retry-delay|--connect-timeout|--max-time|--max-filesize|--retry) shift 2 ;;
+    --max-filesize) max_filesize=$2; shift 2 ;;
+    --proto|--proto-redir|--retry-delay|--connect-timeout|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -47,13 +49,22 @@ done
 case "$url" in
   https://fixture/*)
     [ "$has_cacert" -eq 1 ] || exit 5
-    printf 'url=%s cacert=%s auth=%s redirs=%s\n' "$url" "$has_cacert" "$has_k" "${max_redirs:-unset}" >> "$TI_CURL_LOG"
+    name=${url#https://fixture/}
+    if [ -n "${TI_LIMIT_TRACE:-}" ]; then
+      printf '%s\n' "$max_filesize" > "$TI_LIMIT_TRACE/$name"
+    elif [ "${TI_SKIP_CURL_LOG:-0}" != 1 ]; then
+      printf 'url=%s cacert=%s auth=%s redirs=%s\n' "$url" "$has_cacert" "$has_k" "${max_redirs:-unset}" >> "$TI_CURL_LOG"
+    fi
     if [ "${TI_CURL_FAIL:-0}" = 1 ]; then
       printf 'test curl diagnostics for %s\n' "$url" >&2
       exit 22
     fi
-    name=${url#https://fixture/}
-    cp "$FIXTURE_DIR/$name" "$out"
+    if [ "${TI_ENFORCE_CURL_LIMIT:-0}" = 1 ] && [ -n "$max_filesize" ] && [ "$max_filesize" -gt 0 ] &&
+      [ "$(wc -c < "$FIXTURE_DIR/$name")" -gt "$max_filesize" ]; then
+      exit 63
+    fi
+    # Записываем ровно размер фикстуры без оптимизации копирования целого файла.
+    dd if="$FIXTURE_DIR/$name" of="$out" bs=1 2>/dev/null
     ;;
   *)
     cp "$url" "$out"
@@ -358,5 +369,33 @@ if grep -Fq 'fixture-private-value' "$WORK/private-feed.log"; then
   printf 'Диагностика загрузки раскрыла параметры URL TI-фида.\n' >&2
   exit 1
 fi
+
+# Три корректных источника по отдельности укладываются в лимит, но второй
+# превышает оставшийся бюджет. Запрос к третьему уже не выполняется.
+printf 'first-bound.example\n' > "$WORK/ti-bound-first.txt"
+printf 'second-bound.example\n' > "$WORK/ti-bound-second.txt"
+printf 'third-bound.example\n' > "$WORK/ti-bound-third.txt"
+: > "$WORK/ti-bound-empty.txt"
+bound_urls='https://fixture/ti-bound-first.txt https://fixture/ti-bound-second.txt'
+first_bytes=$(wc -c < "$WORK/ti-bound-first.txt")
+second_bytes=$(wc -c < "$WORK/ti-bound-second.txt")
+limit=$((first_bytes + second_bytes - 1))
+mkdir "$WORK/ti-limit-trace"
+THREAT_MAX_BYTES="0$limit" THREAT_CURL_OPTS='-fsS' TI_ENFORCE_CURL_LIMIT=1 TI_LIMIT_TRACE="$WORK/ti-limit-trace" \
+  threat_updater "$bound_urls https://fixture/ti-bound-third.txt" > "$WORK/ti-limit.log" 2>&1
+grep -Fxq "$limit" "$WORK/ti-limit-trace/ti-bound-first.txt"
+grep -Fxq "$((second_bytes - 1))" "$WORK/ti-limit-trace/ti-bound-second.txt"
+if [ -e "$WORK/ti-limit-trace/ti-bound-third.txt" ]; then
+  printf 'После превышения лимита загружен ещё один источник.\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+
+THREAT_MAX_BYTES=$((first_bytes + second_bytes)) TI_ENFORCE_CURL_LIMIT=1 TI_SKIP_CURL_LOG=1 threat_updater "$bound_urls"
+grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+grep -Fxq 'domain:second-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+THREAT_MAX_BYTES=$first_bytes TI_ENFORCE_CURL_LIMIT=1 TI_SKIP_CURL_LOG=1 \
+  threat_updater 'https://fixture/ti-bound-first.txt https://fixture/ti-bound-empty.txt'
+grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 
 printf 'Проверка замены и отката списков пройдена.\n'

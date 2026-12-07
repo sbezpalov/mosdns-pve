@@ -292,31 +292,33 @@ prepare_threat_fetch() {
   return 0
 }
 
-fetch_threat_url() { # fetch_threat_url URL OUT
+fetch_threat_url() ( # fetch_threat_url URL OUT REMAINING
+  url=$1
+  file=$2
+  budget=$3
+  curl_limit=$budget
+  # Для пустого остатка curl с лимитом 0 отключил бы ограничение.
+  if [ "$budget" = 0 ]; then curl_limit=1; fi
   if [ -n "$THREAT_CURL_OPTS" ]; then
-    if [ -n "$THREAT_TOKEN_FILE" ]; then
-      # shellcheck disable=SC2086
-      curl $THREAT_CURL_OPTS --cacert "$WORK/threat-ca.pem" -K "$WORK/threat-curl.cfg" "$1" -o "$2"
-    else
-      # shellcheck disable=SC2086
-      curl $THREAT_CURL_OPTS --cacert "$WORK/threat-ca.pem" "$1" -o "$2"
-    fi
-    return $?
+    set -f
+    # shellcheck disable=SC2086
+    set -- $THREAT_CURL_OPTS
+  elif [ -n "$THREAT_TOKEN_FILE" ]; then
+    set -- -fsS --max-redirs 0 --proto =https --proto-redir =https \
+      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60
+  else
+    set -- -fsSL --max-redirs 5 --proto =https --proto-redir =https \
+      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60
   fi
   if [ -n "$THREAT_TOKEN_FILE" ]; then
-    curl -fsS --max-redirs 0 --proto =https --proto-redir =https \
-      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
-      --max-filesize "$THREAT_MAX_BYTES" \
-      --cacert "$WORK/threat-ca.pem" -K "$WORK/threat-curl.cfg" \
-      "$1" -o "$2"
-  else
-    curl -fsSL --max-redirs 5 --proto =https --proto-redir =https \
-      --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
-      --max-filesize "$THREAT_MAX_BYTES" \
-      --cacert "$WORK/threat-ca.pem" \
-      "$1" -o "$2"
+    set -- "$@" -K "$WORK/threat-curl.cfg"
   fi
-}
+  set -- "$@" --max-filesize "$curl_limit" --cacert "$WORK/threat-ca.pem" "$url" -o "$file"
+  case "$(uname -s)" in
+    Linux|Darwin) python3 "$THREAT_HELPER" curl-with-limit "$budget" "$@" ;;
+    *) curl "$@" ;;
+  esac
+)
 
 update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   name=$1
@@ -356,16 +358,25 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   info "загрузка TI-фида $name"
   dl_ok=1
   idx=0
+  remaining=$(printf '%s\n' "$THREAT_MAX_BYTES" | sed -e 's/^0*//' -e 's/^$/0/')
   for u in "$@"; do
     idx=$((idx + 1))
     dl_file="$WORK/$name-dl-$idx.txt"
     fetch_status=0
-    fetch_threat_url "$u" "$dl_file" >/dev/null 2>&1 || fetch_status=$?
+    fetch_threat_url "$u" "$dl_file" "$remaining" >/dev/null 2>&1 || fetch_status=$?
     if [ "$fetch_status" -ne 0 ]; then
       log "ПРЕДУПРЕЖДЕНИЕ: не удалось скачать TI-фид $name, источник №$idx (curl $fetch_status)"
+      rm -f -- "$dl_file"
       dl_ok=0
       break
     fi
+    if ! received=$(wc -c < "$dl_file") || ! [ "$received" -le "$remaining" ]; then
+      log "ПРЕДУПРЕЖДЕНИЕ: не удалось уложиться в лимит загрузки TI-фида $name, источник №$idx"
+      rm -f -- "$dl_file"
+      dl_ok=0
+      break
+    fi
+    remaining=$((remaining - received))
   done
 
   if [ "$dl_ok" -eq 1 ]; then
