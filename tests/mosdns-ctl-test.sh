@@ -21,6 +21,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/bin"
+tests_use_trial_port
 
 cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
@@ -49,7 +50,7 @@ SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
 [ "$7" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
-if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$7" != "${TRIAL_PORT:-15353}" ]; then
+if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$7" != "$TRIAL_PORT" ]; then
   port=$EXPECTED_LIVE_PORT
   case " $* " in *' +tcp '*) port=15453 ;; esac
   [ "$7" = "$port" ] && [ "$8" = "@10.10.10.53" ] || exit 1

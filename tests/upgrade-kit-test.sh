@@ -10,6 +10,7 @@ ORIGINAL_FOREIGN="$ROOT/tests/fixtures/forward-foreign-original.yaml"
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/bin"
+tests_use_trial_port
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -43,7 +44,7 @@ printf '%s %s %s %s\n' "$count" "$transport" "$host" "$port" >> "$PROBE_LOG"
 if [ "${DNS_SCENARIO:-}" = local-mixed ]; then
   printf '%s %s %s %s\n' "$count" "$transport" "$port" "$9" >> "$PROBE_LOG.local"
   case "$transport:$port" in
-    tcp:15355|tcp:15479)
+    tcp:"$((TRIAL_PORT + 2))"|tcp:15479)
       printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
       exit 0
       ;;
@@ -344,7 +345,7 @@ setup_vm
 if DNS_SCENARIO=tcp-trial upgrade --from "$ROOT" > "$WORK/tcp-trial.log" 2>&1; then
   fail "комплект опубликован после отказа TCP в пробном запуске"
 fi
-grep -Fxq '0 tcp @127.0.0.1 15353' "$PROBE_LOG" || fail "пробный запуск не проверил TCP"
+grep -Fxq "0 tcp @127.0.0.1 $TRIAL_PORT" "$PROBE_LOG" || fail "пробный запуск не проверил TCP"
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "пробный сбой TCP изменил mosdns-ctl"
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой TCP вызвал перезапуск"
 
@@ -396,7 +397,8 @@ YAML
 if ! MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-mixed upgrade --from "$ROOT" --keep-config > "$WORK/local-mixed.log" 2>&1; then
   fail "обновление отклонило слушатель с отдельной цепочкой"
 fi
-for expected in '0 udp 15353 dns.home.arpa' '0 tcp 15353 dns.home.arpa' '0 tcp 15355 probe.home.arpa' \
+for expected in "0 udp $TRIAL_PORT dns.home.arpa" "0 tcp $TRIAL_PORT dns.home.arpa" \
+                "0 tcp $((TRIAL_PORT + 2)) probe.home.arpa" \
                 '1 tcp 53 dns.home.arpa' '1 tcp 15479 probe.home.arpa'; do
   grep -Fxq "$expected" "$PROBE_LOG.local" || fail "не выполнена проверка $expected"
 done

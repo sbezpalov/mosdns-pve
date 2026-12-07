@@ -9,6 +9,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/python-bin"
+tests_use_trial_port
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 

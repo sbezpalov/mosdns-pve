@@ -9,6 +9,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/bin"
+tests_use_trial_port
 
 mkdir -p "$WORK/bin" "$WORK/source/fixture/data"
 printf 'ru.example\n' > "$WORK/source/fixture/data/category-ru"
@@ -93,7 +94,7 @@ SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
 status=NOERROR
-if [ "${CHECK_TRIAL_PUBLICATION_LOCK:-0}" = 1 ] && [ "$7" = "${TRIAL_PORT:-15353}" ]; then
+if [ "${CHECK_TRIAL_PUBLICATION_LOCK:-0}" = 1 ] && [ "$7" = "$TRIAL_PORT" ]; then
   [ -e /proc/self/fd/8 ] || exit 1
 fi
 if [ "$7" = "$CHECK_PORT" ] && [ "${DNS_SCENARIO:-}" = servfail ] \

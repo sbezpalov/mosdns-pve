@@ -9,6 +9,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/bin"
+tests_use_trial_port
 
 unset MOSDNS_VERSION MOSDNS_SHA256 REQUIRE_SHA256 MOSDNS_REPO GITHUB_API SERVICE
 
