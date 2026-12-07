@@ -220,6 +220,12 @@ lxc_storage_plan() (
   export PERL5LIB="$ROOT/tests/fixtures${PERL5LIB:+:$PERL5LIB}"
   export lxc_kit lxc_target="$1" lxc_capture_create="${2:-0}"
   export lxc_network_case="${3:-veth}"
+  export lxc_template_case="${4:-cached}" lxc_alpine_template=alpine-3.25-default_20261201_amd64.tar.xz
+  if [ "$lxc_template_case" = catalog-fallback ]; then
+    lxc_alpine_template=alpine-3.25.1-default_20261203_amd64.tar.zst
+  fi
+  export lxc_template_calls="$lxc_kit/template-$lxc_template_case.calls"
+  : > "$lxc_template_calls"
   export lxc_events="$lxc_kit/events-$lxc_network_case"
   lxc_script=$ROOT/installer/remote/lxc-deploy.sh
   if [ "$lxc_capture_create" = 2 ]; then
@@ -239,11 +245,12 @@ lxc_storage_plan() (
   pct() {
     if [ "$1" = status ]; then
       # После первой проверки этот CTID может занять другой оператор.
-      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.$lxc_network_case.checked"
+      local checked="$lxc_kit/$lxc_target.$lxc_capture_create.$lxc_network_case.$lxc_template_case.checked"
       [ ! -e "$checked" ] || return 0
       : > "$checked"
       return 1
     fi
+    if [ "$1" = create ]; then printf 'create %s\n' "$3" >> "$lxc_template_calls"; fi
     if [ "$1" = create ] && [ "$lxc_capture_create" = 1 ]; then
       printf '%s\n' "$@" > "$lxc_kit/pct-create"
       return 43
@@ -275,8 +282,36 @@ lxc_storage_plan() (
   qm() { return 1; }
   pveam() {
     case "$*" in
-      update) : ;;
-      'list local'|'available --section system') printf 'system alpine-3.25-default_20261201_amd64.tar.xz\n' ;;
+      update)
+        if [ "$lxc_template_case" = catalog-fallback ]; then
+          printf 'update failed - see /var/log/pveam.log for details\n' >&2
+        fi ;;
+      'available --section system')
+        [ "$lxc_template_case" != catalog-fallback ] || return 39
+        printf 'system %s\n' "$lxc_alpine_template" ;;
+      available)
+        [ "$lxc_template_case" = catalog-fallback ] || return 99
+        printf '%s\n' \
+          'system alpine-3.9-default_20200101_amd64.tar.xz amd64' \
+          "system $lxc_alpine_template amd64" \
+          'system alpine-99.9-default_20261201_arm64.tar.xz arm64' \
+          'system copy-alpine-99.9-default_20261201_amd64.tar.xz amd64' \
+          'system alpine-99.9-default_20261201_amd64.tar.zst.partial amd64' \
+          'system alpine-99.9-default_20261201_amd64.tar.xz copy.tar.xz amd64' \
+          'system alpine-99.9-default_20261201_amd64.tar.xz arm64' \
+          'turnkeylinux alpine-99.9-default_20261201_amd64.tar.xz amd64' ;;
+      'list local')
+        printf 'NAME SIZE\n'
+        case "$lxc_template_case" in
+          lookalike) printf 'local:vztmpl/copy-%s 3.00MB\n' "$lxc_alpine_template" ;;
+          spaced) printf 'local:vztmpl/%s copy.tar.xz 3.00MB\n' "$lxc_alpine_template" ;;
+          *) printf 'local:vztmpl/%-60s 3.00MB\n' "$lxc_alpine_template" ;;
+        esac
+        case "$lxc_template_case" in
+          cached-large) awk 'BEGIN { for (i=0; i<5000; i++) printf "local:vztmpl/archive-%d.tar.xz 3.00MB\n", i }' ;;
+          list-error) printf 'mock PVE: storage went offline\n' >&2; return 41 ;;
+        esac ;;
+      "download local $lxc_alpine_template") printf 'download %s\n' "$3" >> "$lxc_template_calls" ;;
       *) return 99 ;;
     esac
   }
@@ -317,6 +352,44 @@ printf '%s\n' "$lxc_out" | grep -Fq 'rootdir' || fail "lxc-deploy не сооб�
 lxc_status=0
 lxc_out=$(lxc_storage_plan ct-only 1 2>&1) || lxc_status=$?
 [ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create: $lxc_out"
+grep -Fxq 'create local:vztmpl/alpine-3.25-default_20261201_amd64.tar.xz' "$lxc_kit/template-cached.calls" \
+  || fail "точный том из кэша не передан в pct create"
+if grep -q '^download ' "$lxc_kit/template-cached.calls"; then fail "точный шаблон скачан повторно"; fi
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 veth lookalike 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create при похожем архиве: $lxc_out"
+printf 'download %s\ncreate local:vztmpl/%s\n' alpine-3.25-default_20261201_amd64.tar.xz \
+  alpine-3.25-default_20261201_amd64.tar.xz \
+  | cmp - "$lxc_kit/template-lookalike.calls" || fail "похожее имя принято за выбранный том"
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 veth spaced 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create при имени с пробелом: $lxc_out"
+cmp "$lxc_kit/template-lookalike.calls" "$lxc_kit/template-spaced.calls" \
+  || fail "часть имени до пробела принята за выбранный том"
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 veth cached-large 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 43 ] || fail "lxc-deploy не дошёл до pct create с большим кэшем: $lxc_out"
+cmp "$lxc_kit/template-cached.calls" "$lxc_kit/template-cached-large.calls" \
+  || fail "точное совпадение потерялось в большом списке шаблонов"
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 veth list-error 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 1 ] || fail "ошибка списка хранилища не остановила lxc-deploy: $lxc_out"
+printf '%s\n' "$lxc_out" | grep -Fq "не удалось прочитать список шаблонов в 'local'" \
+  || fail "не объяснена ошибка чтения списка хранилища"
+[ ! -s "$lxc_kit/template-list-error.calls" ] || fail "после ошибки списка вызваны команды скачивания или создания"
+
+lxc_status=0
+lxc_out=$(lxc_storage_plan ct-only 1 veth catalog-fallback 2>&1) || lxc_status=$?
+[ "$lxc_status" -eq 43 ] || fail "lxc-deploy не выбрал шаблон из полного каталога: $lxc_out"
+printf '%s\n' "$lxc_out" | grep -Fq 'update failed - see /var/log/pveam.log' \
+  || fail "диагностика pveam потеряна при нулевом коде"
+printf 'create local:vztmpl/alpine-3.25.1-default_20261203_amd64.tar.zst\n' \
+  | cmp - "$lxc_kit/template-catalog-fallback.calls" || fail "не выбран последний шаблон Alpine из раздела system"
+
 lxc_onboot=$(awk 'prev == "--onboot" { print; exit } { prev=$0 }' "$lxc_kit/pct-create")
 [ "$lxc_onboot" = 0 ] || fail "lxc-deploy включил автозапуск до готовности контейнера"
 lxc_out=$(lxc_storage_plan ct-only 2 2>&1) || fail "не прошла симуляция развёртывания LXC: $lxc_out"

@@ -88,21 +88,30 @@ msg "проверка параметров и сборка файлов mosdns"
 "$KIT_DIR/remote/decode-user-data.sh" "$work/user-data.yaml" "$work/root" "$work/manifest"
 
 msg "обновление индекса шаблонов pveam"
-pveam update >/dev/null 2>&1 || msg "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить индекс pveam; используется локальный кэш"
+pveam update >/dev/null || msg "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить индекс pveam; используется локальный кэш"
 if ! available=$(pveam available --section system 2>/dev/null); then
-  available=$(pveam available)
+  available=$(pveam available) || fail "не удалось прочитать каталог шаблонов pveam"
 fi
 template=$(printf '%s\n' "$available" \
-  | { grep -oE 'alpine-[0-9]+\.[0-9]+(\.[0-9]+)?-default_[0-9]+_amd64\.tar\.(xz|zst)' || true; } \
+  | awk '
+      /^[[:blank:]]*system[[:blank:]]+alpine-[0-9]+\.[0-9]+(\.[0-9]+)?-default_[0-9]+_amd64\.tar\.(xz|zst)([[:blank:]]+(amd64|unknown))?[[:space:]]*$/ {
+        print $2
+      }
+    ' \
   | sort -uV | tail -n 1)
 [ -n "$template" ] || fail "в каталоге pveam нет шаблона Alpine default для amd64"
 msg "шаблон $template"
-if pveam list "$VZTMPL_STORAGE" 2>/dev/null | grep -Fq -- "$template"; then
+ostemplate="$VZTMPL_STORAGE:vztmpl/$template"
+cached=$(pveam list "$VZTMPL_STORAGE") || fail "не удалось прочитать список шаблонов в '$VZTMPL_STORAGE'"
+# Идентификатор тома может содержать пробелы. Отсекаем только колонку размера.
+if printf '%s\n' "$cached" | awk -v volid="$ostemplate" '
+  sub(/[[:blank:]]+[0-9]+([.,][0-9]+)?MB[[:space:]]*$/, "") && $0 == volid {found=1}
+  END {exit !found}
+'; then
   msg "шаблон уже скачан в $VZTMPL_STORAGE"
 else
   pveam download "$VZTMPL_STORAGE" "$template"
 fi
-ostemplate="${VZTMPL_STORAGE}:vztmpl/${template}"
 
 is_physical() {
   local ifc=$1
