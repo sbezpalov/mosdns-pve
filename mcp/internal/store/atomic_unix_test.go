@@ -41,3 +41,70 @@ func TestRestorePreservesModeUnderRestrictedUmask(t *testing.T) {
 		t.Fatalf("после отката содержимое %q, ошибка %v", data, err)
 	}
 }
+
+func TestAtomicWriteBackupAndRestorePreserveOwnership(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts-home.txt")
+	const original = "dns.home.arpa 10.10.10.53\n"
+	const mode = 0o640
+	if err := WriteAtomic(path, []byte(original), mode); err != nil {
+		t.Fatal(err)
+	}
+	ownership := func(path string) (int, int) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attrs := info.Sys().(*syscall.Stat_t)
+		return int(attrs.Uid), int(attrs.Gid)
+	}
+	defaultUID, defaultGID := ownership(path)
+	uid, gid := defaultUID, defaultGID
+	if os.Geteuid() == 0 {
+		uid, gid = 65534, 65534
+	} else {
+		groups, err := os.Getgroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range groups {
+			if group != defaultGID {
+				gid = group
+				break
+			}
+		}
+	}
+	if uid == defaultUID && gid == defaultGID {
+		t.Skip("для проверки нужна отличающаяся группа файла")
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Skipf("тестовая файловая система отклонила смену владельца: %v", err)
+	}
+	assertOwner := func(stage, name string) {
+		t.Helper()
+		if gotUID, gotGID := ownership(name); gotUID != uid || gotGID != gid {
+			t.Errorf("%s: владелец %d:%d, ожидался %d:%d", stage, gotUID, gotGID, uid, gid)
+		}
+	}
+	backup, err := Backup(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOwner("резервная копия", backup)
+	if err := WriteAtomic(path, []byte("dns.home.arpa 10.10.10.99\n"), mode); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner("атомарная запись", path)
+	if err := os.Chown(path, defaultUID, defaultGID); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner("откат", path)
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != original {
+		t.Fatalf("после отката содержимое %q, ошибка %v", data, err)
+	}
+}

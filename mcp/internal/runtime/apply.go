@@ -181,8 +181,7 @@ func SaveLastGood(dir string) error {
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(src)
-		if err != nil {
+		if _, err := os.Stat(src); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
@@ -192,7 +191,7 @@ func SaveLastGood(dir string) error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
-		if err := store.WriteAtomic(dst, data, store.FileMode(src)); err != nil {
+		if err := store.CopyAtomic(dst, src); err != nil {
 			return err
 		}
 	}

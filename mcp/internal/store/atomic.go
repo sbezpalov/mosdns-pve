@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -42,8 +43,16 @@ func EnsureConfigDir(path string) error {
 	return nil
 }
 
-// WriteAtomic записывает файл в том же каталоге и публикует его через rename.
+// WriteAtomic публикует файл через rename и сохраняет владельца существующего файла на Unix.
 func WriteAtomic(path string, data []byte, mode os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return writeAtomic(path, data, mode, info)
+}
+
+func writeAtomic(path string, data []byte, mode os.FileMode, source os.FileInfo) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".mcp-write-*")
 	if err != nil {
@@ -59,6 +68,12 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("запись %s: %w", path, err)
+	}
+	if source != nil {
+		if err := preserveOwnership(f, source); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("владелец и группа %s: %w", path, err)
+		}
 	}
 	if err := f.Chmod(mode); err != nil {
 		_ = f.Close()
@@ -78,28 +93,46 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// CopyAtomic копирует содержимое, режим доступа, владельца и группу файла на Unix.
+func CopyAtomic(path, source string) error {
+	f, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return copyOpenFile(path, f)
+}
+
+func copyOpenFile(path string, source *os.File) error {
+	info, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(source)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, data, info.Mode().Perm(), info)
+}
+
 // Backup копирует файл в dir/.mcp-backup с исходным режимом доступа.
 // Если файла нет, путь копии пустой.
 func Backup(dir, path string) (string, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
 		}
 		return "", err
 	}
+	defer f.Close()
 	backupDir := filepath.Join(dir, ".mcp-backup")
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return "", err
 	}
 	name := fmt.Sprintf("%s.%d", filepath.Base(path), time.Now().UnixNano())
 	dest := filepath.Join(backupDir, name)
-	info, err := os.Stat(path)
-	mode := os.FileMode(0o644)
-	if err == nil {
-		mode = info.Mode().Perm()
-	}
-	if err := WriteAtomic(dest, data, mode); err != nil {
+	if err := copyOpenFile(dest, f); err != nil {
 		return "", fmt.Errorf("копия %s: %w", path, err)
 	}
 	return dest, nil
@@ -113,19 +146,15 @@ func Restore(path, backup string) error {
 		}
 		return nil
 	}
-	data, err := os.ReadFile(backup)
+	f, err := os.Open(backup)
 	if err != nil {
 		return fmt.Errorf("чтение копии %s: %w", backup, err)
 	}
-	info, err := os.Stat(backup)
-	mode := os.FileMode(0o644)
-	if err == nil {
-		mode = info.Mode().Perm()
-	}
+	defer f.Close()
 	if err := EnsureConfigDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	return WriteAtomic(path, data, mode)
+	return copyOpenFile(path, f)
 }
 
 // FileMode сохраняет текущий режим или 0644 для нового файла.
