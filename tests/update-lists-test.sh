@@ -49,6 +49,7 @@ case "$url" in
     [ "$has_cacert" -eq 1 ] || exit 5
     printf 'url=%s cacert=%s auth=%s redirs=%s\n' "$url" "$has_cacert" "$has_k" "${max_redirs:-unset}" >> "$TI_CURL_LOG"
     if [ "${TI_CURL_FAIL:-0}" = 1 ]; then
+      printf 'test curl diagnostics for %s\n' "$url" >&2
       exit 22
     fi
     name=${url#https://fixture/}
@@ -350,5 +351,12 @@ if grep -Fq 'malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"; then
   exit 1
 fi
 grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+
+TI_CURL_FAIL=1 threat_updater 'https://fixture/ti-domains.txt?key=fixture-private-value' > "$WORK/private-feed.log" 2>&1
+grep -Fq 'не удалось скачать TI-фид threat-domains, источник №1 (curl 22)' "$WORK/private-feed.log"
+if grep -Fq 'fixture-private-value' "$WORK/private-feed.log"; then
+  printf 'Диагностика загрузки раскрыла параметры URL TI-фида.\n' >&2
+  exit 1
+fi
 
 printf 'Проверка замены и отката списков пройдена.\n'

@@ -129,16 +129,19 @@ def _is_non_public(net: ipaddress._BaseNetwork) -> bool:
 def cmd_validate_url(args: argparse.Namespace) -> None:
     url = args.url
     if not url or url.startswith("-"):
-        _fail(f"некорректный URL фида: {url!r}")
+        _fail("некорректный URL фида")
     if any(ch.isspace() or ord(ch) < 32 for ch in url):
-        _fail(f"URL фида содержит пробелы или управляющие символы: {url!r}")
-    parts = urlsplit(url)
+        _fail("URL фида содержит пробелы или управляющие символы")
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        _fail("некорректный URL фида")
     if parts.scheme != "https":
-        _fail(f"URL фида должен использовать https:// ({url})")
+        _fail("URL фида должен использовать https://")
     if parts.username is not None or parts.password is not None:
-        _fail(f"встроенные учётные данные в URL фида запрещены ({parts.hostname or url})")
+        _fail("встроенные учётные данные в URL фида запрещены")
     if not parts.hostname:
-        _fail(f"в URL фида не указан хост ({url})")
+        _fail("в URL фида не указан хост")
 
 
 def cmd_write_curl_auth(args: argparse.Namespace) -> None:

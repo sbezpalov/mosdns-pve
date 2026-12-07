@@ -359,8 +359,10 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   for u in "$@"; do
     idx=$((idx + 1))
     dl_file="$WORK/$name-dl-$idx.txt"
-    if ! fetch_threat_url "$u" "$dl_file"; then
-      log "ПРЕДУПРЕЖДЕНИЕ: не удалось скачать TI-фид $name ($u)"
+    fetch_status=0
+    fetch_threat_url "$u" "$dl_file" >/dev/null 2>&1 || fetch_status=$?
+    if [ "$fetch_status" -ne 0 ]; then
+      log "ПРЕДУПРЕЖДЕНИЕ: не удалось скачать TI-фид $name, источник №$idx (curl $fetch_status)"
       dl_ok=0
       break
     fi

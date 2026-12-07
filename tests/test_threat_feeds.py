@@ -46,8 +46,21 @@ class ThreatFeedsHelperTest(unittest.TestCase):
             "https:///nohost",
         ):
             with self.subTest(url=bad):
-                res = run_helper("validate-url", bad)
+                res = run_helper("validate-url", "--", bad)
                 self.assertNotEqual(res.returncode, 0)
+
+    def test_rejected_url_is_not_logged(self):
+        marker = "fixture-private-value"
+        for bad in (
+            f"http://fixture.invalid/feed?key={marker}",
+            f"https://fixture.invalid/bad path?key={marker}",
+            f"https://test:{marker}@[invalid",
+            f"https:///nohost?key={marker}",
+        ):
+            result = run_helper("validate-url", "--", bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("ОШИБКА:", result.stderr)
+            self.assertNotIn(marker, result.stderr)
 
     def test_write_curl_auth(self):
         with tempfile.TemporaryDirectory() as tmp:
