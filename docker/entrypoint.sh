@@ -155,7 +155,7 @@ prepare_mosdns_start() {
     log 'ОШИБКА: API mosdns должен слушать только 127.0.0.1:9099'
     return 1
   fi
-  python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR" "$runtime_config"
+  python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR" "$runtime_config" "$MOSDNS_BIN"
 }
 
 start_mosdns() {

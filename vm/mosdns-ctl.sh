@@ -235,7 +235,7 @@ run_openrc() {
     fi
   fi
   if [ -r "$openrc_runtime/prepare-cache.py" ]; then
-    python3 -B "$openrc_runtime/prepare-cache.py" "$MOSDNS_DIR" "$openrc_runtime/config.yaml"
+    python3 -B "$openrc_runtime/prepare-cache.py" "$MOSDNS_DIR" "$openrc_runtime/config.yaml" "$MOSDNS_BIN"
   else
     # Ранние версии mosdns-upgrade ещё не устанавливали помощник кеша.
     rm -f -- "$MOSDNS_DIR/state/public-cache.dump" "$MOSDNS_DIR/state/cache-routes.sha256"

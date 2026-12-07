@@ -163,7 +163,9 @@ def router(binary, tree, *, ports=None, ready_rcode=3):
         config = config.replace(dns_listener, f'listen: "127.0.0.1:{port}"')
         config = config.replace(api_listener, f'http: "127.0.0.1:{api}"')
         (tree / "config.yaml").write_text(config, encoding="utf-8")
-        subprocess.run([sys.executable, "-B", ROOT / "vm/prepare-cache.py", tree], check=True)
+        subprocess.run(
+            [sys.executable, "-B", ROOT / "vm/prepare-cache.py", tree, tree / "config.yaml", binary], check=True,
+        )
     log_path = tree / "mosdns.log"
     with log_path.open("wb") as log:
         process = subprocess.Popen([binary, "start", "-c", "config.yaml"], cwd=tree, stdout=log, stderr=log)
@@ -366,10 +368,34 @@ class RoutingTest(unittest.TestCase):
                 (tree / CACHE_DUMP).write_bytes(saved_cache)
                 rules.write_text(after, encoding="ascii")
                 with router(self.binary, tree, ports=(port, api)):
-                    self.assertEqual(query(port, name), (0, [new_answer]))
-                    self.assertEqual(self.cache_hits(api), 0)
+                    response = query(port, name)
+                    self.assertEqual((response, self.cache_hits(api)), ((0, [new_answer]), 0))
                     self.assertEqual(query(port, name), (0, [new_answer]))
                     self.assertEqual(self.cache_hits(api), 1)
+
+    def test_changed_nested_include_invalidates_persisted_cache(self):
+        with self.restart_fixture() as tree:
+            local_config = tree / "conf.d/forward-local.yaml"
+            nested = tree / "local upstream.yaml"
+            old_config = local_config.read_text(encoding="utf-8")
+            nested.write_text(old_config, encoding="utf-8")
+            local_config.write_text('include: ["local upstream.yaml"]\n', encoding="utf-8")
+
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "ru.test"), (0, ["192.0.2.10"]))
+                saved_cache = api_get(api, "/plugins/cache_main/dump")
+            (tree / CACHE_DUMP).write_bytes(saved_cache)
+
+            with router(self.binary, tree, ports=(port, api)):
+                response = query(port, "ru.test")
+                self.assertEqual((response, self.cache_hits(api)), ((0, ["192.0.2.10"]), 1))
+            (tree / CACHE_DUMP).write_bytes(saved_cache)
+
+            changed = re.sub(r"127\.0\.0\.1:\d+", f"127.0.0.1:{self.foreign_port}", old_config)
+            nested.write_text(changed, encoding="utf-8")
+            with router(self.binary, tree, ports=(port, api)):
+                response = query(port, "ru.test")
+                self.assertEqual((response, self.cache_hits(api)), ((0, ["203.0.113.28"]), 0))
 
     def test_cache_uses_checked_config_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -377,9 +403,9 @@ class RoutingTest(unittest.TestCase):
             state = root / "state"
             state.mkdir()
             config = root / "config.yaml"
-            config.write_text("# original config\n", encoding="utf-8")
+            config.write_text("log: {level: info}\n", encoding="utf-8")
             command = [sys.executable, "-B", ROOT / "vm/prepare-cache.py", root]
-            subprocess.run(command, check=True)
+            subprocess.run([*command, config, self.binary], check=True)
             stamp = state / "cache-routes.sha256"
             original_stamp = stamp.read_bytes()
             cache = root / CACHE_DUMP
@@ -387,13 +413,19 @@ class RoutingTest(unittest.TestCase):
 
             snapshot = root / "checked-config.yaml"
             shutil.copyfile(config, snapshot)
-            config.write_text("# later edit\n", encoding="utf-8")
-            subprocess.run([*command, snapshot], check=True)
+            config.write_text("log: {level: debug}\n", encoding="utf-8")
+            subprocess.run([*command, snapshot, self.binary], check=True)
             self.assertEqual(stamp.read_bytes(), original_stamp)
             self.assertEqual(cache.read_bytes(), b"fixture cache")
 
-            subprocess.run(command, check=True)
+            subprocess.run([*command, config, self.binary], check=True)
             self.assertNotEqual(stamp.read_bytes(), original_stamp)
+            self.assertFalse(cache.exists())
+
+            cache.write_bytes(b"fixture cache")
+            config.write_text('include: ["missing.yaml"]\n', encoding="utf-8")
+            subprocess.run([*command, config, self.binary], check=True)
+            self.assertFalse(stamp.exists())
             self.assertFalse(cache.exists())
 
     def test_foreign_fallback(self):
