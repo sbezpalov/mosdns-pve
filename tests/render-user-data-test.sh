@@ -42,10 +42,16 @@ case "$1" in
       printf 'changed.home.arpa 198.51.100.9\n' > "$MOCK_CLONE_HOSTS"
     fi
     [ "${MOCK_CLONE_FAILURE:-0}" = 0 ] ;;
-  create) [ "${MOCK_VM_CREATE_FAILURE:-0}" = 0 ] ;;
+  create)
+    [ "${MOCK_VM_CREATE_FAILURE:-0}" = 0 ] || exit 1
+    if [ -n "${MOCK_TEMPLATE_CREATE_HOOK:-}" ]; then sh "$MOCK_TEMPLATE_CREATE_HOOK"; fi ;;
   start) [ "${MOCK_VM_START_FAILURE:-0}" = 0 ] ;;
   set)
-    if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi ;;
+    if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi
+    if [ "$3" = --virtio0 ] && [ -n "${MOCK_IMPORTED_IMAGE:-}" ]; then
+      image=${4#*,import-from=}
+      cp "${image%,discard=on}" "$MOCK_IMPORTED_IMAGE"
+    fi ;;
   template) ;;
   *) exit 2 ;;
 esac
@@ -135,8 +141,12 @@ grep -Fq 'Perl-модуль JSON::PP' "$WORK/json-pp.log" || fail "нет точ
   || fail "без JSON::PP скрипт обратился к PVE или изменил файлы"
 
 mkdir "$WORK/cache"
+cache_name=alpine-3.25.0-x86_64-cloudinit-r0
+image_sha=$(sha512sum "$MOCK_IMAGE" | cut -d' ' -f1)
+cp "$MOCK_IMAGE" "$WORK/cache/$cache_name.qcow2"
 WORKDIR="$WORK/cache" "$ROOT/build-template.sh" --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
-cmp "$MOCK_IMAGE" "$WORK/cache/alpine-3.25.0-x86_64-cloudinit-r0.qcow2" || fail "в кеше нет проверенного образа"
+cmp "$MOCK_IMAGE" "$WORK/cache/$cache_name-$image_sha.qcow2" || fail "в кеше нет проверенного образа"
+if grep -Eq '^curl .*\.qcow2 -o ' "$MOCK_PVE_CALLS"; then fail "проверенный старый кеш скачан повторно"; fi
 grep -Fxq 'qm template 9053' "$MOCK_PVE_CALLS" || fail "шаблон не создан"
 if grep -Eq '^qm (disk resize|resize) ' "$MOCK_PVE_CALLS"; then
   fail "размер backend-файла принят за виртуальный размер диска"
@@ -155,6 +165,29 @@ for failure in MOCK_VM_CREATE_FAILURE MOCK_TEMPLATE_CONFIG_FAILURE; do
   if grep -q '^qm template ' "$WORK/$failure.calls"; then fail "создан неполный шаблон"; fi
   if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет"; fi
 done
+
+# Вторая сборка публикует тот же релиз с новой контрольной суммой,
+# пока первая находится между проверкой образа и его импортом.
+printf 'republished image fixture\n' > "$WORK/republished.qcow2"
+mkdir "$WORK/image-race"
+printf 'invalid legacy image\n' > "$WORK/image-race/$cache_name.qcow2"
+cat > "$WORK/build-republished.sh" <<'SH'
+#!/bin/sh
+MOCK_TEMPLATE_CREATE_HOOK= MOCK_IMAGE="$MOCK_BUILD_FIXTURE/republished.qcow2" \
+  MOCK_IMPORTED_IMAGE="$MOCK_BUILD_FIXTURE/import-republished.qcow2" \
+  MOCK_PVE_CALLS="$MOCK_BUILD_FIXTURE/republished.calls" \
+  "$MOCK_REPO_ROOT/build-template.sh" --vmid 9062 --params "$MOCK_BUILD_FIXTURE/params.env" \
+    --ssh-key-file "$MOCK_BUILD_FIXTURE/key.pub"
+SH
+WORKDIR="$WORK/image-race" MOCK_TEMPLATE_CREATE_HOOK="$WORK/build-republished.sh" \
+  MOCK_BUILD_FIXTURE="$WORK" MOCK_REPO_ROOT="$ROOT" MOCK_PVE_CALLS="$WORK/race.calls" \
+  MOCK_IMPORTED_IMAGE="$WORK/import-verified.qcow2" \
+  "$ROOT/build-template.sh" --vmid 9061 --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
+cmp "$WORK/republished.qcow2" "$WORK/import-republished.qcow2" || fail "вторая сборка не импортировала новый образ"
+cmp "$MOCK_IMAGE" "$WORK/import-verified.qcow2" || fail "другая сборка подменила проверенный образ до импорта"
+republished_sha=$(sha512sum "$WORK/republished.qcow2" | cut -d' ' -f1)
+cmp "$MOCK_IMAGE" "$WORK/image-race/$cache_name-$image_sha.qcow2" || fail "первая версия образа не сохранена в кеше"
+cmp "$WORK/republished.qcow2" "$WORK/image-race/$cache_name-$republished_sha.qcow2" || fail "новая версия образа не сохранена в кеше"
 
 deploy
 grep -Eq -- '^qm set 153 .*--onboot 1' "$MOCK_PVE_CALLS" || fail "настроенный клон без --start не добавлен в автозапуск"

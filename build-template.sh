@@ -46,7 +46,7 @@ SNIPPET_NAME="mosdns-user-data-template-$VMID.yaml"
 resize=1
 # ---------------------------------------------------------------- проверки PVE
 if [ "$DRY_RUN" = 1 ]; then
-  IMG="$WORKDIR/alpine-X.Y.Z-$ALPINE_ARCH-cloudinit-rN.qcow2"
+  IMG="$WORKDIR/alpine-X.Y.Z-$ALPINE_ARCH-cloudinit-rN-SHA512.qcow2"
   render_vm_user_data > /dev/null
   msg "выбор образа Alpine ($ALPINE_BRANCH) и сверка SHA-512 при реальном запуске"
 else
@@ -83,10 +83,11 @@ else
     | { grep -oE "href=\"alpine-[0-9]+\.[0-9]+\.[0-9]+-${ALPINE_ARCH}-cloudinit-r[0-9]+\.qcow2\"" || true; } \
     | sed -e 's/^href="//' -e 's/"$//' | sort -uV | tail -n 1)
   [ -n "$IMG_NAME" ] || fail "в $BASE/ нет подходящего образа"
-  IMG=$WORKDIR/$IMG_NAME
   want=$(download 60 "$BASE/$IMG_NAME.sha512" | awk 'NR == 1 {print $1}') \
     || fail "не удалось получить sha512 для $IMG_NAME"
   [[ $want =~ ^[0-9a-f]{128}$ ]] || fail "некорректная sha512 для $IMG_NAME"
+  # При повторной публикации релиза другая сборка получит отдельный путь.
+  IMG="$WORKDIR/${IMG_NAME%.qcow2}-$want.qcow2"
   if [ ! -L "$IMG" ] && [ -f "$IMG" ] && [ "$(sha512sum "$IMG" | cut -d' ' -f1)" = "$want" ]; then
     msg "образ уже скачан и проверен: $IMG"
   else
@@ -94,10 +95,19 @@ else
     trap 'rm -f -- "$part"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    msg "скачивание $BASE/$IMG_NAME"
-    download 900 "$BASE/$IMG_NAME" -o "$part"
-    have=$(sha512sum "$part" | cut -d' ' -f1)
-    [ "$have" = "$want" ] || fail "sha512 не совпал: ожидалось $want, получено $have"
+    legacy_image=$WORKDIR/$IMG_NAME
+    have=
+    if [ ! -L "$legacy_image" ] && [ -f "$legacy_image" ] && cp -- "$legacy_image" "$part"; then
+      have=$(sha512sum "$part" | cut -d' ' -f1)
+    fi
+    if [ "$have" = "$want" ]; then
+      msg "используется проверенная копия из прежнего кэша: $legacy_image"
+    else
+      msg "скачивание $BASE/$IMG_NAME"
+      download 900 "$BASE/$IMG_NAME" -o "$part"
+      have=$(sha512sum "$part" | cut -d' ' -f1)
+      [ "$have" = "$want" ] || fail "sha512 не совпал: ожидалось $want, получено $have"
+    fi
     mv -fT -- "$part" "$IMG"
     trap - EXIT
     msg "sha512 совпал"
