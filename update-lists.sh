@@ -191,18 +191,18 @@ download_size() ( # FILE BUDGET
   printf '%s\n' "$bytes"
 )
 
-fetch() { # URL OUT
+fetch_base() { # SOURCE URL OUT
   (
     set -f
     # shellcheck disable=SC2086
-    limited_curl "$FEED_HELPER" "$base_remaining" "$2" "$1" $CURL_OPTS
-  ) || {
+    limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" $CURL_OPTS
+  ) >/dev/null 2>&1 || {
     curl_status=$?
-    log "ошибка загрузки базового списка (curl $curl_status, остаток бюджета $base_remaining байт)"
+    log "ошибка загрузки $1 (curl $curl_status, остаток бюджета $base_remaining байт)"
     return 1
   }
-  if ! received=$(download_size "$2" "$base_remaining"); then
-    log "ответ не уложился в остаток бюджета базовых списков ($base_remaining байт)"
+  if ! received=$(download_size "$3" "$base_remaining"); then
+    log "превышен остаток бюджета ($base_remaining байт) при загрузке $1"
     return 1
   fi
   base_remaining=$((base_remaining - received))
@@ -237,14 +237,19 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
   shift 2
   available=$base_remaining
   raw_geoip=$WORK/geoip-download
+  mirror_index=0
   for u in "$@"; do
-    if fetch "$u" "$raw_geoip" && normalize_geoip "$family" "$raw_geoip" > "$out" && [ -s "$out" ]; then
-      rm -f -- "$raw_geoip" || return 1
-      return 0
+    mirror_index=$((mirror_index + 1))
+    mirror="GeoIP IPv$family, зеркало №$mirror_index"
+    if fetch_base "$mirror" "$u" "$raw_geoip"; then
+      if normalize_geoip "$family" "$raw_geoip" > "$out" && [ -s "$out" ]; then
+        rm -f -- "$raw_geoip" || return 1
+        return 0
+      fi
+      log "$mirror вернуло некорректный список"
     fi
     rm -f -- "$raw_geoip" || return 1
     base_remaining=$available
-    log "источник GeoIP IPv$family недоступен или вернул некорректный список: $u"
   done
   return 1
 }
@@ -441,19 +446,21 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
 
 # ---------------------------------------------------------------- загрузка
 info "загрузка domain-list-community"
-fetch "$DLC_URL" "$WORK/dlc.tgz" || die "не удалось скачать $DLC_URL"
+fetch_base domain-list-community "$DLC_URL" "$WORK/dlc.tgz" || exit 1
 python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
   "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt" \
   || die "не удалось обработать архив domain-list-community"
 rm -f -- "$WORK/dlc.tgz"
 
 info "загрузка AdGuard DNS filter"
-fetch "$ADGUARD_URL" "$WORK/adguard.txt" || die "не удалось скачать $ADGUARD_URL"
+fetch_base "AdGuard DNS filter" "$ADGUARD_URL" "$WORK/adguard.txt" || exit 1
 awk -f "$WORK/adguard.awk" "$WORK/adguard.txt" > "$WORK/ads-adguard.txt"
 rm -f -- "$WORK/adguard.txt"
 : > "$WORK/ads-extra.txt"
+ad_index=0
 for u in $EXTRA_ADS_URLS; do
-  fetch "$u" "$WORK/extra-ad.txt" || die "не удалось скачать $u"
+  ad_index=$((ad_index + 1))
+  fetch_base "дополнительного списка №$ad_index" "$u" "$WORK/extra-ad.txt" || exit 1
   awk -f "$WORK/adguard.awk" "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt"
   rm -f -- "$WORK/extra-ad.txt"
 done

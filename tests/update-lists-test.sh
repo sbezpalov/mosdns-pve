@@ -47,6 +47,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$url" ] && [ -n "$out" ] || exit 2
 case "$url" in
+  https://mirror-fixture.invalid/invalid-geo6\?*)
+    dd if="$FIXTURE_DIR/geo6-wrong-family" of="$out" bs=1024 2>/dev/null
+    ;;
+  https://mirror-fixture.invalid/*)
+    printf 'test curl stdout for %s\n' "$url"
+    printf 'test curl stderr for %s\n' "$url" >&2
+    exit 22
+    ;;
   https://fixture/*)
     [ "$has_cacert" -eq 1 ] || exit 5
     name=${url#https://fixture/}
@@ -203,6 +211,45 @@ check_base_budget() {
   [ "$(cat "$RESTART_STATE")" = 1 ]
 }
 check_base_budget
+
+check_private_base_failure() { # SETTING VALUE SOURCE
+  if env "$1=$2" sh "$ROOT/update-lists.sh" > "$WORK/base-private.log" 2>&1; then
+    printf 'Отказ источника %s не остановил обновление.\n' "$1" >&2
+    exit 1
+  fi
+  if grep -Eq 'mirror-fixture\.invalid|base-fixture-private-value' "$WORK/base-private.log"; then
+    printf 'Диагностика источника %s раскрыла адрес загрузки.\n' "$1" >&2
+    exit 1
+  fi
+  grep -Fq "ошибка загрузки $3 (curl 22," "$WORK/base-private.log"
+  unchanged
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+  [ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+}
+
+check_private_base_logs() {
+  local MOSDNS_DIR="$WORK/base-private-config"
+  local url='https://mirror-fixture.invalid/private?key=base-fixture-private-value'
+  local invalid_geo='https://mirror-fixture.invalid/invalid-geo6?key=base-fixture-private-value'
+  export MOSDNS_DIR
+  prepare
+  check_private_base_failure DLC_URL "$url" domain-list-community
+  check_private_base_failure ADGUARD_URL "$url" 'AdGuard DNS filter'
+  check_private_base_failure EXTRA_ADS_URLS "$EXTRA_ADS_URLS $url" 'дополнительного списка №2'
+  check_private_base_failure GEOIP_RU_V4_URLS "$url" 'GeoIP IPv4, зеркало №1'
+  check_private_base_failure GEOIP_RU_V6_URLS "$url" 'GeoIP IPv6, зеркало №1'
+
+  GEOIP_RU_V6_URLS="$url $invalid_geo $WORK/geo6" updater > "$WORK/base-private-fallback.log" 2>&1
+  if grep -Eq 'mirror-fixture\.invalid|base-fixture-private-value' "$WORK/base-private-fallback.log"; then
+    printf 'Диагностика перехода на другое зеркало GeoIP раскрыла адрес загрузки.\n' >&2
+    exit 1
+  fi
+  grep -Fq 'ошибка загрузки GeoIP IPv6, зеркало №1 (curl 22,' "$WORK/base-private-fallback.log"
+  grep -Fq 'GeoIP IPv6, зеркало №2 вернуло некорректный список' "$WORK/base-private-fallback.log"
+  grep -Fxq '2001:db8::/32' "$MOSDNS_DIR/lists/geoip-ru.txt"
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+}
+check_private_base_logs
 
 if [ ! -e "$WORK/bin/flock" ]; then
   export CHECK_STARTUP_LOCK=1
