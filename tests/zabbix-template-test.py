@@ -11,6 +11,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "zabbix" / "templates" / "mosdns-pve.yaml"
 YAMLLINT_CFG = ROOT / ".yamllint.yaml"
+DNS_PROBE_KEYS = {
+    "UDP": "net.dns[{$MOSDNS.DNS.UDP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,udp]",
+    "TCP": "net.dns[{$MOSDNS.DNS.TCP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,tcp]",
+}
 
 ALLOWED_METRICS = {
     "mosdns_cache_query_total",
@@ -82,6 +86,7 @@ REQUIRED_KEYS = {
     "proc.num[mosdns]",
     "net.udp.listen[53]",
     "net.tcp.listen[53]",
+    *DNS_PROBE_KEYS.values(),
     "agent.ping",
     "docker.ping",
 }
@@ -116,6 +121,9 @@ REQUIRED_MACROS = {
     "{$MOSDNS.LISTS.INTERVAL}",
     "{$MOSDNS.LISTS.STALE.SEC}",
     "{$MOSDNS.THREAT.STALE.SEC}",
+    "{$MOSDNS.DNS.UDP.IP}",
+    "{$MOSDNS.DNS.TCP.IP}",
+    "{$MOSDNS.DNS.PROBE.NAME}",
 }
 
 
@@ -224,9 +232,24 @@ def main():
         if "Mosdns PVE by Zabbix agent 2" not in expr and "{$MOSDNS." not in expr:
             fail(f"триггер без шаблона: {trig['name']}")
 
+    for protocol, key in DNS_PROBE_KEYS.items():
+        item = next(item for item in items if item["key"] == key)
+        if item.get("status") == "DISABLED" or item["value_type"] != "UNSIGNED":
+            fail(f"проверка DNS по {protocol} должна отдавать число и быть включена")
+        expression = f"last(/{template['template']}/{key})=0"
+        if not any(trigger["expression"] == expression for trigger in item.get("triggers", [])):
+            fail(f"нет триггера отказа DNS по {protocol}")
+
     macros = {macro["macro"] for macro in template["macros"]}
     if not REQUIRED_MACROS <= macros:
         fail(f"нет макросов: {sorted(REQUIRED_MACROS - macros)}")
+    dns_defaults = {macro["macro"]: macro["value"] for macro in template["macros"] if macro["macro"].startswith("{$MOSDNS.DNS.")}
+    if dns_defaults != {
+        "{$MOSDNS.DNS.UDP.IP}": "127.0.0.1",
+        "{$MOSDNS.DNS.TCP.IP}": "127.0.0.1",
+        "{$MOSDNS.DNS.PROBE.NAME}": "dns.home.arpa",
+    }:
+        fail(f"проверки DNS должны использовать локальную запись по умолчанию: {dns_defaults}")
     docker_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.DOCKER.MONITOR}")
     if str(docker_macro["value"]) != "0":
         fail("Docker по умолчанию должен быть выключен макросом")

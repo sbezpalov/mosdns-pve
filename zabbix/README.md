@@ -14,12 +14,19 @@
 - занятость `/` и файловой системы, на которой лежит `/var/lib/mosdns`;
 - трафик интерфейсов, кроме loopback и мостов Docker;
 - процесс `mosdns`, слушатели UDP/53 и TCP/53;
+- разрешение A-записи `dns.home.arpa` через UDP и TCP на порту 53;
 - доступность самого агента (`agent.ping`).
 
 API mosdns. Скрипт `libexec/mosdns-metrics.sh` читает только `http://127.0.0.1:9099/metrics`
 (или `http://[::1]` с путём `/metrics`). Проверка `mosdns.api.up` требует хотя бы один корректный
 ряд `mosdns_` в текстовом формате Prometheus. Ответ без таких рядов даёт `0` для `mosdns.api.up`
 и ошибку для `mosdns.metrics` и `mosdns.metrics.lld`.
+
+Запросы `net.dns` выполняет сам агент. По умолчанию он обращается к `127.0.0.1`. Если mosdns слушает только
+на адресе LAN, задайте его в макросах `{$MOSDNS.DNS.UDP.IP}` и `{$MOSDNS.DNS.TCP.IP}`. Для своей локальной зоны
+укажите существующую A-запись в `{$MOSDNS.DNS.PROBE.NAME}`. Проверки показывают отказ разрешения, даже если порт
+открыт и API продолжает отдавать метрики.
+[Ключи агента Zabbix 7.0](https://www.zabbix.com/documentation/7.0/en/manual/config/items/itemtypes/zabbix_agent#netdns)
 
 Мастер-элемент `mosdns.metrics` отдаёт сырой текст. Зависимые элементы шаблона разбирают его
 препроцессингом Prometheus. Низкоуровневое обнаружение `mosdns.metrics.lld` строит пары
@@ -167,7 +174,9 @@ doas rc-service zabbix-agent2 start
 
 | Макрос | По умолчанию | Когда срабатывает связанный триггер |
 |---|---|---|
-| `{$MOSDNS.METRICS.INTERVAL}` | `1m` | интервал сбора `/metrics` |
+| `{$MOSDNS.METRICS.INTERVAL}` | `1m` | интервал сбора `/metrics`, проверки API и запросов DNS |
+| `{$MOSDNS.DNS.PROBE.NAME}` | `dns.home.arpa` | имя A-записи для проверок DNS |
+| `{$MOSDNS.DNS.UDP.IP}`, `{$MOSDNS.DNS.TCP.IP}` | `127.0.0.1` | адреса слушателей UDP/53 и TCP/53 |
 | `{$MOSDNS.AGENT.NODATA}` | `5m` | нет `agent.ping` |
 | `{$MOSDNS.CACHE.ZERO.TIME}` | `30m` | размер кеша всё это окно равен нулю |
 | `{$MOSDNS.LATENCY.MS}` | `500` | средняя задержка цепочки `main`, миллисекунды |

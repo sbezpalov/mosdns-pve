@@ -538,6 +538,46 @@ zabbix_export:
                 - name: 'mosdns: API /metrics недоступен'
                   expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.api.up)=0'
 
+        - uuid: 9dab7608eed04e2090ef2d52f1e4a6a4
+          name: 'mosdns: локальный DNS-запрос по UDP'
+          key: 'net.dns[{$MOSDNS.DNS.UDP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,udp]'
+          delay: '{$MOSDNS.METRICS.INTERVAL}'
+          value_type: UNSIGNED
+          valuemap:
+            name: 'Mosdns service state'
+          description: 'Агент запрашивает A-запись локального имени у DNS-сервера по UDP на порту 53.'
+          triggers:
+            - uuid: 056bf0774cb64d398aee500282a12b5d
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/net.dns[{$MOSDNS.DNS.UDP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,udp])=0'
+              name: 'mosdns: локальный DNS-запрос по UDP не прошёл'
+              priority: HIGH
+              description: 'Проверка A-записи {$MOSDNS.DNS.PROBE.NAME} по UDP на {$MOSDNS.DNS.UDP.IP} завершилась ошибкой.'
+              dependencies:
+                - name: 'mosdns: процесс не запущен'
+                  expression: 'last(/Mosdns PVE by Zabbix agent 2/proc.num[mosdns])=0'
+                - name: 'mosdns: UDP/53 не слушается'
+                  expression: 'last(/Mosdns PVE by Zabbix agent 2/net.udp.listen[53])=0'
+
+        - uuid: a943d0ba6c0145b38e65a22761c75d27
+          name: 'mosdns: локальный DNS-запрос по TCP'
+          key: 'net.dns[{$MOSDNS.DNS.TCP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,tcp]'
+          delay: '{$MOSDNS.METRICS.INTERVAL}'
+          value_type: UNSIGNED
+          valuemap:
+            name: 'Mosdns service state'
+          description: 'Агент запрашивает A-запись локального имени у DNS-сервера по TCP на порту 53.'
+          triggers:
+            - uuid: 8426d405b24d47fba68badc160b96ede
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/net.dns[{$MOSDNS.DNS.TCP.IP},{$MOSDNS.DNS.PROBE.NAME},A,1,1,tcp])=0'
+              name: 'mosdns: локальный DNS-запрос по TCP не прошёл'
+              priority: HIGH
+              description: 'Проверка A-записи {$MOSDNS.DNS.PROBE.NAME} по TCP на {$MOSDNS.DNS.TCP.IP} завершилась ошибкой.'
+              dependencies:
+                - name: 'mosdns: процесс не запущен'
+                  expression: 'last(/Mosdns PVE by Zabbix agent 2/proc.num[mosdns])=0'
+                - name: 'mosdns: TCP/53 не слушается'
+                  expression: 'last(/Mosdns PVE by Zabbix agent 2/net.tcp.listen[53])=0'
+
         - uuid: f2a6842d518b42c8b6d658120398c002
           name: 'Zabbix agent ping'
           key: 'agent.ping'
@@ -975,7 +1015,16 @@ zabbix_export:
       macros:
         - macro: '{$MOSDNS.METRICS.INTERVAL}'
           value: '1m'
-          description: 'Интервал мастер-элемента /metrics и проверки API.'
+          description: 'Интервал сбора /metrics, проверки API и DNS-запросов.'
+        - macro: '{$MOSDNS.DNS.PROBE.NAME}'
+          value: 'dns.home.arpa'
+          description: 'Локальное DNS-имя с A-записью для проверок UDP и TCP.'
+        - macro: '{$MOSDNS.DNS.UDP.IP}'
+          value: '127.0.0.1'
+          description: 'IP слушателя UDP/53, как его видит агент.'
+        - macro: '{$MOSDNS.DNS.TCP.IP}'
+          value: '127.0.0.1'
+          description: 'IP слушателя TCP/53, как его видит агент.'
         - macro: '{$MOSDNS.AGENT.NODATA}'
           value: '5m'
           description: 'Сколько ждать молчания agent.ping.'
