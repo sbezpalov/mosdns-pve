@@ -440,7 +440,41 @@ if PATH="$compose_bin:$PATH" DOCKER_CALLS="$WORK/docker-calls" \
 fi
 ok "compose config без демона"
 
-if ! docker compose version >/dev/null 2>&1 && ! sudo docker compose version >/dev/null 2>&1; then
+timeout_bin=$WORK/timeout-bin
+mkdir "$timeout_bin"
+cat > "$timeout_bin/docker" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$DOCKER_CALLS"
+if [ "$*" = info ] && [ "${DOCKER_SCENARIO:-}" != sudo ]; then exec sleep 12; fi
+exit 2
+SH
+cat > "$timeout_bin/sudo" <<'SH'
+#!/bin/sh
+printf 'sudo %s\n' "$*" >> "$DOCKER_CALLS"
+case "$*" in
+  '-n docker info') exit 0 ;;
+  'docker compose '*\ logs\ --tail\ 100) exit 23 ;;
+esac
+exit 2
+SH
+chmod +x "$timeout_bin/docker" "$timeout_bin/sudo"
+if PATH="$timeout_bin:$PATH" DOCKER_CALLS="$WORK/timeout-calls" MOSDNS_DOCKER_DATA="$WORK/timeout-data" \
+  "$ROOT/docker/mosdns-docker.sh" up --bridge --params "$WORK/params.env" > "$WORK/docker-timeout.log" 2>&1; then
+  fail "проверка Docker с зависшим клиентом завершилась успешно"
+fi
+grep -Fq 'Docker Engine не ответил за 8 с' "$WORK/docker-timeout.log" \
+  || fail "нет диагностики тайм-аута Docker Engine"
+[ "$(cat "$WORK/timeout-calls")" = info ] || fail "после тайм-аута вызван Compose или sudo"
+[ ! -e "$WORK/timeout-data" ] || fail "up подготовил тома до проверки Docker Engine"
+ok "тайм-аут проверки Docker Engine"
+
+sudo_status=0
+PATH="$timeout_bin:$PATH" DOCKER_CALLS="$WORK/sudo-calls" DOCKER_SCENARIO=sudo \
+  "$ROOT/docker/mosdns-docker.sh" logs --bridge --params "$WORK/params.env" || sudo_status=$?
+[ "$sudo_status" -eq 23 ] || fail "не выполнен Compose через sudo после отказа Docker"
+grep -Fxq 'sudo -n docker info' "$WORK/sudo-calls"
+
+if ! select_docker compose version; then
   [ "$smoke" != 1 ] || fail "для проверки образа требуется Docker Compose"
   printf 'пропуск: Docker Compose недоступен, проверка compose-файлов и smoke не запускались\n'
   exit 0
@@ -515,13 +549,15 @@ if [ "$smoke" = 0 ]; then
 fi
 
 # --- сборка и smoke -----------------------------------------------------------
-if docker info >/dev/null 2>&1; then
-  DOCKER=(docker)
-elif sudo docker info >/dev/null 2>&1; then
-  DOCKER=(sudo docker)
+if select_docker info; then
+  DOCKER=("${DOCKER_BIN[@]}")
 else
-  [ "$smoke" != 1 ] || fail "для проверки образа требуется работающий Docker Engine"
-  printf 'пропуск: демон Docker недоступен, сборка образа и smoke не запускались\n'
+  case $? in
+    124) engine_error="Docker Engine не ответил за $DOCKER_PROBE_SECONDS с" ;;
+    *) engine_error='Docker Engine недоступен' ;;
+  esac
+  [ "$smoke" != 1 ] || fail "$engine_error"
+  printf 'пропуск: %s, сборка образа и smoke не запускались\n' "$engine_error"
   exit 0
 fi
 run_id=${WORK##*.}

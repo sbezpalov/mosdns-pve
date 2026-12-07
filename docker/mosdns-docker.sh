@@ -113,26 +113,64 @@ write_env() {
   done > "$dest"
 }
 
+DOCKER_PROBE_SECONDS=8
+
+docker_probe() (
+  # Отдельная группа включает плагин Compose, если его запустит клиент.
+  set -m
+  "$@" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  deadline=$((SECONDS + DOCKER_PROBE_SECONDS))
+  trap '
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    sleep 0.1
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  ' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  while kill -0 "$pid" 2>/dev/null; do
+    [ "$SECONDS" -lt "$deadline" ] || exit 124
+    sleep 0.1
+  done
+  trap - EXIT
+  wait "$pid"
+) 2>/dev/null
+
+select_docker() {
+  local status=0
+  if docker_probe docker "$@"; then
+    DOCKER_BIN=(docker)
+    return 0
+  elif [ "$?" -eq 124 ]; then
+    return 124
+  fi
+  docker_probe sudo -n docker "$@" || status=$?
+  if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [ -t 0 ] && sudo -v; then
+    status=0
+    docker_probe sudo -n docker "$@" || status=$?
+  fi
+  [ "$status" -eq 0 ] || return "$status"
+  DOCKER_BIN=(sudo docker)
+}
+
 prepare_docker() {
   local -a probe=(info)
-  local unavailable='docker недоступен'
+  local component='Docker Engine'
   if [ "$1" = config ]; then
     probe=(compose version)
-    unavailable='плагин Docker Compose недоступен'
+    component='Docker Compose'
   fi
-  if docker "${probe[@]}" >/dev/null 2>&1; then
-    DOCKER_BIN=(docker)
-  elif sudo docker "${probe[@]}" >/dev/null 2>&1; then
-    DOCKER_BIN=(sudo docker)
-  else
-    fail "$unavailable"
-  fi
+  select_docker "${probe[@]}" && return 0
+  case $? in
+    124) fail "$component не ответил за $DOCKER_PROBE_SECONDS с" ;;
+    *) fail "$component недоступен" ;;
+  esac
 }
 
 run_compose() {
   local env=$1
   shift
-  prepare_docker "$1"
   "${DOCKER_BIN[@]}" compose \
     --project-directory "$ROOT/docker" \
     --env-file "$env" \
@@ -217,6 +255,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     config)
       load_and_derive
+      prepare_docker config
       env_file=$(mktemp)
       trap 'rm -f "$env_file"' EXIT
       write_env "$env_file"
@@ -227,6 +266,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       if [ "$DOCKER_NETWORK" = macvlan ] && [ ! -e "/sys/class/net/$DOCKER_PARENT" ]; then
         fail "нет интерфейса $DOCKER_PARENT для macvlan. Задайте DOCKER_PARENT или BRIDGE и VLAN_TAG"
       fi
+      prepare_docker up
       data=$(data_root)
       mkdir -p "$data/config" "$data/lists" "$data/cache"
       compose_up=(up -d --build)
@@ -241,6 +281,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     down)
       load_and_derive
+      prepare_docker down
       env_file=$(mktemp)
       trap 'rm -f "$env_file"' EXIT
       write_env "$env_file"
@@ -248,6 +289,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     logs)
       load_and_derive
+      prepare_docker logs
       env_file=$(mktemp)
       trap 'rm -f "$env_file"' EXIT
       write_env "$env_file"
