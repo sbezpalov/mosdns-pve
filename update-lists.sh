@@ -110,14 +110,49 @@ remove_abandoned_list_work() (
   done
 )
 
+finish_list_metadata() (
+  metadata=$1
+  [ -e "$metadata" ] || [ -L "$metadata" ] || exit 0
+  [ -d "$metadata" ] && [ ! -L "$metadata" ] || exit 1
+  if [ -f "$metadata/.last-update" ] &&
+    ! mv -fT "$metadata/.last-update" "$LISTS_DIR/.last-update"; then
+    log 'ПРЕДУПРЕЖДЕНИЕ: не удалось записать время обновления основных списков'
+    rm -f -- "$metadata/.last-update" || exit 1
+  fi
+
+  staged_cache="$metadata/threat-cache"
+  cache_dir="$LISTS_DIR/.threat-cache"
+  if [ -e "$staged_cache" ] || [ -L "$staged_cache" ]; then
+    [ -d "$staged_cache" ] && [ ! -L "$staged_cache" ] || exit 1
+    for feed in threat-domains threat-ips; do
+      staged="$staged_cache/$feed.txt"
+      [ -f "$staged" ] || continue
+      if [ -s "$staged" ]; then
+        if mkdir -p -- "$cache_dir" && mv -fT "$staged" "$cache_dir/$feed.txt"; then
+          rm -f -- "$cache_dir/$feed.urls" ||
+            log "ПРЕДУПРЕЖДЕНИЕ: не удалось убрать файл источников прежней копии $feed"
+          continue
+        fi
+        log "ПРЕДУПРЕЖДЕНИЕ: не удалось записать резервную копию $feed"
+      elif ! rm -f -- "$cache_dir/$feed.txt" "$cache_dir/$feed.urls"; then
+        log "ПРЕДУПРЕЖДЕНИЕ: не удалось удалить резервную копию $feed"
+      fi
+      rm -f -- "$staged" || exit 1
+    done
+    rmdir -- "$staged_cache" || exit 1
+  fi
+  rmdir -- "$metadata"
+)
+
 finish_previous_lists() {
   [ -e "$PREV_PENDING" ] || [ -L "$PREV_PENDING" ] || return 0
   [ -d "$PREV_PENDING" ] && [ ! -L "$PREV_PENDING" ] || return 1
-  mkdir -p -- "$PREV" || return 1
+  finish_list_metadata "$PREV_PENDING/metadata" || return 1
   for previous_name in $mosdns_list_names; do
     previous_file="$PREV_PENDING/$previous_name.txt"
     previous_absent="$PREV_PENDING/$previous_name.absent"
     if [ -f "$previous_file" ] || [ -L "$previous_file" ]; then
+      mkdir -p -- "$PREV" || return 1
       mv -fT "$previous_file" "$PREV/$previous_name.txt" || return 1
     elif [ -f "$previous_absent" ]; then
       rm -f -- "$PREV/$previous_name.txt" || return 1
@@ -173,7 +208,8 @@ need_cmd curl python3 awk sort cmp mktemp dig
 case "$BASE_MAX_BYTES" in *[!0-9]*) die "BASE_MAX_BYTES должен быть положительным целым числом" ;; esac
 base_remaining=$(printf '%s\n' "$BASE_MAX_BYTES" | sed 's/^0*//')
 [ "${base_remaining:-0}" -gt 0 ] 2>/dev/null || die "BASE_MAX_BYTES должен быть положительным целым числом"
-mkdir "$WORK/threat-cache"
+METADATA="$WORK/metadata"
+mkdir -p "$METADATA/threat-cache"
 
 # ---------------------------------------------------------------- awk-скрипты
 # Списки в формате AdGuard/hosts/«один домен на строку» -> domain:...
@@ -306,30 +342,16 @@ write_threat_stub() { # write_threat_stub NAME OUT
 }
 
 disable_threat_layer() { # disable_threat_layer NAME OUT
-  : > "$WORK/threat-cache/$1.txt"
+  : > "$METADATA/threat-cache/$1.txt"
   write_threat_stub "$1" "$2"
 }
 
-mark_base_lists_updated() {
-  if ! (: > "$WORK/.last-update" && chmod 0644 "$WORK/.last-update" &&
-    mv -fT "$WORK/.last-update" "$LISTS_DIR/.last-update"); then
-    log 'ПРЕДУПРЕЖДЕНИЕ: не удалось записать время обновления основных списков'
+stage_base_lists_updated() {
+  if ! (: > "$1/.last-update" && chmod 0644 "$1/.last-update"); then
+    log 'ПРЕДУПРЕЖДЕНИЕ: не удалось подготовить время обновления основных списков'
+    rm -f -- "$1/.last-update" || return 1
   fi
 }
-
-commit_threat_cache() (
-  cache_dir="$LISTS_DIR/.threat-cache"
-  for staged in "$WORK/threat-cache/"*.txt; do
-    [ -f "$staged" ] || continue
-    file=${staged##*/}
-    if [ -s "$staged" ]; then
-      mkdir -p "$cache_dir" && mv -fT "$staged" "$cache_dir/$file" || exit 1
-    else
-      rm -f -- "$cache_dir/$file" || exit 1
-    fi
-    rm -f -- "$cache_dir/${file%.txt}.urls" || exit 1
-  done
-)
 
 use_threat_stale_or_stub() ( # NAME KIND NORM_URLS OUT
   cache_txt="$LISTS_DIR/.threat-cache/$1.txt"
@@ -467,7 +489,7 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
       {
         printf '# mosdns-ti-cache-v2 %s %s %s\n' "$cache_hash" "$((initial_budget - remaining))" "$payload_bytes"
         cat "$out"
-      } > "$WORK/threat-cache/$name.txt"
+      } > "$METADATA/threat-cache/$name.txt"
       return 0
     fi
     log "ПРЕДУПРЕЖДЕНИЕ: некорректное содержимое TI-фида $name"
@@ -527,8 +549,11 @@ for f in $mosdns_list_names; do
   fi
 done
 if [ "$changed" -eq 0 ] && [ "$force" -eq 0 ]; then
-  mark_base_lists_updated
-  commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
+  stage_base_lists_updated "$METADATA"
+  mkdir "$WORK/unchanged"
+  mv -fT "$METADATA" "$WORK/unchanged/metadata"
+  mv -fT "$WORK/unchanged" "$PREV_PENDING"
+  finish_previous_lists || die "не удалось завершить запись отметки и кэша, снимок в $PREV_PENDING"
   info "списки не изменились, перезапуск не нужен"
   exit 0
 fi
@@ -544,6 +569,7 @@ trial_start "$WORK/tree" 9>&- || die "mosdns не стартовал с новы
 
 # ---------------------------------------------------------------- снимок и подмена
 mkdir -p "$PREV" "$WORK/previous"
+mv -fT "$METADATA" "$WORK/previous/metadata"
 : > "$WORK/previous/.not-restarted"
 for f in $mosdns_list_names; do
   active="$LISTS_DIR/$f.txt"
@@ -569,9 +595,8 @@ if [ "$restart" -eq 1 ]; then
   wait_for_config_dns 10 || die "сервис не подтвердил готовность после обновления"
   info "сервис отвечает"
 fi
+stage_base_lists_updated "$PENDING/metadata"
 mv -fT "$PENDING" "$PREV_PENDING"
 publishing=0
-mark_base_lists_updated
-commit_threat_cache || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить резервные копии TI-фидов"
 finish_previous_lists || die "не удалось завершить запись .prev, прежние файлы в $PREV_PENDING"
 info "готово: списки обновлены"

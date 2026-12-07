@@ -122,6 +122,12 @@ fi
 SH
 cat > "$WORK/bin/mv" <<'SH'
 #!/bin/sh
+if [ "${PUBLISH_SCENARIO:-}" = metadata-interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/.prev.pending" ]; then
+  [ "$PPID" = "$(cat "$FIXTURE_DIR/interrupted-updater")" ] || exit 2
+  "$REAL_MV" "$@" || exit 1
+  kill -KILL "$PPID"
+  exit 0
+fi
 if [ "${PUBLISH_SCENARIO:-}" = confirm-interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/.prev/ru-domains.txt" ]; then
   [ "$PPID" = "$(cat "$FIXTURE_DIR/interrupted-updater")" ] || exit 2
   "$REAL_MV" "$@" || exit 1
@@ -498,6 +504,50 @@ threat_updater() {
   THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
     updater
 }
+
+# Сбой после фиксации набора не должен терять ни свежесть, ни проверенный TI-фид.
+check_interrupted_metadata() (
+  export MOSDNS_DIR="$WORK/confirmed-metadata-config" RESTART_STATE="$WORK/confirmed-metadata-restarts"
+  export THREAT_DOMAIN_URLS="$domain_urls" THREAT_IP_URLS="$ip_urls"
+  export THREAT_HELPER="$ROOT/vm/threat-feeds.py" THREAT_SYSTEM_CA="$WORK/sys-ca.pem"
+  prepare
+  lists="$MOSDNS_DIR/lists"
+  confirmed_at=$((old_check + 37))
+  cache_mtime=$(($(date +%s) - 60))
+  for commit in changed unchanged; do
+    touch -d "@$old_check" "$lists/.last-update"
+    if [ "$commit" = unchanged ]; then
+      touch -d "@$old_check" "$lists/.threat-cache/"*.txt
+    fi
+    interrupt_update metadata-interrupt
+    [ "$(cat "$RESTART_STATE")" = 1 ]
+    [ ! -e "$lists/.pending" ] && [ -d "$lists/.prev.pending" ]
+    [ "$(stat -c %Y "$lists/.last-update")" = "$old_check" ]
+    grep -Fxq 'domain:malware.example' "$lists/threat-domains.txt"
+    # Имитируем задержку перезапуска без ожидания в реальном времени.
+    touch -d "@$confirmed_at" "$lists/.prev.pending/metadata/.last-update"
+    touch -d "@$cache_mtime" "$lists/.prev.pending/metadata/threat-cache/"*.txt
+
+    # Обязательный источник недоступен. Уже подтверждённый набор всё равно
+    # должен вернуть служебные файлы до новой попытки скачивания.
+    if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+    if [ "$(stat -c %Y "$lists/.last-update")" != "$confirmed_at" ]; then
+      printf 'Не восстановлено время подтверждённого обновления (%s).\n' "$commit" >&2
+      exit 1
+    fi
+    grep -Fxq 'domain:malware.example' "$lists/.threat-cache/threat-domains.txt"
+    grep -Fxq '93.184.216.34/32' "$lists/.threat-cache/threat-ips.txt"
+    [ "$(stat -c %Y "$lists/.threat-cache/threat-domains.txt")" = "$cache_mtime" ]
+    [ "$(stat -c %Y "$lists/.threat-cache/threat-ips.txt")" = "$cache_mtime" ]
+    grep -Fxq 'domain:old-ru.example' "$lists/.prev/ru-domains.txt"
+    [ ! -e "$lists/.prev.pending" ]
+    TI_CURL_FAIL=1 updater
+    grep -Fxq 'domain:malware.example' "$lists/threat-domains.txt"
+    grep -Fxq '93.184.216.34/32' "$lists/threat-ips.txt"
+    [ "$(cat "$RESTART_STATE")" = 1 ]
+  done
+)
+check_interrupted_metadata
 
 # Повторное использование снимка учитывает текущую политику, даже когда
 # обновить исходные данные нельзя.
