@@ -12,7 +12,9 @@ import ssl
 import stat
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO, Iterator
 from urllib.parse import urlsplit
 
 INCO_ENTERPRISE_CA_SHA256 = (
@@ -38,6 +40,9 @@ _HOSTS_SKIP = frozenset(
         "ip6-loopback",
     }
 )
+_EMPTY_DOMAINS = "# Пустой TI-фид доменов."
+_EMPTY_IPS = "# Пусто после фильтрации частных диапазонов."
+_CACHE_LINE_BYTES = 262  # domain: + 253-byte domain + CRLF
 
 _NON_PUBLIC_V4 = (
     ipaddress.IPv4Network("0.0.0.0/8"),
@@ -239,23 +244,28 @@ def cmd_build_ca_bundle(args: argparse.Namespace) -> None:
         os.chmod(out_path, 0o644)
 
 
+@contextmanager
+def _open_regular(path: str) -> Iterator[BinaryIO]:
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise ValueError("файл не является обычным файлом")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("файл не является обычным файлом")
+        yield stream
+
+
 def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
     remaining = max_bytes
     limit_error = f"размер загруженных TI-фидов превысил лимит {max_bytes} байт"
     if remaining < 0:
         _fail(limit_error)
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     contents: list[tuple[str, str]] = []
     for path in paths:
         data = bytearray()
         try:
-            if not stat.S_ISREG(os.stat(path).st_mode):
-                _fail(f"TI-фид {path} не является обычным файлом")
-            with os.fdopen(os.open(path, flags), "rb") as stream:
-                opened = os.fstat(stream.fileno())
-                if not stat.S_ISREG(opened.st_mode):
-                    _fail(f"TI-фид {path} не является обычным файлом")
-                if opened.st_size > remaining:
+            with _open_regular(path) as stream:
+                if os.fstat(stream.fileno()).st_size > remaining:
                     _fail(limit_error)
                 while True:
                     chunk = stream.read(min(65536, remaining + 1))
@@ -265,7 +275,7 @@ def _read_limited(paths: list[str], max_bytes: int) -> list[tuple[str, str]]:
                         _fail(limit_error)
                     data.extend(chunk)
                     remaining -= len(chunk)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             _fail(f"не удалось прочитать TI-фид {path}: {exc}")
         try:
             text = data.decode("utf-8-sig")
@@ -336,7 +346,7 @@ def cmd_normalize_domains(args: argparse.Namespace) -> None:
     if domains:
         body = "".join(f"domain:{d}\n" for d in sorted(domains))
     else:
-        body = "# Пустой TI-фид доменов.\n"
+        body = _EMPTY_DOMAINS + "\n"
     out_path.write_text(body, encoding="utf-8")
 
 
@@ -396,20 +406,92 @@ def cmd_normalize_ips(args: argparse.Namespace) -> None:
         lines = [f"{net}\n" for net in collapsed_v4] + [f"{net}\n" for net in collapsed_v6]
         body = "".join(lines)
     else:
-        body = "# Пусто после фильтрации частных диапазонов.\n"
+        body = _EMPTY_IPS + "\n"
     out_path.write_text(body, encoding="utf-8")
 
 
-def cmd_check_stale(args: argparse.Namespace) -> None:
-    if args.max_days <= 0:
-        raise SystemExit(1)
+def _cache_payload_size(args: argparse.Namespace, source: BinaryIO, size: int, urls: bytes) -> int:
+    header = source.readline(_CACHE_LINE_BYTES + 1)
+    digest = hashlib.sha256(urls).hexdigest().encode("ascii")
+    if header.startswith(b"# mosdns-ti-cache-"):
+        if not header.endswith(b"\n"):
+            raise ValueError("некорректный заголовок сохранённой копии")
+        fields = header.split()
+        if len(fields) < 3 or fields[2] != digest:
+            raise ValueError("изменились адреса источников")
+        if fields[1] == b"mosdns-ti-cache-v2" and len(fields) == 5 and all(
+            field.isdigit() for field in fields[3:]
+        ):
+            raw_size, payload_size = map(int, fields[3:])
+            if raw_size > args.max_bytes:
+                raise ValueError("исходная загрузка превышает текущий лимит байтов")
+            if size != len(header) + payload_size:
+                raise ValueError("размер сохранённого списка не совпадает с заголовком")
+            return payload_size
+        if fields[1] != b"mosdns-ti-cache-v1" or len(fields) != 3:
+            raise ValueError("некорректный заголовок сохранённой копии")
+        size -= len(header)
+    else:
+        with _open_regular(args.legacy_urls) as source_list:
+            if source_list.read(len(urls) + 3) not in (urls, urls + b"\n", urls + b"\r\n"):
+                raise ValueError("изменились адреса источников")
+        source.seek(0)
+    if size > args.max_bytes:
+        raise ValueError("сохранённый список превышает текущий лимит байтов")
+    return size
+
+
+def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: BinaryIO, remaining: int) -> None:
+    count = 0
+    for raw_line in iter(lambda: source.readline(_CACHE_LINE_BYTES + 1), b""):
+        remaining -= len(raw_line)
+        if remaining < 0 or len(raw_line) > _CACHE_LINE_BYTES:
+            raise ValueError("сохранённый список превышает допустимый размер")
+        rule = raw_line.decode("utf-8").strip()
+        if not rule or rule.startswith("#"):
+            continue
+        if args.kind == "domains":
+            if not rule.startswith("domain:") or not _is_valid_domain(rule[7:]):
+                raise ValueError("некорректная доменная запись в сохранённом списке")
+        else:
+            try:
+                network = ipaddress.ip_network(rule)
+            except ValueError:
+                raise ValueError("некорректный CIDR в сохранённом списке") from None
+            if args.drop_private == "yes" and _is_non_public(network):
+                continue
+        count += 1
+        if count > args.max_entries:
+            raise ValueError("сохранённый список превышает текущий лимит записей")
+        target.write(raw_line)
+    if remaining:
+        raise ValueError("размер сохранённого списка изменился при чтении")
+    if not count:
+        empty = _EMPTY_DOMAINS if args.kind == "domains" else _EMPTY_IPS
+        target.write((empty + os.linesep).encode("utf-8"))
+
+
+def cmd_restore_cache(args: argparse.Namespace) -> None:
+    import shutil
+    import tempfile
+
+    urls = sys.stdin.buffer.read()
     try:
-        st = os.stat(args.file)
-    except OSError:
-        raise SystemExit(1)
-    age = int(max(0, time.time() - st.st_mtime))
-    if age > args.max_days * 86400:
-        raise SystemExit(1)
+        with _open_regular(args.file) as source:
+            metadata = os.fstat(source.fileno())
+            age = int(max(0, time.time() - metadata.st_mtime))
+            if args.max_days <= 0 or age > args.max_days * 86400:
+                raise ValueError("истёк срок хранения")
+            size = _cache_payload_size(args, source, metadata.st_size, urls)
+            output = Path(args.out)
+            with tempfile.TemporaryFile(dir=output.parent) as staged:
+                _copy_cache_rules(args, source, staged, size)
+                staged.seek(0)
+                with output.open("wb") as target:
+                    shutil.copyfileobj(staged, target)
+    except (OSError, ValueError) as exc:
+        _warn(f"сохранённая копия threat-{args.kind} пропущена ({exc})")
+        raise SystemExit(1) from None
     print(age)
 
 
@@ -458,9 +540,15 @@ def main() -> None:
     p_ip.add_argument("--max-entries", type=int, default=250000)
     p_ip.add_argument("inputs", nargs="+")
 
-    p_stale = sub.add_parser("check-stale", add_help=False)
-    p_stale.add_argument("--file", required=True)
-    p_stale.add_argument("--max-days", type=int, default=7)
+    p_cache = sub.add_parser("restore-cache", add_help=False)
+    p_cache.add_argument("--file", required=True)
+    p_cache.add_argument("--legacy-urls", required=True)
+    p_cache.add_argument("--out", required=True)
+    p_cache.add_argument("--kind", required=True, choices=("domains", "ips"))
+    p_cache.add_argument("--drop-private", required=True, choices=("yes", "no"))
+    p_cache.add_argument("--max-days", required=True, type=int)
+    p_cache.add_argument("--max-bytes", required=True, type=int)
+    p_cache.add_argument("--max-entries", required=True, type=int)
 
     p_curl = sub.add_parser("curl-with-limit", add_help=False)
     p_curl.add_argument("max_bytes", type=int)
@@ -473,7 +561,7 @@ def main() -> None:
         "build-ca-bundle": cmd_build_ca_bundle,
         "normalize-domains": cmd_normalize_domains,
         "normalize-ips": cmd_normalize_ips,
-        "check-stale": cmd_check_stale,
+        "restore-cache": cmd_restore_cache,
         "curl-with-limit": cmd_curl_with_limit,
     }
     handlers[args.cmd](args)

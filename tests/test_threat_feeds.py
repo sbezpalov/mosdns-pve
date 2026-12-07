@@ -1,5 +1,6 @@
 """Unit tests for vm/threat-feeds.py (Python standard library only)."""
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -14,12 +15,13 @@ HELPER = ROOT / "vm" / "threat-feeds.py"
 INCO_CA = ROOT / "vm" / "inco-enterprise-ca.pem"
 
 
-def run_helper(*args, timeout=15):
+def run_helper(*args, timeout=15, input_text=None):
     try:
         return subprocess.run(
             [sys.executable, "-X", "utf8", "-B", str(HELPER), *args],
             capture_output=True,
             encoding="utf-8",
+            input=input_text,
             check=False,
             timeout=timeout,
         )
@@ -28,6 +30,53 @@ def run_helper(*args, timeout=15):
 
 
 class ThreatFeedsHelperTest(unittest.TestCase):
+    def test_restore_cache_checks_original_and_stored_sizes(self):
+        urls = "https://example.test/domains"
+        digest = hashlib.sha256(urls.encode("ascii")).hexdigest()
+        payload = b"domain:test.example\r\n"
+        header = f"# mosdns-ti-cache-v2 {digest} 13 {len(payload)}\n".encode("ascii")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache.txt"
+            output = Path(tmp) / "output.txt"
+            cache.write_bytes(header + payload)
+            args = (
+                "restore-cache", "--file", str(cache), "--legacy-urls", str(Path(tmp) / "old.urls"),
+                "--out", str(output), "--kind", "domains", "--drop-private", "yes", "--max-days", "7",
+                "--max-entries", "1",
+            )
+            result = run_helper(*args, "--max-bytes", "13", input_text=urls)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_bytes(), payload)
+
+            result = run_helper(*args, "--max-bytes", "12", input_text=urls)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output.read_bytes(), payload)
+
+            cache.write_bytes(header + payload + b"domain:unexpected.example\n")
+            result = run_helper(*args, "--max-bytes", "13", input_text=urls)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output.read_bytes(), payload)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX named pipe")
+    def test_restore_cache_rejects_pipes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache.txt"
+            urls = root / "cache.urls"
+            pipe = root / "pipe"
+            os.mkfifo(pipe)
+            cache.write_text("domain:test.example\n", encoding="ascii")
+            for stale_file, url_file in ((pipe, urls), (cache, pipe)):
+                with self.subTest(stale_file=stale_file, url_file=url_file):
+                    result = run_helper(
+                        "restore-cache", "--file", str(stale_file), "--legacy-urls", str(url_file),
+                        "--out", str(root / "output.txt"), "--kind", "domains", "--drop-private", "yes",
+                        "--max-days", "7", "--max-bytes", "128", "--max-entries", "1",
+                        input_text="https://example.test/domains", timeout=3,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("не является обычным файлом", result.stderr)
+
     def test_helper_timeout_reports_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             stalled = Path(tmp) / "stalled-helper.py"

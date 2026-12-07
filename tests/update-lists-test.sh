@@ -424,6 +424,39 @@ threat_updater() {
   THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
     updater
 }
+
+# Повторное использование снимка учитывает текущую политику, даже когда
+# обновить исходные данные нельзя.
+check_stale_policy() {
+  local MOSDNS_DIR="$WORK/stale-policy-config"
+  local RESTART_STATE="$WORK/stale-policy-restarts" TI_CURL_LOG="$WORK/stale-policy-curl.log"
+  local cache_file cache_mtime
+  export MOSDNS_DIR RESTART_STATE TI_CURL_LOG
+  prepare
+  THREAT_IP_DROP_PRIVATE=no threat_updater "$domain_urls" "$ip_urls"
+  grep -Fxq '10.10.10.50/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  cache_file="$MOSDNS_DIR/lists/.threat-cache/threat-ips.txt"
+  cache_mtime=$(stat -c %Y "$cache_file")
+
+  TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+  if grep -Eq '^(10\.10\.10\.50|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
+    printf 'Резервная копия вернула частные диапазоны после смены политики.\n' >&2
+    exit 1
+  fi
+  grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+
+  THREAT_MAX_ENTRIES=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+  if grep -q '^domain:' "$MOSDNS_DIR/lists/threat-domains.txt"; then exit 1; fi
+  grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+
+  THREAT_MAX_BYTES=1 TI_SKIP_CURL_LOG=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+  if grep -Eq '^[0-9]' "$MOSDNS_DIR/lists/threat-ips.txt"; then exit 1; fi
+  [ "$(stat -c %Y "$cache_file")" = "$cache_mtime" ]
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+}
+check_stale_policy
+
 threat_updater "$domain_urls" "$ip_urls"
 
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
@@ -439,13 +472,20 @@ grep -Fq 'cacert=1 auth=1 redirs=0' "$TI_CURL_LOG"
 
 # Прежняя схема кэша остаётся читаемой. Новая загрузка тех же правил обновляет возраст без рестарта.
 cache="$MOSDNS_DIR/lists/.threat-cache"
+cache_hash=$(printf '%s' "$domain_urls" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+{
+  printf '# mosdns-ti-cache-v1 %s\n' "$cache_hash"
+  cat "$MOSDNS_DIR/lists/threat-domains.txt"
+} > "$cache/threat-domains.txt"
+TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 cp "$MOSDNS_DIR/lists/threat-domains.txt" "$cache/threat-domains.txt"
 printf '%s\n' "$domain_urls" > "$cache/threat-domains.urls"
 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 touch -t 200001010000 "$cache/threat-domains.txt"
 threat_updater "$domain_urls" "$ip_urls"
-grep -Eq '^# mosdns-ti-cache-v1 [0-9a-f]{64}$' "$cache/threat-domains.txt"
+grep -Eq '^# mosdns-ti-cache-v2 [0-9a-f]{64} [0-9]+ [0-9]+$' "$cache/threat-domains.txt"
 [ ! -e "$cache/threat-domains.urls" ]
 [ "$(cat "$RESTART_STATE")" = 3 ]
 
@@ -510,6 +550,9 @@ THREAT_MAX_BYTES=$((first_bytes + second_bytes)) TI_ENFORCE_CURL_LIMIT=1 TI_SKIP
 grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 grep -Fxq 'domain:second-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 THREAT_MAX_BYTES=$first_bytes TI_ENFORCE_CURL_LIMIT=1 TI_SKIP_CURL_LOG=1 \
+  threat_updater 'https://fixture/ti-bound-first.txt https://fixture/ti-bound-empty.txt'
+grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+THREAT_MAX_BYTES=$first_bytes TI_SKIP_CURL_LOG=1 TI_CURL_FAIL=1 \
   threat_updater 'https://fixture/ti-bound-first.txt https://fixture/ti-bound-empty.txt'
 grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 

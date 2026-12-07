@@ -289,29 +289,16 @@ commit_threat_cache() (
   done
 )
 
-use_threat_stale_or_stub() ( # NAME NORM_URLS CACHE_HEADER OUT
+use_threat_stale_or_stub() ( # NAME KIND NORM_URLS OUT
   cache_txt="$LISTS_DIR/.threat-cache/$1.txt"
-  cache_urls="$LISTS_DIR/.threat-cache/$1.urls"
-  format=
-  if [ -r "$cache_txt" ] && IFS= read -r header < "$cache_txt"; then
-    case "$header" in
-      "$3") format=current ;;
-      '# mosdns-ti-cache-v1 '*) ;;
-      *)
-        if [ -r "$cache_urls" ] && [ "$(cat "$cache_urls")" = "$2" ]; then format=legacy; fi ;;
-    esac
-  fi
-  if [ -n "$format" ]; then
-    if age=$(python3 "$THREAT_HELPER" check-stale --file "$cache_txt" --max-days "$THREAT_MAX_STALE_DAYS" 2>/dev/null); then
-      if [ "$format" = current ]; then
-        tail -n +2 "$cache_txt" > "$4"
-      else
-        cp -f "$cache_txt" "$4"
-      fi
+  if [ -e "$cache_txt" ] || [ -L "$cache_txt" ]; then
+    if age=$(printf '%s' "$3" | python3 "$THREAT_HELPER" restore-cache \
+      --file "$cache_txt" --legacy-urls "$LISTS_DIR/.threat-cache/$1.urls" --out "$4" --kind "$2" \
+      --max-days "$THREAT_MAX_STALE_DAYS" --max-bytes "$THREAT_MAX_BYTES" \
+      --max-entries "$THREAT_MAX_ENTRIES" --drop-private "$THREAT_IP_DROP_PRIVATE"); then
       log "ПРЕДУПРЕЖДЕНИЕ: используется сохранённая копия $1 (возраст ${age} с, лимит ${THREAT_MAX_STALE_DAYS} сут.)"
       exit 0
     fi
-    log "ПРЕДУПРЕЖДЕНИЕ: сохранённая копия $1 устарела (> ${THREAT_MAX_STALE_DAYS} сут.), список очищен"
   fi
   write_threat_stub "$1" "$4"
 )
@@ -400,12 +387,11 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
   done
   cache_hash=$(printf '%s' "$norm_urls" | python3 -c \
     'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
-  cache_header="# mosdns-ti-cache-v1 $cache_hash"
-
   info "загрузка TI-фида $name"
   dl_ok=1
   idx=0
   remaining=$(printf '%s\n' "$THREAT_MAX_BYTES" | sed -e 's/^0*//' -e 's/^$/0/')
+  initial_budget=$remaining
   for u in "$@"; do
     idx=$((idx + 1))
     dl_file="$WORK/$name-dl-$idx.txt"
@@ -435,13 +421,17 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
     fi
     if python3 "$THREAT_HELPER" "normalize-$kind" --out "$out" \
       --max-bytes "$THREAT_MAX_BYTES" --max-entries "$THREAT_MAX_ENTRIES" "$@"; then
-      { printf '%s\n' "$cache_header"; cat "$out"; } > "$WORK/threat-cache/$name.txt"
+      payload_bytes=$(wc -c < "$out")
+      {
+        printf '# mosdns-ti-cache-v2 %s %s %s\n' "$cache_hash" "$((initial_budget - remaining))" "$payload_bytes"
+        cat "$out"
+      } > "$WORK/threat-cache/$name.txt"
       return 0
     fi
     log "ПРЕДУПРЕЖДЕНИЕ: некорректное содержимое TI-фида $name"
   fi
 
-  use_threat_stale_or_stub "$name" "$norm_urls" "$cache_header" "$out"
+  use_threat_stale_or_stub "$name" "$kind" "$norm_urls" "$out"
 }
 
 # ---------------------------------------------------------------- загрузка
