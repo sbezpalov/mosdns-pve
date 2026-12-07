@@ -18,9 +18,10 @@ export RESTART_STATE="$WORK/restart-count" DOWNLOAD_STATE="$WORK/downloaded"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
 export MOSDNS_LIB="$WORK/common.sh" MOSDNS_BIN="$WORK/target/mosdns" MOSDNS_DIR="$WORK/etc"
 export MOSDNS_STATE_DIR="$WORK/state" MOSDNS_LOG_DIR="$WORK/log" MAINTENANCE_LOCK="$WORK/lock"
-export CHECK_PORT=15553 REAL_SLEEP
+export CHECK_PORT=15553 REAL_SLEEP REAL_MV
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py"
 REAL_SLEEP=$(command -v sleep)
+REAL_MV=$(command -v mv)
 mkdir -p "$MOSDNS_DIR/conf.d" "$MOSDNS_DIR/lists" "$MOSDNS_DIR/generated"
 cp "$ROOT/config.yaml" "$MOSDNS_DIR/"
 cp "$ROOT/mosdns/conf.d/"*.yaml "$MOSDNS_DIR/conf.d/"
@@ -38,6 +39,17 @@ case "$1" in
   https://example.invalid/mosdns.zip) touch "$DOWNLOAD_STATE"; cp "$TEST_ARCHIVE" "$3" ;;
   *) exit 2 ;;
 esac
+SH
+cat > "$WORK/bin/mv" <<'SH'
+#!/bin/sh
+if [ "${PUBLISH_SCENARIO:-}" = interrupt ] &&
+   [ "${2:-}" = "$MOSDNS_BIN.pending" ] && [ "${3:-}" = "$MOSDNS_BIN.prev.pending" ]; then
+  while [ ! -s "$INSTALL_PID_FILE" ]; do "$REAL_SLEEP" 0.05; done
+  "$REAL_MV" "$@" || exit 1
+  kill -KILL "$(cat "$INSTALL_PID_FILE")"
+  exit 0
+fi
+exec "$REAL_MV" "$@"
 SH
 cat > "$WORK/bin/rc-service" <<'SH'
 #!/bin/sh
@@ -190,6 +202,7 @@ interrupt_install() {
   [ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
 }
 interrupt_install
+[ -d "$MOSDNS_BIN.install-work" ]
 if RELEASE_OFFLINE=1 install_test --no-restart > "$WORK/no-restart.log" 2>&1; then exit 1; fi
 [ -f "$MOSDNS_BIN.pending/previous" ] || { printf 'Откат с --no-restart удалил снимок бинарника.\n' >&2; exit 1; }
 [ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
@@ -203,6 +216,7 @@ if RELEASE_OFFLINE=1 install_test; then exit 1; fi
 old_version || { printf 'Не восстановлен прежний бинарник после прерывания установки.\n' >&2; exit 1; }
 [ "$(cat "$RESTART_STATE")" = 3 ]
 [ ! -e "$MOSDNS_BIN.pending" ]
+[ ! -e "$MOSDNS_BIN.install-work" ]
 
 # Тот же путь восстановления при запуске OpenRC. Активная подмена без
 # разрешения на перезапуск блокирует запуск с ещё не готовым набором.
@@ -232,6 +246,34 @@ install_test v5.3.4
 install_test --version v5.3.4
 [ "$(cat "$RESTART_STATE")" = 1 ]
 
+# После подтверждения DNS повторный запуск сохраняет прежнюю версию в .prev
+# до обращения к GitHub, без отката или перезапуска проверенного бинарника.
+prepare
+printf '#!/bin/sh\nprintf "v5.3.39\n"\n' > "$MOSDNS_BIN.prev"
+legacy="${MOSDNS_BIN%/*}/.mosdns-install.legacy/confirmed"
+mkdir -p "$legacy"
+cp -p "$MOSDNS_BIN.prev" "$legacy/previous"
+rm -f -- "$INSTALL_PID_FILE"
+PUBLISH_SCENARIO=interrupt sh "$ROOT/vm/install-mosdns.sh" > "$WORK/confirmed.log" 2>&1 &
+interrupted=$!
+printf '%s\n' "$interrupted" > "$INSTALL_PID_FILE"
+if wait "$interrupted"; then exit 1; fi
+[ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+[ ! -e "$MOSDNS_BIN.pending" ]
+[ -d "$MOSDNS_BIN.prev.pending" ]
+[ -d "$MOSDNS_BIN.install-work" ]
+if RELEASE_OFFLINE=1 install_test --no-restart; then exit 1; fi
+[ "$("$MOSDNS_BIN.prev" version)" = v5.3.40 ] || {
+  printf 'После прерывания прежний бинарник не перенесён в .prev.\n' >&2
+  exit 1
+}
+[ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+[ ! -e "$MOSDNS_BIN.prev.pending" ]
+[ ! -e "$MOSDNS_BIN.install-work" ]
+[ "$("$legacy/previous" version)" = v5.3.39 ]
+
 # Если .prev недоступен для rename, установщик оставляет подтверждённый
 # бинарник и сообщает путь к сохранённой предыдущей версии.
 prepare
@@ -240,7 +282,32 @@ mkdir "$MOSDNS_BIN.prev"
 install_test --version v5.3.4 > "$WORK/backup-warning" 2>&1
 [ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
 grep -Fq 'копия в' "$WORK/backup-warning"
-saved=("${MOSDNS_BIN%/*}"/.mosdns-install.*/confirmed/previous)
-[ "${#saved[@]}" = 1 ]
-[ "$("${saved[0]}" version)" = v5.3.40 ]
+[ "$("$MOSDNS_BIN.prev.pending/previous" version)" = v5.3.40 ]
+if RELEASE_OFFLINE=1 install_test --no-restart > "$WORK/backup-conflict" 2>&1; then exit 1; fi
+grep -Fq 'не удалось обновить' "$WORK/backup-conflict"
+[ "$("$MOSDNS_BIN.prev.pending/previous" version)" = v5.3.40 ]
+rmdir "$MOSDNS_BIN.prev"
+if RELEASE_OFFLINE=1 install_test --no-restart; then exit 1; fi
+[ "$("$MOSDNS_BIN.prev" version)" = v5.3.40 ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+[ ! -e "$MOSDNS_BIN.prev.pending" ]
+
+# Если прервалась уборка снимка после переноса прежнего бинарника, достаточно
+# убрать его метаданные и сохранить уже опубликованную копию.
+mkdir "$MOSDNS_BIN.prev.pending"
+touch "$MOSDNS_BIN.prev.pending/.restart" "$MOSDNS_BIN.prev.pending/.restart-ready"
+if RELEASE_OFFLINE=1 install_test --no-restart; then exit 1; fi
+[ ! -e "$MOSDNS_BIN.prev.pending" ]
+[ "$("$MOSDNS_BIN.prev" version)" = v5.3.40 ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+
+# Временный каталог с чужим содержимым через симлинк не удаляется.
+mkdir "$WORK/outside"
+touch "$WORK/outside/sentinel"
+if ln -s "$WORK/outside" "$MOSDNS_BIN.install-work" 2>/dev/null && [ -L "$MOSDNS_BIN.install-work" ]; then
+  if install_test > "$WORK/work-conflict" 2>&1; then exit 1; fi
+  grep -Fq 'необычный рабочий каталог' "$WORK/work-conflict"
+  [ -L "$MOSDNS_BIN.install-work" ]
+  [ -f "$WORK/outside/sentinel" ]
+fi
 printf 'Проверка установки и отката бинарника пройдена.\n'

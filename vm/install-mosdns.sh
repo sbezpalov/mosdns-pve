@@ -43,6 +43,12 @@ case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен бы�
 
 lock_maintenance "$MAINTENANCE_LOCK"
 pending=$MOSDNS_BIN.pending
+previous_pending=$MOSDNS_BIN.prev.pending
+bin_dir=$(dirname -- "$MOSDNS_BIN")
+mkdir -p -- "$bin_dir"
+physical_bin_dir=$(cd -- "$bin_dir" && pwd -P)
+work_path=${physical_bin_dir%/}/${MOSDNS_BIN##*/}.install-work
+try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
 
 ensure_user() {
   if ! getent group mosdns >/dev/null 2>&1; then addgroup -S mosdns; fi
@@ -55,7 +61,6 @@ ensure_user() {
 }
 
 tmp=
-stage=
 published=0
 restart_attempted=0
 
@@ -75,6 +80,20 @@ rollback_binary() {
   retire_pending_binary
 }
 
+finish_previous_binary() {
+  [ -e "$previous_pending" ] || [ -L "$previous_pending" ] || return 0
+  [ -d "$previous_pending" ] && [ ! -L "$previous_pending" ] || return 1
+  previous=$previous_pending/previous
+  if [ -f "$previous" ] || [ -L "$previous" ]; then
+    mv -fT "$previous" "$MOSDNS_BIN.prev" || return 1
+  else
+    # Перенос уже завершился, если прервалась уборка снимка.
+    [ ! -e "$previous" ] && [ -f "$MOSDNS_BIN.prev" ] && [ -x "$MOSDNS_BIN.prev" ] || return 1
+  fi
+  rm -f -- "$previous_pending/.restart" "$previous_pending/.restart-ready" || return 1
+  rmdir -- "$previous_pending"
+}
+
 cleanup() {
   result=$?
   trap '' INT TERM
@@ -83,7 +102,6 @@ cleanup() {
     log "восстанавливаем прежний бинарник"
     rollback_binary "$restart_attempted" || log "ОШИБКА: копия для повторного восстановления сохранена в $pending"
   fi
-  if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
   if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
   exit "$result"
 }
@@ -92,17 +110,20 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ -e "$pending" ] || [ -L "$pending" ]; then
-  try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
-  if [ -e "$pending" ] || [ -L "$pending" ]; then
-    if [ -f "$pending/.restart" ]; then
-      [ "$restart" -eq 1 ] || die "восстановление требует перезапуска; повторите команду без --no-restart"
-      need_cmd dig
-    fi
-    rollback_binary "$restart" || die "не удалось завершить предыдущий откат, копия в $pending"
-    log "восстановлен бинарник после прерванного обновления"
+  if [ -f "$pending/.restart" ]; then
+    [ "$restart" -eq 1 ] || die "восстановление требует перезапуска; повторите команду без --no-restart"
+    need_cmd dig
   fi
-  exec 7>&-
+  rollback_binary "$restart" || die "не удалось завершить предыдущий откат, копия в $pending"
+  log "восстановлен бинарник после прерванного обновления"
 fi
+
+if [ -e "$work_path" ] || [ -L "$work_path" ]; then
+  [ ! -L "$work_path" ] && [ -d "$work_path" ] &&
+    [ "$(cd -- "$work_path" && pwd -P)" = "$work_path" ] || die "необычный рабочий каталог $work_path"
+  rm -rf -- "$work_path"
+fi
+finish_previous_binary || die "не удалось обновить $MOSDNS_BIN.prev, снимок в $previous_pending"
 
 need_cmd curl jq unzip sha256sum uname
 case "$(uname -m)" in
@@ -114,7 +135,8 @@ case "$(uname -m)" in
   *) die "неподдерживаемая архитектура: $(uname -m)" ;;
 esac
 asset="mosdns-linux-$arch.zip"
-tmp=$(mktemp -d)
+mkdir -m 0700 -- "$work_path"
+tmp=$work_path
 rel_json=$tmp/release.json
 
 download() {
@@ -195,22 +217,17 @@ if [ "$restart_running" -eq 1 ] && [ -r "$MOSDNS_DIR/config.yaml" ]; then
     || die "новый бинарник $tag не прошёл пробный запуск; рабочий бинарник не заменён"
 fi
 ensure_user
-bin_dir=$(dirname "$MOSDNS_BIN")
-mkdir -p "$bin_dir"
-stage=$(mktemp -d "$bin_dir/.mosdns-install.XXXXXX")
-install -m 0755 "$tmp/mosdns" "$stage/candidate"
 if [ -x "$MOSDNS_BIN" ]; then
-  try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
-  mkdir "$stage/snapshot"
-  cp -pP "$MOSDNS_BIN" "$stage/snapshot/previous"
-  if [ "$restart_running" -eq 1 ]; then : > "$stage/snapshot/.restart"; fi
+  mkdir "$tmp/snapshot"
+  cp -pP "$MOSDNS_BIN" "$tmp/snapshot/previous"
+  if [ "$restart_running" -eq 1 ]; then : > "$tmp/snapshot/.restart"; fi
   lock_startup || die "не удалось получить блокировку запуска"
   published=1
-  mv -fT "$stage/snapshot" "$pending"
+  mv -fT "$tmp/snapshot" "$pending"
 else
   lock_startup || die "не удалось получить блокировку запуска"
 fi
-mv -fT "$stage/candidate" "$MOSDNS_BIN"
+mv -fT "$tmp/mosdns" "$MOSDNS_BIN"
 
 if [ "$restart_running" -eq 1 ]; then
   restart_attempted=1
@@ -219,11 +236,8 @@ if [ "$restart_running" -eq 1 ]; then
   log "сервис перезапущен и отвечает"
 fi
 if [ "$published" -eq 1 ]; then
-  mv -fT "$pending" "$stage/confirmed"
+  mv -fT "$pending" "$previous_pending"
   published=0
-  if ! mv -fT "$stage/confirmed/previous" "$MOSDNS_BIN.prev"; then
-    log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить $MOSDNS_BIN.prev; копия в $stage/confirmed/previous"
-    stage=
-  fi
+  finish_previous_binary || log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить $MOSDNS_BIN.prev, копия в $previous_pending"
 fi
 log "установлен $tag -> $MOSDNS_BIN"
