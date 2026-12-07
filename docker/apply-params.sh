@@ -20,10 +20,9 @@ conf_stage=
 state_stage=
 params_owned=0
 
-recover_only=0
-case "${1:-}" in
-  --recover) recover_only=1 ;;
-  '') ;;
+operation=${1:-}
+case "$operation" in
+  ''|--recover|--await-start|--accept-start) ;;
   *) die "неизвестный аргумент: $1" ;;
 esac
 
@@ -78,6 +77,9 @@ each_params_file() {
   for name in forward-local.yaml aaaa-policy.yaml; do
     "$action" "$name" "$DEST/conf.d/$name" "$conf_stage" || return 1
   done
+  if [ -f "$params_pending/startup" ]; then
+    "$action" ptr-home.txt "$DEST/generated/ptr-home.txt" "$config_stage" || return 1
+  fi
   "$action" .params-applied "$STATE/.params-applied" "$state_stage"
 }
 
@@ -158,8 +160,20 @@ restore_pending_params() {
 }
 
 publish_staged_param() {
+  # При запуске PTR генерирует entrypoint. Снимок содержит его предыдущую копию.
+  [ "$1" != ptr-home.txt ] || return 0
+  if [ "$operation" = --await-start ] && [ "$1" = .params-applied ]; then return 0; fi
   publish_params_file "$3/$1" "$2" || die "не удалось применить параметры к $2"
 }
+
+confirm_started_params() (
+  [ -f "$params_pending/next-params" ] && [ ! -L "$params_pending/next-params" ] || exit 1
+  confirmed=$(mktemp -d "$STATE/.mosdns-params-confirm.XXXXXX") || exit 1
+  trap 'rm -rf -- "$confirmed"' EXIT
+  cp -p -- "$params_pending/next-params" "$confirmed/.params-applied" || exit 1
+  publish_params_file "$confirmed/.params-applied" "$STATE/.params-applied" || exit 1
+  retire_params_snapshot
+)
 
 if [ -n "${MOSDNS_REPO:-}" ]; then
   # shellcheck source=vm/common.sh
@@ -177,14 +191,20 @@ else
   die "не задан MOSDNS_SEED или MOSDNS_REPO"
 fi
 
-if [ "$recover_only" -eq 1 ] && [ ! -e "$params_pending" ] && [ ! -L "$params_pending" ]; then exit 0; fi
+if [ "$operation" = --recover ] && [ ! -e "$params_pending" ] && [ ! -L "$params_pending" ]; then exit 0; fi
 params_locked=0
 if [ -z "${MOSDNS_REPO:-}" ] || { [ "$platform" = Linux ] && command -v flock >/dev/null 2>&1; }; then
   lock_startup "$DEST" || die "не удалось получить блокировку применения параметров"
   params_locked=1
 fi
+if [ "$operation" = --accept-start ]; then
+  [ "$params_locked" -eq 1 ] && [ -d "$params_pending" ] && [ ! -L "$params_pending" ] &&
+    [ -f "$params_pending/startup" ] && [ -f "$params_pending/ready" ] || die "нет снимка ожидающих параметров Docker"
+  confirm_started_params || die "не удалось подтвердить применение параметров"
+  exit 0
+fi
 restore_pending_params || die "не удалось восстановить параметры из $params_pending"
-[ "$recover_only" -eq 0 ] || exit 0
+[ "$operation" != --recover ] || exit 0
 
 mkdir -p "$DEST/conf.d" "$DEST/generated" "$LISTS" "$STATE"
 copy_if_missing "$cfg_src" "$DEST/config.yaml"
@@ -336,8 +356,14 @@ chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"
 } > "$state_stage/.params-applied"
 
+if [ "$operation" = --await-start ]; then
+  : > "$params_pending/startup"
+  cp -p -- "$state_stage/.params-applied" "$params_pending/next-params"
+fi
 each_params_file save_params_file || die "не удалось создать снимок перед применением параметров"
 : > "$params_pending/ready"
 each_params_file publish_staged_param
-retire_params_snapshot || die "не удалось подтвердить применение параметров"
+if [ "$operation" != --await-start ]; then
+  retire_params_snapshot || die "не удалось подтвердить применение параметров"
+fi
 params_owned=0

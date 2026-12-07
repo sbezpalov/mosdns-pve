@@ -231,6 +231,21 @@ SH
     transaction_apply once
     snapshot=$transaction/config/.mosdns-params.pending
     assert_params_restored
+
+    printf 'previous PTR\n' > "$transaction/config/generated/ptr-home.txt"
+    transaction_apply always --await-start
+    [ -f "$snapshot/startup" ] || fail "нет снимка ожидающего запуска"
+    cmp "$edited/cache/.params-applied" "$transaction/cache/.params-applied"
+    printf 'candidate PTR\n' > "$transaction/config/generated/ptr-home.txt"
+    transaction_apply never --recover
+    assert_params_restored
+    grep -Fxq 'previous PTR' "$transaction/config/generated/ptr-home.txt"
+
+    transaction_apply always --await-start
+    cmp "$edited/cache/.params-applied" "$transaction/cache/.params-applied"
+    transaction_apply never --accept-start
+    [ ! -e "$snapshot" ] || fail "снимок остался после подтверждения запуска"
+    grep -Fxq 'VM_IP=10.1.2.54' "$transaction/cache/.params-applied"
   fi
 )
 ok "откат при сбое публикации и восстановление прерванной подмены Docker-файлов"
@@ -471,6 +486,34 @@ wait_smoke() {
   fail "контейнер не прошёл healthcheck"
 }
 wait_smoke
+
+# Ошибка загрузки с новым шаблоном запускает сервис с предыдущей политикой.
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cp conf.d/aaaa-policy.pass.yaml /tmp/startup-pass.yaml
+cp conf.d/aaaa-policy.yaml /tmp/startup-active.yaml
+cp generated/ptr-home.txt /tmp/startup-ptr.txt
+cp /var/lib/mosdns/.params-applied /tmp/startup-params
+cat > conf.d/aaaa-policy.pass.yaml <<'YAML'
+plugins:
+  - tag: startup_failure_fixture
+    type: unsupported_validation_fixture
+YAML
+SH
+"${DOCKER[@]}" restart "$name" >/dev/null
+wait_smoke
+startup_logs=$("${DOCKER[@]}" logs "$name" 2>&1)
+grep -Fq 'новые параметры Docker не прошли проверку запуска' <<< "$startup_logs" \
+  || fail "нет отката параметров после ошибки загрузки"
+"${DOCKER[@]}" exec --user 10053:10053 -i "$name" sh -eu <<'SH'
+cd /etc/mosdns
+cmp /tmp/startup-active.yaml conf.d/aaaa-policy.yaml
+cmp /tmp/startup-ptr.txt generated/ptr-home.txt
+cmp /tmp/startup-params /var/lib/mosdns/.params-applied
+test ! -e .mosdns-params.pending
+mv -f /tmp/startup-pass.yaml conf.d/aaaa-policy.pass.yaml
+SH
+ok "Docker откатывает неподтверждённые параметры и восстанавливает DNS"
 
 # Второй слушатель на том же порту должен дать ошибку даже при рабочем /metrics.
 "${DOCKER[@]}" exec -i "$name" python3 -B - <<'PY'

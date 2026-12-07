@@ -25,7 +25,7 @@ def wait_for_load(pidfd, fifo):
     deadline = time.monotonic() + STARTUP_TIMEOUT
     while time.monotonic() < deadline:
         if process.poll(0):
-            return
+            return False
         try:
             fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
         except OSError as error:
@@ -35,13 +35,14 @@ def wait_for_load(pidfd, fifo):
             continue
         with os.fdopen(fd, "wb") as stream:
             stream.write(b"127.0.0.1/32\n")
-        return
+        return True
     raise TimeoutError("mosdns не завершил чтение конфигурации")
 
 
-def hold_lock(pidfd, fifo, stage):
+def hold_lock(pidfd, fifo, stage, ready_file):
     try:
-        wait_for_load(pidfd, fifo)
+        if wait_for_load(pidfd, fifo) and ready_file is not None:
+            ready_file.touch(exist_ok=False)
     except OSError as error:
         print(f"ОШИБКА: {error}", file=sys.stderr)
         # Если чтение не завершилось, освобождаем блокировку только после остановки процесса.
@@ -60,7 +61,7 @@ def hold_lock(pidfd, fifo, stage):
         os._exit(0)
 
 
-def start(binary, directory, config, trial_port=None):
+def start(binary, directory, config, trial_port=None, ready_file=None):
     os.fstat(STARTUP_FD)
     config = config.absolute()
     expected_api = "127.0.0.1:9099"
@@ -100,7 +101,7 @@ def start(binary, directory, config, trial_port=None):
         if starter == 0:
             try:
                 if os.fork() == 0:
-                    hold_lock(pidfd, fifo, stage)
+                    hold_lock(pidfd, fifo, stage, ready_file)
             except OSError:
                 os._exit(1)
             os._exit(0)
@@ -122,9 +123,14 @@ def start(binary, directory, config, trial_port=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (4, 5):
-        raise SystemExit(f"Использование: {sys.argv[0]} БИНАРНИК КАТАЛОГ CONFIG_YAML [ПРОБНЫЙ_API_PORT]")
+    if len(sys.argv) not in (4, 5) and not (len(sys.argv) == 6 and sys.argv[4] == "--ready-file"):
+        raise SystemExit(
+            f"Использование: {sys.argv[0]} БИНАРНИК КАТАЛОГ CONFIG_YAML [ПРОБНЫЙ_API_PORT | --ready-file ПУТЬ]"
+        )
     try:
-        start(sys.argv[1], sys.argv[2], Path(sys.argv[3]), *sys.argv[4:])
+        if len(sys.argv) == 6:
+            start(sys.argv[1], sys.argv[2], Path(sys.argv[3]), ready_file=Path(sys.argv[5]).absolute())
+        else:
+            start(sys.argv[1], sys.argv[2], Path(sys.argv[3]), *sys.argv[4:])
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise SystemExit(f"ОШИБКА: не удалось запустить mosdns: {error}") from None
