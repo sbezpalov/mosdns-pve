@@ -830,7 +830,7 @@ grep -Fxq '# old ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "guest-upgrade --dry
 
 setup_fake_guest
 cp "$ROOT/mosdns/conf.d/"*.yaml "$MOSDNS_DIR/conf.d/"
-PATH="$guest_bin:$PATH" MOSDNS_BIN="$guest_bin/mosdns" RESTART_CMD="$guest_bin/restart-ok" \
+PATH="$guest_bin:$PATH" MOSDNS_BIN="$guest_bin/mosdns" MOCK_DIG_BIN="$guest_bin/dig" RESTART_CMD="$guest_bin/restart-ok" \
   sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$kit_tgz" --sha256 "$kit_sha" --with-zabbix
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "guest-upgrade не установил mosdns-upgrade"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "guest-upgrade не установил inco-enterprise-ca.pem"
@@ -844,7 +844,8 @@ grep -Fxq '# custom conf' "$MOSDNS_DIR/update-lists.conf" || fail "guest-upgrade
 # Режим через переменные окружения (как вызывает Install-MosdnsPve.ps1) и --keep-config
 setup_fake_guest
 printf '# my manual config\nhttp: "127.0.0.1:9099"\n' > "$MOSDNS_DIR/config.yaml"
-PATH="$guest_bin:$PATH" UPGRADE_ARCHIVE="$kit_tgz" UPGRADE_SHA256="$kit_sha" \
+PATH="$guest_bin:$PATH" MOCK_DIG_BIN="$guest_bin/dig" \
+  UPGRADE_ARCHIVE="$kit_tgz" UPGRADE_SHA256="$kit_sha" \
   UPGRADE_KEEP_CONFIG=1 UPGRADE_NO_RESTART=1 \
   sh "$ROOT/installer/remote/guest-upgrade.sh"
 grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade UPGRADE_KEEP_CONFIG=1 затёр config.yaml"
