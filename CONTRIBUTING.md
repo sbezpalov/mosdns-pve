@@ -13,7 +13,7 @@
 
 Полный перечень проверок синхронизирован с [`.github/workflows/checks.yml`](.github/workflows/checks.yml) и описан в [AGENTS.md](AGENTS.md) (раздел 5):
 
-- **Shell:** `shellcheck -x ...` и `sh -n` для POSIX-скриптов VM/LXC.
+- **Shell:** `shellcheck -x ...` и `sh -n` для POSIX-скриптов VM/LXC. CI и pre-commit используют ShellCheck 0.11.0.
 - **YAML:** `yamllint -c .yamllint.yaml ...` и `pre-commit run --all-files`.
 - **Офлайн-тесты:** `bash tests/render-user-data-test.sh`, `python3 -B tests/test_flatten_dlc.py`, `python3 -B tests/test_threat_feeds.py`, `bash tests/update-lists-test.sh`, `bash tests/install-mosdns-test.sh`, `bash tests/mosdns-ctl-test.sh`, `bash tests/upgrade-kit-test.sh`, `bash tests/zabbix-metrics-test.sh`, `bash tests/zabbix-install-test.sh`, `python3 -B tests/zabbix-template-test.py`, `bash tests/installer-remote-test.sh`, `bash tests/gen-self-signed-cert-test.sh`, `MOSDNS_DOCKER_SMOKE=0 bash tests/docker-test.sh`.
 - **PowerShell:** `pwsh -NoProfile -File tests/installer-powershell-test.ps1` проверяет BOM, синтаксис, три режима с `-DryRun`, контрольную сумму архива и изоляцию временных каталогов. Для проверки Windows PowerShell 5.1 используйте `powershell.exe` с теми же аргументами.
