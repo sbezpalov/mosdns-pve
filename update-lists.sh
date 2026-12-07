@@ -37,6 +37,7 @@ ADGUARD_URL=${ADGUARD_URL:-https://adguardteam.github.io/AdGuardSDNSFilter/Filte
 GEOIP_RU_V4_URLS=${GEOIP_RU_V4_URLS:-"https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/ru/ipv4-aggregated.txt https://www.ipdeny.com/ipblocks/data/aggregated/ru-aggregated.zone"}
 GEOIP_RU_V6_URLS=${GEOIP_RU_V6_URLS:-"https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/ru/ipv6-aggregated.txt https://www.ipdeny.com/ipv6/ipaddresses/aggregated/ru-aggregated.zone"}
 EXTRA_ADS_URLS=${EXTRA_ADS_URLS:-}     # дополнительные списки в формате AdGuard (||domain^) или по одному домену на строку
+BASE_MAX_BYTES=${BASE_MAX_BYTES:-33554432}
 ADS_ROOT=${ADS_ROOT:-category-ads-all} # корневая категория рекламы в v2fly
 RU_ROOT=${RU_ROOT:-category-ru}        # корневая категория российских доменов в v2fly
 MIN_RU_DOMAINS=${MIN_RU_DOMAINS:-1000}
@@ -51,7 +52,8 @@ THREAT_IP_DROP_PRIVATE=${THREAT_IP_DROP_PRIVATE:-yes}
 THREAT_MAX_STALE_DAYS=${THREAT_MAX_STALE_DAYS:-7}
 THREAT_MAX_BYTES=${THREAT_MAX_BYTES:-16777216}
 THREAT_MAX_ENTRIES=${THREAT_MAX_ENTRIES:-250000}
-THREAT_HELPER=${THREAT_HELPER:-$(dirname "$MOSDNS_LIB")/threat-feeds.py}
+FEED_HELPER=$(dirname "$MOSDNS_LIB")/threat-feeds.py
+THREAT_HELPER=${THREAT_HELPER:-$FEED_HELPER}
 THREAT_INCO_CA=${THREAT_INCO_CA:-$(dirname "$MOSDNS_LIB")/inco-enterprise-ca.pem}
 THREAT_SYSTEM_CA=${THREAT_SYSTEM_CA:-}
 THREAT_CURL_OPTS=${THREAT_CURL_OPTS:-}
@@ -126,6 +128,9 @@ if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
   rollback_list_update "$restart" || die "не удалось завершить предыдущий откат, резервные файлы в $PENDING"
 fi
 need_cmd curl python3 awk sort cmp mktemp dig
+case "$BASE_MAX_BYTES" in *[!0-9]*) die "BASE_MAX_BYTES должен быть положительным целым числом" ;; esac
+base_remaining=$(printf '%s\n' "$BASE_MAX_BYTES" | sed 's/^0*//')
+[ "${base_remaining:-0}" -gt 0 ] 2>/dev/null || die "BASE_MAX_BYTES должен быть положительным целым числом"
 mkdir "$WORK/threat-cache"
 
 # ---------------------------------------------------------------- awk-скрипты
@@ -164,9 +169,43 @@ function valid_domain(d,    parts, n, i) {
 }
 AWK
 
-fetch() { # fetch URL OUT
-  # shellcheck disable=SC2086
-  curl $CURL_OPTS "$1" -o "$2"
+limited_curl() ( # HELPER BUDGET OUT URL [CURL_OPTIONS...]
+  helper=$1
+  budget=$2
+  file=$3
+  url=$4
+  shift 4
+  curl_limit=$budget
+  # Для пустого остатка curl с лимитом 0 отключил бы ограничение.
+  if [ "$budget" = 0 ]; then curl_limit=1; fi
+  set -- "$@" --globoff --max-filesize "$curl_limit" -o "$file" -- "$url"
+  case "$(uname -s)" in
+    Linux|Darwin) python3 "$helper" curl-with-limit "$budget" "$@" ;;
+    *) curl "$@" ;;
+  esac
+)
+
+download_size() ( # FILE BUDGET
+  bytes=$(wc -c < "$1") || exit 1
+  [ "$bytes" -le "$2" ] || exit 1
+  printf '%s\n' "$bytes"
+)
+
+fetch() { # URL OUT
+  (
+    set -f
+    # shellcheck disable=SC2086
+    limited_curl "$FEED_HELPER" "$base_remaining" "$2" "$1" $CURL_OPTS
+  ) || {
+    curl_status=$?
+    log "ошибка загрузки базового списка (curl $curl_status, остаток бюджета $base_remaining байт)"
+    return 1
+  }
+  if ! received=$(download_size "$2" "$base_remaining"); then
+    log "ответ не уложился в остаток бюджета базовых списков ($base_remaining байт)"
+    return 1
+  fi
+  base_remaining=$((base_remaining - received))
 }
 
 normalize_geoip() {
@@ -196,10 +235,15 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
   out=$1
   family=$2
   shift 2
+  available=$base_remaining
+  raw_geoip=$WORK/geoip-download
   for u in "$@"; do
-    if fetch "$u" "$WORK/geoip-download" && normalize_geoip "$family" "$WORK/geoip-download" > "$out" && [ -s "$out" ]; then
+    if fetch "$u" "$raw_geoip" && normalize_geoip "$family" "$raw_geoip" > "$out" && [ -s "$out" ]; then
+      rm -f -- "$raw_geoip" || return 1
       return 0
     fi
+    rm -f -- "$raw_geoip" || return 1
+    base_remaining=$available
     log "источник GeoIP IPv$family недоступен или вернул некорректный список: $u"
   done
   return 1
@@ -301,9 +345,6 @@ fetch_threat_url() ( # fetch_threat_url URL OUT REMAINING
   url=$1
   file=$2
   budget=$3
-  curl_limit=$budget
-  # Для пустого остатка curl с лимитом 0 отключил бы ограничение.
-  if [ "$budget" = 0 ]; then curl_limit=1; fi
   if [ -n "$THREAT_CURL_OPTS" ]; then
     set -f
     # shellcheck disable=SC2086
@@ -318,11 +359,7 @@ fetch_threat_url() ( # fetch_threat_url URL OUT REMAINING
   if [ -n "$THREAT_TOKEN_FILE" ]; then
     set -- "$@" -K "$WORK/threat-curl.cfg"
   fi
-  set -- "$@" --max-filesize "$curl_limit" --cacert "$WORK/threat-ca.pem" "$url" -o "$file"
-  case "$(uname -s)" in
-    Linux|Darwin) python3 "$THREAT_HELPER" curl-with-limit "$budget" "$@" ;;
-    *) curl "$@" ;;
-  esac
+  limited_curl "$THREAT_HELPER" "$budget" "$file" "$url" "$@" --cacert "$WORK/threat-ca.pem"
 )
 
 update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
@@ -375,7 +412,7 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
       dl_ok=0
       break
     fi
-    if ! received=$(wc -c < "$dl_file") || ! [ "$received" -le "$remaining" ]; then
+    if ! received=$(download_size "$dl_file" "$remaining"); then
       log "ПРЕДУПРЕЖДЕНИЕ: не удалось уложиться в лимит загрузки TI-фида $name, источник №$idx"
       rm -f -- "$dl_file"
       dl_ok=0
@@ -408,16 +445,17 @@ fetch "$DLC_URL" "$WORK/dlc.tgz" || die "не удалось скачать $DLC
 python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
   "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt" \
   || die "не удалось обработать архив domain-list-community"
+rm -f -- "$WORK/dlc.tgz"
 
 info "загрузка AdGuard DNS filter"
 fetch "$ADGUARD_URL" "$WORK/adguard.txt" || die "не удалось скачать $ADGUARD_URL"
 awk -f "$WORK/adguard.awk" "$WORK/adguard.txt" > "$WORK/ads-adguard.txt"
+rm -f -- "$WORK/adguard.txt"
 : > "$WORK/ads-extra.txt"
-i=0
 for u in $EXTRA_ADS_URLS; do
-  i=$((i + 1))
-  fetch "$u" "$WORK/extra-$i.txt" || die "не удалось скачать $u"
-  awk -f "$WORK/adguard.awk" "$WORK/extra-$i.txt" >> "$WORK/ads-extra.txt"
+  fetch "$u" "$WORK/extra-ad.txt" || die "не удалось скачать $u"
+  awk -f "$WORK/adguard.awk" "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt"
+  rm -f -- "$WORK/extra-ad.txt"
 done
 sort -u "$WORK/ads-dlc.txt" "$WORK/ads-adguard.txt" "$WORK/ads-extra.txt" > "$WORK/ads-domains.txt"
 

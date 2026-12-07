@@ -67,7 +67,10 @@ case "$url" in
     dd if="$FIXTURE_DIR/$name" of="$out" bs=1 2>/dev/null
     ;;
   *)
-    cp "$url" "$out"
+    if [ -n "${BASE_CURL_TRACE:-}" ]; then
+      printf '%s\n' "$max_filesize" > "$BASE_CURL_TRACE/${url##*/}"
+    fi
+    dd if="$url" of="$out" bs=1024 2>/dev/null
     ;;
 esac
 SH
@@ -140,7 +143,7 @@ chmod +x "$WORK/bin/"*
 export PATH="$WORK/bin:$PATH" RESTART_CMD=restart-test CHECK_PORT=15553
 export DLC_URL="$WORK/dlc.tgz" ADGUARD_URL="$WORK/adguard" EXTRA_ADS_URLS="$WORK/extra-ads" GEOIP_RU_V4_URLS="$WORK/geo4"
 export GEOIP_RU_V6_URLS="$WORK/geo6-wrong-family $WORK/geo6"
-export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=--
+export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=-fsS
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
 cp "$ROOT/vm/flatten-dlc.py" "$ROOT/vm/threat-feeds.py" "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/"
 export MOSDNS_DIR="$WORK/config with spaces" MOSDNS_UPDATE_CONF=/dev/null MOSDNS_LIB="$WORK/common.sh"
@@ -162,6 +165,44 @@ unchanged() {
     [ ! -e "$MOSDNS_DIR/lists/ads-domains.txt" ] &&
     grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
 }
+
+# Все источники по отдельности укладываются в бюджет, но вместе превышают
+# его. Подставной curl записывает ответ, не применяя --max-filesize.
+check_base_budget() {
+  local MOSDNS_DIR="$WORK/base-budget-config" BASE_CURL_TRACE="$WORK/base-trace"
+  local dlc_bytes adguard_bytes extra_bytes second_bytes limit geo4_bytes geo6_bytes exact
+  export MOSDNS_DIR BASE_CURL_TRACE
+  prepare
+  mkdir "$BASE_CURL_TRACE"
+  printf 'second-ad.example\n' > "$WORK/second-extra-ads"
+  dlc_bytes=$(wc -c < "$DLC_URL")
+  adguard_bytes=$(wc -c < "$ADGUARD_URL")
+  extra_bytes=$(wc -c < "$EXTRA_ADS_URLS")
+  second_bytes=$(wc -c < "$WORK/second-extra-ads")
+  limit=$((dlc_bytes + adguard_bytes + extra_bytes + second_bytes - 1))
+  if BASE_MAX_BYTES=$limit EXTRA_ADS_URLS="$EXTRA_ADS_URLS $WORK/second-extra-ads" \
+    CURL_OPTS='-fsS --max-filesize 9999' updater > "$WORK/base-limit.log" 2>&1; then
+    printf 'Превышение суммарного лимита базовых списков не остановило обновление.\n' >&2
+    exit 1
+  fi
+  grep -Fxq "$limit" "$BASE_CURL_TRACE/dlc.tgz"
+  grep -Fxq "$((limit - dlc_bytes))" "$BASE_CURL_TRACE/adguard"
+  grep -Fxq "$((second_bytes - 1))" "$BASE_CURL_TRACE/second-extra-ads"
+  [ ! -e "$BASE_CURL_TRACE/geo4" ]
+  unchanged
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+  [ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+
+  geo4_bytes=$(wc -c < "$WORK/geo4")
+  geo6_bytes=$(wc -c < "$WORK/geo6")
+  exact=$((dlc_bytes + adguard_bytes + extra_bytes + geo4_bytes + geo6_bytes))
+  BASE_MAX_BYTES="0$exact" updater
+  grep -Fxq "$geo6_bytes" "$BASE_CURL_TRACE/geo6-wrong-family"
+  grep -Fxq "$geo6_bytes" "$BASE_CURL_TRACE/geo6"
+  grep -Fxq '2001:db8::/32' "$MOSDNS_DIR/lists/geoip-ru.txt"
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+}
+check_base_budget
 
 if [ ! -e "$WORK/bin/flock" ]; then
   export CHECK_STARTUP_LOCK=1
