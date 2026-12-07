@@ -3,10 +3,13 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 func lockDir(dir string) (func(), error) {
@@ -51,6 +54,24 @@ func lockFile(path string, operation int) (func(), error) {
 
 func tryPublicationLock(path string) (*os.File, error) {
 	return flockFile(path, syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func waitForStartup(ctx context.Context, path string) (*os.File, error) {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		file, err := tryPublicationLock(path)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return file, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("mosdns ещё загружает конфигурацию (%s): %w", path, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func flockFile(path string, operation int) (*os.File, error) {

@@ -32,6 +32,7 @@ case "$interval" in
   *[!0-9]*) die "UPDATE_LISTS_INTERVAL должен быть числом секунд" ;;
 esac
 
+lock_startup || die "не удалось получить блокировку запуска"
 recover_kit_before_start
 /usr/local/sbin/mosdns-apply-params
 
@@ -40,6 +41,7 @@ if [ -e /etc/mosdns/state ] && [ ! -L /etc/mosdns/state ]; then
 fi
 ln -sfn /var/lib/mosdns /etc/mosdns/state
 /usr/local/sbin/mosdns-ctl gen-ptr
+unlock_startup
 
 pidfile=${MOSDNS_PIDFILE:-/run/mosdns/mosdns.pid}
 runtime_config_dir=$(mktemp -d "$(dirname -- "$pidfile")/.mosdns-config.XXXXXX")
@@ -120,13 +122,15 @@ fi
 printf '%s\n' "mosdns: uid $(id -u), API только 127.0.0.1:9099" >&2
 
 while :; do
+  lock_startup || die "не удалось получить блокировку запуска"
   recover_kit_before_start
   recover_lists_before_start
   cp "$MOSDNS_DIR/config.yaml" "$runtime_config"
   mosdns_api_loopback "$runtime_config" || die 'API mosdns должен слушать только 127.0.0.1:9099'
   python3 -B /usr/local/lib/mosdns/prepare-cache.py "$MOSDNS_DIR" "$runtime_config"
-  "$MOSDNS_BIN" start -c "$runtime_config" -d "$MOSDNS_DIR" &
+  python3 -B /usr/local/lib/mosdns/start-mosdns.py "$MOSDNS_BIN" "$MOSDNS_DIR" "$runtime_config" &
   child=$!
+  unlock_startup
   printf '%s\n' "$child" > "$pidfile.tmp"
   mv -f "$pidfile.tmp" "$pidfile"
   wait "$child" || true

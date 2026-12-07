@@ -22,6 +22,7 @@ type Pending struct {
 	dir     string
 	path    string
 	lock    *os.File
+	startup *os.File
 	token   string
 	backups map[string]string
 }
@@ -42,6 +43,11 @@ func PublishPending(ctx context.Context, dir, path string, backups map[string]st
 		return ctx, nil, err
 	}
 	pending.lock = file
+	pending.startup, err = tryPublicationLock(filepath.Join(dir, ".startup.flock"))
+	if err != nil {
+		pending.Close()
+		return ctx, nil, fmt.Errorf("не удалось получить блокировку запуска mosdns: %w", err)
+	}
 	pending.token = rand.Text()
 	if err := pending.publish(ctx, dir); err != nil {
 		pending.Close()
@@ -110,8 +116,17 @@ func (p *Pending) publish(ctx context.Context, dir string) error {
 
 // Close освобождает блокировку. Незавершённый снимок остаётся доступен восстановлению.
 func (p *Pending) Close() {
+	p.AllowStartup()
 	if p.lock != nil {
 		_ = p.lock.Close()
+	}
+}
+
+// AllowStartup закрывает блокировку записи файлов. Снимок всё ещё защищён от других публикаций.
+func (p *Pending) AllowStartup() {
+	if p.startup != nil {
+		_ = p.startup.Close()
+		p.startup = nil
 	}
 }
 
@@ -145,8 +160,15 @@ func (p *Pending) retire() error {
 }
 
 // Restore закрывает разрешение на запуск mosdns, прежде чем восстанавливать файлы.
-func (p *Pending) Restore() error {
+func (p *Pending) Restore(ctx context.Context) error {
 	if p.path != "" {
+		if p.startup == nil {
+			startup, err := waitForStartup(context.WithoutCancel(ctx), filepath.Join(p.dir, ".startup.flock"))
+			if err != nil {
+				return err
+			}
+			defer startup.Close()
+		}
 		for _, name := range []string{".accepted", ".restart-ready"} {
 			if err := os.Remove(filepath.Join(p.path, name)); err != nil && !os.IsNotExist(err) {
 				return err

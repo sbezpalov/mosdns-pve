@@ -187,6 +187,10 @@ if [ ! -r "$cache_helper" ] && grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.
     -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
   die "в источнике отсутствует обязательный файл: $cache_helper"
 fi
+startup_helper="$SRC/vm/start-mosdns.py"
+if [ ! -r "$startup_helper" ] && grep -Fq 'start-mosdns.py' "$SRC/vm/mosdns-ctl.sh"; then
+  die "нет помощника запуска start-mosdns.py в комплекте"
+fi
 
 # ---------------------------------------------------------------- подготовка config.yaml
 read_listeners() {
@@ -336,6 +340,9 @@ add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/co
 if [ -r "$cache_helper" ]; then
   add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
+if [ -r "$startup_helper" ]; then
+  add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
+fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys
 add_plan always 0644 "$SRC/vm/inco-enterprise-ca.pem"        "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" sys
@@ -451,6 +458,7 @@ if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; t
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
 
+lock_startup || die "не удалось получить блокировку запуска"
 publishing=1
 mv -fT "$backup_stage" "$kit_pending"
 backup_stage=

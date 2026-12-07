@@ -44,7 +44,7 @@ func (c Command) CheckRecovery(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("обновите комплект mosdns-pve для восстановления записей MCP: %w", err)
 	}
-	if strings.TrimSpace(out) != "1" {
+	if strings.TrimSpace(out) != "2" {
 		return fmt.Errorf("обновите комплект mosdns-pve для восстановления записей MCP: неизвестная версия протокола %q", strings.TrimSpace(out))
 	}
 	return nil

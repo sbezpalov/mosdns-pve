@@ -145,6 +145,7 @@ upgrade --from "$ROOT"
 cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "mosdns-ctl не обновлён"
 cmp -s "$ROOT/update-lists.sh" "$MOSDNS_SBIN_DIR/mosdns-update-lists" || fail "mosdns-update-lists не обновлён"
 cmp -s "$ROOT/vm/prepare-cache.py" "$MOSDNS_LIB_DIR/prepare-cache.py" || fail "prepare-cache.py не установлен"
+cmp -s "$ROOT/vm/start-mosdns.py" "$MOSDNS_LIB_DIR/start-mosdns.py" || fail "start-mosdns.py не установлен"
 cmp -s "$ROOT/vm/threat-feeds.py" "$MOSDNS_LIB_DIR/threat-feeds.py" || fail "threat-feeds.py не добавлен"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "inco-enterprise-ca.pem не добавлен"
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "mosdns-upgrade не установлен"
@@ -230,6 +231,12 @@ mkdir -p "$WORK/archive-stage/mosdns-pve-main"
 cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" \
   "$WORK/archive-stage/mosdns-pve-main/"
 staged_vm="$WORK/archive-stage/mosdns-pve-main/vm"
+rm -f -- "$staged_vm/start-mosdns.py"
+if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missing-startup-helper.log" 2>&1; then
+  fail "принят комплект без обязательного помощника запуска"
+fi
+grep -Fq 'start-mosdns.py' "$WORK/missing-startup-helper.log" || fail "нет диагностики отсутствующего помощника запуска"
+cp "$ROOT/vm/start-mosdns.py" "$staged_vm/"
 rm -f -- "$staged_vm/prepare-cache.py"
 if upgrade --from "$WORK/archive-stage/mosdns-pve-main" --dry-run > "$WORK/missing-cache-helper.log" 2>&1; then
   fail "принят комплект со службой OpenRC без нужного ей скрипта"

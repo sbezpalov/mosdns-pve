@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,4 +34,8 @@ func tryMaintenanceLock(path string) (func(), error) {
 
 func tryPublicationLock(path string) (*os.File, error) {
 	return nil, fmt.Errorf("файловая блокировка публикации %s требует Unix", path)
+}
+
+func waitForStartup(_ context.Context, path string) (*os.File, error) {
+	return tryPublicationLock(path)
 }

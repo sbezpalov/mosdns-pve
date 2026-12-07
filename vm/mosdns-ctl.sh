@@ -81,7 +81,7 @@ check_conf() (
     return 0
   fi
   return 1
-) 3>&- 6>&- 9>&-
+) 3>&- 5>&- 6>&- 9>&-
 
 switch_aaaa() {
   case "${1:-}" in
@@ -123,19 +123,15 @@ switch_querylog() {
   esac
 }
 
-restart_service() {
-  # shellcheck disable=SC2086
-  $RESTART_CMD 9>&-
-}
-
 restart_checked() {
   check_conf || die "конфигурация не прошла проверку, сервис не перезапущен"
+  lock_startup || die "не удалось получить блокировку запуска"
   gen_ptr 3>&-
   if [ "${1:-}" = switch ]; then
     : > "$kit_pending/.restart"
     restart_pending_kit || die "ошибка перезапуска"
   else
-    restart_service || die "ошибка перезапуска"
+    restart_with_cmd || die "ошибка перезапуска"
   fi
   wait_for_config_dns 10 || die "служба не подтвердила готовность после перезапуска"
 }
@@ -151,14 +147,15 @@ lock_mcp_operation() {
 
 check_mcp_recovery() {
   command -v mcp_commit_completed >/dev/null || die "установите обновлённый common.sh"
+  [ -r /usr/local/lib/mosdns/start-mosdns.py ] || die "не установлен помощник запуска mosdns"
   if [ -x "$openrc_runtime/mosdns-ctl" ]; then
     version=$(MOSDNS_LIB="$openrc_runtime/common.sh" "$openrc_runtime/mosdns-ctl" mcp-recovery-version) ||
       die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
-    [ "$version" = 1 ] || die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
+    [ "$version" = 2 ] || die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
   elif rc-service "$SERVICE" status >/dev/null 2>&1; then
     die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
   fi
-  printf '1\n'
+  printf '2\n'
 }
 
 publish_openrc_config() (
@@ -178,12 +175,14 @@ publish_restored_openrc_config() {
 }
 
 prepare_openrc() (
+  lock_startup || die "не удалось получить блокировку запуска"
   stage=$(mktemp -d "$openrc_runtime/.launcher.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   # Откат комплекта может заменить установленные скрипты уже работающей службы.
   cp /usr/local/sbin/mosdns-ctl /usr/local/lib/mosdns/common.sh "$stage/"
+  cp /usr/local/lib/mosdns/start-mosdns.py "$stage/"
   chmod 0700 "$stage/mosdns-ctl"
-  chmod 0600 "$stage/common.sh"
+  chmod 0600 "$stage/common.sh" "$stage/start-mosdns.py"
   if [ -r /usr/local/lib/mosdns/prepare-cache.py ]; then
     cp /usr/local/lib/mosdns/prepare-cache.py "$stage/"
     chmod 0600 "$stage/prepare-cache.py"
@@ -193,7 +192,7 @@ prepare_openrc() (
   recover_kit_before_start publish_restored_openrc_config
   recover_lists_before_start
   publish_openrc_config
-  for file in mosdns-ctl common.sh; do
+  for file in mosdns-ctl common.sh start-mosdns.py; do
     mv -fT "$stage/$file" "$openrc_runtime/$file"
   done
   if [ -f "$stage/prepare-cache.py" ]; then
@@ -204,6 +203,7 @@ prepare_openrc() (
 )
 
 run_openrc() {
+  lock_startup || die "не удалось получить блокировку запуска"
   recover_binary_before_start
   # Без отката комплекта сохраняем конфигурацию, принятую при штатном запуске.
   recover_kit_before_start publish_restored_openrc_config
@@ -231,19 +231,7 @@ run_openrc() {
     rm -f -- "$MOSDNS_DIR/state/public-cache.dump" "$MOSDNS_DIR/state/cache-routes.sha256"
   fi
 
-  # После подготовки OpenRC наблюдает тот же PID, уже без прав root.
-  exec python3 -B - "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml" <<'PY'
-import os
-import pwd
-import sys
-
-binary, directory, config = sys.argv[1:]
-account = pwd.getpwnam("mosdns")
-os.initgroups(account.pw_name, account.pw_gid)
-os.setgid(account.pw_gid)
-os.setuid(account.pw_uid)
-os.execv(binary, [binary, "start", "-c", config, "-d", directory])
-PY
+  exec python3 -B "$openrc_runtime/start-mosdns.py" "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml"
 }
 
 # Снимок файлов, которые меняет переключатель (и производного PTR).
@@ -253,6 +241,7 @@ apply_switch() (
   shift 2
   lock_maintenance "$MAINTENANCE_LOCK"
   try_lock_kit_publication || die "не удалось получить блокировку переключения"
+  lock_startup || die "не удалось получить блокировку запуска"
   backup=$(mktemp -d "$pending_root/.mosdns-ctl.XXXXXX")
   publishing=0
   # shellcheck disable=SC2329  # Вызывается обработчиком EXIT.
@@ -303,11 +292,12 @@ case "$cmd" in
   check) lock_maintenance "$MAINTENANCE_LOCK"; check_conf ;;
   mcp-recovery-version)
     command -v mcp_commit_completed >/dev/null || die "установите обновлённый common.sh"
-    printf '1\n' ;;
+    [ -r "$openrc_runtime/start-mosdns.py" ] || die "не установлен помощник запуска mosdns"
+    printf '2\n' ;;
   mcp-recovery-check) check_mcp_recovery ;;
   mcp-check) lock_mcp_operation; check_conf ;;
   mcp-reload) lock_mcp_operation; restart_checked switch ;;
-  gen-ptr) gen_ptr ;;
+  gen-ptr) lock_startup || die "не удалось получить блокировку запуска"; gen_ptr ;;
   openrc-prepare) prepare_openrc ;;
   openrc-run) run_openrc ;;
   reload) lock_maintenance "$MAINTENANCE_LOCK"; restart_checked ;;

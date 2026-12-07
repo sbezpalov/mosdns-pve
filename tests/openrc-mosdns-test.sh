@@ -44,6 +44,45 @@ cmp "$config" /run/mosdns/config.yaml
 [ "$(stat -c '%a %U:%G' /run/mosdns)" = '750 root:mosdns' ]
 [ "$(stat -c '%a %U:%G' /run/mosdns/config.yaml)" = '640 root:mosdns' ]
 
+# Первый include уже читается самим mosdns, но остальные файлы ещё не загружены.
+mkfifo -m 0644 /tmp/openrc-input.fifo
+cat > /tmp/openrc-input.yaml <<'YAML'
+plugins:
+  - type: ip_set
+    args:
+      files: ["/tmp/openrc-input.fifo"]
+YAML
+awk '{ print } /^include:$/ { print "  - /tmp/openrc-input.yaml" }' "$config" > /run/mosdns/config.yaml
+kill -TERM "$pid_before"
+python3 -B - <<'PY'
+import errno
+import os
+import subprocess
+import time
+
+for attempt in range(100):
+    try:
+        writer = os.open("/tmp/openrc-input.fifo", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
+        time.sleep(0.1)
+    else:
+        break
+else:
+    raise SystemExit("mosdns не дошёл до чтения первого include")
+
+with os.fdopen(writer, "wb") as stream:
+    result = subprocess.run(["flock", "-n", "/etc/mosdns/.startup.flock", "true"])
+    if result.returncode == 0:
+        raise SystemExit("запись разрешена до завершения чтения конфигурации mosdns")
+    stream.write(b"127.0.0.1/32\n")
+PY
+wait_for_service "$pid_before"
+flock -w 5 /etc/mosdns/.startup.flock true
+cp "$config" /run/mosdns/config.yaml
+pid_before=$pid
+
 # Проверяем отказ на другом loopback-порту, не открывая API в сеть.
 sed -i -e '/^api:$/c api: {http: "127.0.0.1:9199"}' -e '/^  http:/d' "$config"
 if rc-service -D mosdns restart > /tmp/openrc-preflight.log 2>&1; then

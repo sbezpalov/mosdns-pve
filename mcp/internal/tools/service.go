@@ -415,6 +415,7 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 		return ChangeResult{}, err
 	}
 	defer pending.Close()
+	pending.AllowStartup()
 	if err := s.reloadAndSave(ctx, pending); err != nil {
 		if snapshotErr != nil {
 			err = fmt.Errorf("%w; не удалось восстановить рабочий снимок: %w", err, snapshotErr)
@@ -601,6 +602,7 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 		result.Message = "файлы записаны, mosdns-ctl check прошёл; служба не перезагружалась"
 		return result, nil
 	}
+	pending.AllowStartup()
 	if err := s.reloadAndSave(ctx, pending); err != nil {
 		restored, rollbackErr := s.rollbackPending(ctx, pending, true, err)
 		result.Applied = !restored
@@ -613,10 +615,11 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 }
 
 func (s *Service) rollbackPending(ctx context.Context, pending *runtime.Pending, reload bool, cause error) (bool, error) {
-	if err := pending.Restore(); err != nil {
+	if err := pending.Restore(ctx); err != nil {
 		return false, fmt.Errorf("%w; откат не удался: %w", cause, err)
 	}
 	if reload {
+		pending.AllowStartup()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		if err := s.reloadVerified(ctx); err != nil {

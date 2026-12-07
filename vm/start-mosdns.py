@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Run mosdns with the startup lock held until its configuration has been read."""
+
+import errno
+import json
+import os
+import pwd
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+STARTUP_FD = 5
+STARTUP_TIMEOUT = 30
+
+
+def wait_for_load(pidfd, fifo):
+    process = select.poll()
+    process.register(pidfd, select.POLLIN)
+    deadline = time.monotonic() + STARTUP_TIMEOUT
+    while time.monotonic() < deadline:
+        if process.poll(0):
+            return
+        try:
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            process.poll(25)
+            continue
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"127.0.0.1/32\n")
+        return
+    raise TimeoutError("mosdns не завершил чтение конфигурации")
+
+
+def hold_lock(pidfd, fifo, stage):
+    try:
+        wait_for_load(pidfd, fifo)
+    except OSError as error:
+        print(f"ОШИБКА: {error}", file=sys.stderr)
+        # Если чтение не завершилось, освобождаем блокировку только после остановки процесса.
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            print(f"ОШИБКА: не удалось остановить mosdns: {error}", file=sys.stderr)
+        process = select.poll()
+        process.register(pidfd, select.POLLIN)
+        process.poll()
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        os.close(STARTUP_FD)
+        os._exit(0)
+
+
+def start(binary, directory, config):
+    os.fstat(STARTUP_FD)
+    config = config.absolute()
+    account = pwd.getpwnam("mosdns") if os.geteuid() == 0 else None
+    stage = Path(tempfile.mkdtemp(prefix=".startup.", dir=config.parent))
+    try:
+        runtime_config = stage / "config.json"
+        subprocess.run(
+            [binary, "config", "conv", "-i", config, "-o", runtime_config],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+        data = json.loads(runtime_config.read_text(encoding="utf-8"))
+        api = data.get("api")
+        if not isinstance(api, dict) or api.get("http") != "127.0.0.1:9099":
+            raise ValueError("API mosdns должен слушать только 127.0.0.1:9099")
+        fifo = stage / "loaded"
+        os.mkfifo(fifo, 0o640)
+        # mosdns читает include до корневого списка plugins и загружает plugins по порядку.
+        data["plugins"] = (data.get("plugins") or []) + [
+            {"type": "ip_set", "args": {"files": [str(fifo)]}},
+        ]
+        runtime_config.write_text(json.dumps(data), encoding="utf-8")
+        runtime_config.chmod(0o640)
+        if account:
+            for path in (stage, runtime_config, fifo):
+                os.chown(path, 0, account.pw_gid)
+            stage.chmod(0o750)
+            fifo.chmod(0o640)
+        pidfd = os.pidfd_open(os.getpid())
+        # После exec mosdns не ждёт наших детей. Промежуточный процесс завершается до exec.
+        starter = os.fork()
+        if starter == 0:
+            try:
+                if os.fork() == 0:
+                    hold_lock(pidfd, fifo, stage)
+            except OSError:
+                os._exit(1)
+            os._exit(0)
+        _, status = os.waitpid(starter, 0)
+        if status != 0:
+            raise OSError("не удалось запустить ожидание загрузки конфигурации")
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+    # OpenRC и tini по-прежнему отслеживают исходный PID, который становится mosdns.
+    os.close(pidfd)
+    os.close(STARTUP_FD)
+    if account:
+        os.initgroups(account.pw_name, account.pw_gid)
+        os.setgid(account.pw_gid)
+        os.setuid(account.pw_uid)
+    os.execv(binary, [binary, "start", "-c", runtime_config, "-d", directory])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        raise SystemExit(f"Использование: {sys.argv[0]} БИНАРНИК КАТАЛОГ CONFIG_YAML")
+    try:
+        start(sys.argv[1], sys.argv[2], Path(sys.argv[3]))
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        raise SystemExit(f"ОШИБКА: не удалось запустить mosdns: {error}") from None

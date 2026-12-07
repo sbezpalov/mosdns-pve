@@ -90,9 +90,7 @@ restart_attempted=0
 restart_service() {
   # Разрешаем запуск только после полной подмены или восстановления всех файлов.
   : > "$PENDING/.restart-ready" || return 1
-  # OpenRC и процесс службы не должны унаследовать блокировку.
-  # shellcheck disable=SC2086
-  $RESTART_CMD 8>&- 9>&-
+  restart_with_cmd
 }
 
 rollback_list_update() {
@@ -461,6 +459,7 @@ for f in $mosdns_list_names; do
   chmod 0644 "$WORK/$f.txt"
 done
 
+lock_startup || die "не удалось получить блокировку запуска"
 publishing=1
 mv -fT "$WORK/previous" "$PENDING"
 for f in $mosdns_list_names; do

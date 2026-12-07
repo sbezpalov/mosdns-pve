@@ -44,6 +44,26 @@ try_lock_kit_publication() {
   flock -n -E 75 6
 }
 
+# Блокировка чтения конфигурации остаётся у стартующего mosdns до загрузки входных файлов.
+lock_startup() {
+  mkdir -p -- "$MOSDNS_DIR" || return 1
+  if [ ! "$MOSDNS_DIR/.startup.flock" -ef /proc/self/fd/5 ]; then
+    exec 5>>"$MOSDNS_DIR/.startup.flock" || return 1
+  fi
+  flock -w 35 5 || die "mosdns ещё загружает конфигурацию ($MOSDNS_DIR/.startup.flock)"
+}
+
+unlock_startup() {
+  exec 5>&-
+}
+
+restart_with_cmd() {
+  unlock_startup
+  # Потомки OpenRC не должны удерживать блокировки обслуживающего процесса.
+  # shellcheck disable=SC2086
+  $RESTART_CMD 3>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+}
+
 # save_snapshot_file КАТАЛОГ НОМЕР ПУТЬ
 save_snapshot_file() {
   printf '%s' "$3" > "$1/path-$2" || return 1
@@ -55,6 +75,7 @@ save_snapshot_file() {
 }
 
 restore_pending_kit() (
+  lock_startup || exit 1
   [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] || exit 1
   rm -f -- "$kit_pending/.restart-ready" || exit 1
   IFS= read -r count < "$kit_pending/count" || exit 1
@@ -89,8 +110,7 @@ retire_pending_kit() (
 
 restart_pending_kit() {
   : > "$kit_pending/.restart-ready" || return 1
-  # shellcheck disable=SC2086
-  $RESTART_CMD 3>&- 6>&- 9>&-
+  restart_with_cmd
 }
 
 mcp_commit_completed() {
@@ -153,6 +173,7 @@ try_lock_binary_publication() {
 }
 
 restore_pending_binary() (
+  lock_startup || exit 1
   snapshot=$MOSDNS_BIN.pending
   [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || exit 1
   [ -f "$snapshot/previous" ] || [ -L "$snapshot/previous" ] || exit 1
@@ -198,6 +219,7 @@ try_lock_list_publication() {
 }
 
 restore_pending_lists() (
+  lock_startup || exit 1
   lists=$1
   snapshot="$lists/.pending"
   [ -d "$snapshot" ] && [ ! -L "$snapshot" ] || exit 1

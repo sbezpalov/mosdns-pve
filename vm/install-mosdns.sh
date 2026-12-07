@@ -61,8 +61,7 @@ restart_attempted=0
 
 restart_service() {
   : > "$pending/.restart-ready" || return 1
-  # shellcheck disable=SC2086
-  $RESTART_CMD 7>&- 9>&-
+  restart_with_cmd
 }
 
 rollback_binary() {
@@ -202,8 +201,11 @@ if [ -x "$MOSDNS_BIN" ]; then
   mkdir "$stage/snapshot"
   cp -pP "$MOSDNS_BIN" "$stage/snapshot/previous"
   if [ "$restart_running" -eq 1 ]; then : > "$stage/snapshot/.restart"; fi
+  lock_startup || die "не удалось получить блокировку запуска"
   published=1
   mv -fT "$stage/snapshot" "$pending"
+else
+  lock_startup || die "не удалось получить блокировку запуска"
 fi
 mv -fT "$stage/candidate" "$MOSDNS_BIN"
 
