@@ -152,10 +152,11 @@ def api_get(port, route):
 
 
 @contextlib.contextmanager
-def router(binary, tree, *, ports=None, ready_rcode=3):
+def router(binary, tree, *, ports=None, ready_rcode=3, config=None):
     reservation = reserve_router_ports() if ports is None else contextlib.nullcontext(ports)
     with reservation as (port, api):
-        config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+        if config is None:
+            config = (ROOT / "config.yaml").read_text(encoding="utf-8")
         dns_listener = 'listen: "0.0.0.0:53"'
         api_listener = 'http: "127.0.0.1:9099"'
         if config.count(dns_listener) != 2 or config.count(api_listener) != 1:
@@ -396,6 +397,50 @@ class RoutingTest(unittest.TestCase):
             with router(self.binary, tree, ports=(port, api)):
                 response = query(port, "ru.test")
                 self.assertEqual((response, self.cache_hits(api)), ((0, ["203.0.113.28"]), 0))
+
+    def test_custom_route_lists_invalidate_persisted_cache(self):
+        default = (ROOT / "config.yaml").read_text(encoding="utf-8")
+        custom_domains = default.replace(
+            "        - extra-ru.txt\n", "      sets: [extra_local_domains]\n",
+        ).replace("seq_public_resolve", "custom_public_resolver")
+        custom_geoip = default.replace("        - lists/geoip-ru.txt\n", '        - "geo custom.txt"\n')
+        inline_geoip = default.replace("resp_ip $geoip_ru", "resp_ip &extra-geo.txt")
+        jump_config = re.sub(
+            r"(  - tag: seq_public_resolve\n    type: sequence\n    args:\n).*?(\n  # ---------- главная цепочка)",
+            r"\g<1>      - exec: $cache_main\n      - matches: has_resp\n"
+            r"        exec: accept\n      - exec: return\n\g<2>", default, flags=re.DOTALL,
+        ).replace(
+            "      - exec: $seq_public_resolve\n",
+            "      - exec: jump seq_public_resolve\n"
+            "      - matches: qname &jump-domains.txt\n        exec: $forward_local\n"
+            '      - matches: "!has_resp"\n        exec: $forward_foreign\n',
+        )
+
+        for config, relative, name, rule, before, after in (
+            (custom_domains, "local domains.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+            (custom_geoip, "geo custom.txt", "geo.test", "198.18.0.0/15\n", "198.18.0.20", "192.0.2.30"),
+            (inline_geoip, "extra-geo.txt", "geo.test", "198.18.0.0/15\n", "198.18.0.20", "192.0.2.30"),
+            (jump_config, "jump-domains.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+        ):
+            with self.subTest(file=relative), self.restart_fixture() as tree:
+                local_config = tree / "conf.d/forward-local.yaml"
+                with local_config.open("a", encoding="utf-8") as stream:
+                    stream.write(
+                        '  - tag: extra_local_domains\n    type: domain_set\n    args: {files: ["local domains.txt"]}\n'
+                    )
+                (tree / "local domains.txt").touch()
+                rules = tree / relative
+                rules.write_text("", encoding="utf-8")
+                with router(self.binary, tree, config=config) as (port, api):
+                    self.assertEqual(query(port, name), (0, [before]))
+                    dump = api_get(api, "/plugins/cache_main/dump")
+                (tree / CACHE_DUMP).write_bytes(dump)
+                rules.write_text(rule, encoding="utf-8")
+                with router(self.binary, tree, ports=(port, api), config=config):
+                    response = query(port, name)
+                    self.assertEqual((response, self.cache_hits(api)), ((0, [after]), 0))
 
     def test_cache_uses_checked_config_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary:

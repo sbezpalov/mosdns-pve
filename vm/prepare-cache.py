@@ -4,27 +4,42 @@
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 
-ROUTING_FILES = (
-    "bogus-ips.txt",
-    "extra-ru.txt",
-    "lists/ru-domains.txt",
-    "lists/geoip-ru.txt",
-)
+CACHE_DUMP = Path("state/public-cache.dump")
+FILE_MATCHERS = {"qname", "cname", "resp_ip", "client_ip", "ptr_ip"}
+
+
+def open_regular(path):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    stream = os.fdopen(os.open(path, flags), "rb")
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise ValueError("вход маршрутизации должен быть обычным файлом")
+    return stream
+
+
+def strings(value):
+    if isinstance(value, str):
+        return [value]
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("некорректный список строк конфигурации")
+    return value
 
 
 def hash_config_tree(digest, binary, config_dir, config_file, work, parents=()):
     path = config_file.resolve(strict=True)
     if path in parents or len(parents) > 8:
         raise ValueError("циклический или слишком глубокий include")
-    if not path.is_file():
-        raise ValueError("конфигурация должна быть обычным файлом")
-    contents = path.read_bytes()
+    with open_regular(path) as stream:
+        contents = stream.read()
     digest.update(b"config\0" + hashlib.sha256(contents).digest())
 
     # Use the same bytes for the fingerprint and native parsing. mosdns
@@ -38,25 +53,83 @@ def hash_config_tree(digest, binary, config_dir, config_file, work, parents=()):
     )
     config = json.loads(parsed.read_bytes())
     parsed.unlink()
-    includes = (config.get("include") or []) if isinstance(config, dict) else None
-    if not isinstance(includes, list) or not all(isinstance(path, str) and path for path in includes):
-        raise ValueError("некорректный список include")
-    for include in includes:
-        hash_config_tree(digest, binary, config_dir, config_dir / include, work, (*parents, path))
+    if not isinstance(config, dict):
+        raise ValueError("некорректная конфигурация")
+    for include in strings(config.get("include")):
+        yield from hash_config_tree(digest, binary, config_dir, config_dir / include, work, (*parents, path))
+    yield from config.get("plugins") or []
+
+
+def exec_reference(rule):
+    command, _, argument = rule.get("exec", "").strip().partition(" ")
+    if command.startswith("$"):
+        return "call", command[1:]
+    if command in {"jump", "goto"}:
+        return command, argument.strip()
+    return "", ""
+
+
+def routing_files(config_dir, plugins):
+    dump = (config_dir / CACHE_DUMP).resolve()
+    caches = {
+        tag for tag, plugin in plugins.items()
+        if plugin["type"] == "cache" and (config_dir / (plugin.get("args") or {}).get("dump_file", "")).resolve() == dump
+    }
+    sequences = {tag: plugin.get("args") or [] for tag, plugin in plugins.items() if plugin["type"] == "sequence"}
+    calls = {tag: [exec_reference(rule) for rule in rules] for tag, rules in sequences.items()}
+    pending = [tag for tag, edges in calls.items() if any(op == "call" and target in caches for op, target in edges)]
+    jump_callers = {}
+    for caller, edges in calls.items():
+        for op, target in edges:
+            if op == "jump":
+                jump_callers.setdefault(target, set()).add(caller)
+    visited = set()
+    files = set()
+    # The cache wraps the rest of its sequence. Follow the branches that can
+    # produce its response. A jump can return into the caller while a cache
+    # fill is still running; a direct plugin call has its own sequence walker.
+    while pending:
+        tag = pending.pop()
+        if tag in visited or tag not in plugins:
+            continue
+        visited.add(tag)
+        plugin = plugins[tag]
+        kind = plugin["type"]
+        args = plugin.get("args")
+        if kind == "sequence":
+            pending.extend(target for _, target in calls[tag] if target)
+            pending.extend(jump_callers.get(tag, ()))
+            for rule in sequences[tag]:
+                for match in strings(rule.get("matches")):
+                    matcher, _, value = match.strip().removeprefix("!").lstrip().partition(" ")
+                    if matcher.startswith("$"):
+                        pending.append(matcher[1:])
+                    elif matcher in FILE_MATCHERS:
+                        words = value.split()
+                        pending.extend(word[1:] for word in words if word.startswith("$"))
+                        files.update(word[1:] for word in words if word.startswith("&"))
+        elif kind == "fallback":
+            pending.extend((args["primary"], args["secondary"]))
+        elif kind in {"domain_set", "ip_set", "hosts", "arbitrary"}:
+            args = args or {}
+            files.update(strings(args.get("files")))
+            pending.extend(strings(args.get("sets")))
+    return sorted(files)
 
 
 def route_digest(config_dir, config_file, binary):
     digest = hashlib.sha256()
     with tempfile.TemporaryDirectory(prefix="mosdns-cache-config-") as work:
-        hash_config_tree(digest, binary, config_dir, config_file, Path(work))
-    for relative in ROUTING_FILES:
-        digest.update(relative.encode("ascii") + b"\0")
-        try:
-            contents = (config_dir / relative).read_bytes()
-        except FileNotFoundError:
-            digest.update(b"\0")
-        else:
-            digest.update(b"\1" + hashlib.sha256(contents).digest())
+        plugins = {
+            plugin["tag"]: plugin for plugin in hash_config_tree(digest, binary, config_dir, config_file, Path(work))
+            if plugin.get("tag")
+        }
+    for name in routing_files(config_dir, plugins):
+        checksum = hashlib.sha256()
+        with open_regular(config_dir / name) as stream:
+            for block in iter(lambda: stream.read(128 * 1024), b""):
+                checksum.update(block)
+        digest.update(b"file\0" + name.encode("utf-8") + b"\0" + checksum.digest())
     return (digest.hexdigest() + "\n").encode("ascii")
 
 
@@ -78,7 +151,7 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns"):
     stamp = state / "cache-routes.sha256"
     try:
         current = route_digest(config_dir, config_file or config_dir / "config.yaml", binary)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         print("Не удалось вычислить отпечаток маршрутизации DNS. Запуск с пустым кешем.", file=sys.stderr)
         current = None
     if current is not None and stamp.is_file() and not stamp.is_symlink():
@@ -90,7 +163,7 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns"):
             pass
 
     # Remove the old data before publishing the new digest.
-    cache = state / "public-cache.dump"
+    cache = config_dir / CACHE_DUMP
     if cache.is_symlink() or cache.is_file():
         cache.unlink(missing_ok=True)
         print("Сброшен сохранённый DNS-кэш для изменившейся маршрутизации.", file=sys.stderr)
