@@ -40,7 +40,7 @@ func Apply(ctx context.Context, dir string, check Checker, changes []Change) (ma
 	return ApplyLocked(ctx, dir, check, changes)
 }
 
-// ApplyLocked записывает файлы атомарно без повторного захвата блокировки каталога.
+// ApplyLocked готовит резервные копии до первой записи без повторного захвата блокировки.
 // Вызывающий обязан удерживать блокировку этого каталога.
 func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Change) (map[string]string, error) {
 	if check == nil {
@@ -65,29 +65,50 @@ func ApplyLocked(ctx context.Context, dir string, check Checker, changes []Chang
 
 	backups := make(map[string]string, len(changes))
 	for i, change := range changes {
-		path := resolved[i]
-		backup, err := store.Backup(dir, path)
+		if err := ctx.Err(); err != nil {
+			return backups, err
+		}
+		backup, err := store.Backup(dir, resolved[i])
 		if err != nil {
-			_ = Rollback(dir, backups)
 			return backups, err
 		}
 		backups[change.Rel] = backup
+	}
+
+	applied := make(map[string]string, len(changes))
+	for i, change := range changes {
+		if err := ctx.Err(); err != nil {
+			return backups, rollbackApplyError(dir, applied, err)
+		}
+		path := resolved[i]
 		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
-			_ = Rollback(dir, backups)
-			return backups, err
+			return backups, rollbackApplyError(dir, applied, err)
 		}
 		if err := store.WriteAtomic(path, ensureNewline(change.Data), store.FileMode(path)); err != nil {
-			_ = Rollback(dir, backups)
-			return backups, fmt.Errorf("%w; файлы возвращены из копии", err)
+			return backups, rollbackApplyError(dir, applied, err)
 		}
+		applied[change.Rel] = backups[change.Rel]
+	}
+	if err := ctx.Err(); err != nil {
+		return backups, rollbackApplyError(dir, applied, err)
 	}
 	if err := check.Check(ctx, dir); err != nil {
-		if rerr := Rollback(dir, backups); rerr != nil {
-			return backups, fmt.Errorf("%w; откат не удался: %v", err, rerr)
-		}
-		return backups, fmt.Errorf("%w; файлы возвращены из копии", err)
+		return backups, rollbackApplyError(dir, applied, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return backups, rollbackApplyError(dir, applied, err)
 	}
 	return backups, nil
+}
+
+func rollbackApplyError(dir string, applied map[string]string, cause error) error {
+	if len(applied) == 0 {
+		return cause
+	}
+	if err := Rollback(dir, applied); err != nil {
+		return fmt.Errorf("%w; откат не удался: %w", cause, err)
+	}
+	return fmt.Errorf("%w; файлы возвращены из копии", cause)
 }
 
 type ctlLockKey struct{}

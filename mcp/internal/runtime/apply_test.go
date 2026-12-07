@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,86 @@ func TestApplyRollsBackWhenCheckFails(t *testing.T) {
 	}
 	if string(got) != "dns.home.arpa  10.10.10.53\n" {
 		t.Fatalf("файл не откатился: %q", got)
+	}
+}
+
+func TestApplyDoesNotPublishBeforeAllBackupsAreReady(t *testing.T) {
+	dir := t.TempDir()
+	hosts := filepath.Join(dir, "hosts-home.txt")
+	if err := os.WriteFile(hosts, []byte("dns.home.arpa 10.10.10.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Open(hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Открытый исходный файл сохраняет его inode до проверки подмены.
+	defer original.Close()
+	info, err := original.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptr := "generated/ptr-home.txt"
+	if err := os.MkdirAll(filepath.Join(dir, ptr), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := checkFunc(func(context.Context, string) error {
+		t.Fatal("проверка запущена после ошибки резервного копирования")
+		return nil
+	})
+	_, err = Apply(context.Background(), dir, check, []Change{
+		{Rel: "hosts-home.txt", Data: []byte("dns.home.arpa 10.10.10.99\n")},
+		{Rel: ptr, Data: []byte("fixture PTR\n")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ptr-home.txt") {
+		t.Fatalf("ожидалась ошибка копирования PTR: %v", err)
+	}
+	after, err := os.Stat(hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info, after) {
+		t.Fatal("hosts-home.txt был подменён до готовности копии PTR")
+	}
+}
+
+func TestApplyRollsBackWhenCheckCompletesAfterCancellation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "extra-block.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	check := checkFunc(func(context.Context, string) error {
+		cancel()
+		return nil
+	})
+	_, err := Apply(ctx, dir, check, []Change{{Rel: "extra-block.txt", Data: []byte("ads.example\n")}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("отмена проверки потеряна: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("неудачная запись оставила новый файл: %v", err)
+	}
+}
+
+func TestApplyReportsFailedRollbackWithOriginalError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hosts-home.txt"), []byte("dns.home.arpa 10.10.10.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checkErr := errors.New("отказ проверки")
+	check := checkFunc(func(context.Context, string) error {
+		backups, err := filepath.Glob(filepath.Join(dir, ".mcp-backup", "hosts-home.txt.*"))
+		if err != nil || len(backups) != 1 {
+			t.Fatalf("не найдена копия для эмуляции сбоя: %v %v", backups, err)
+		}
+		if err := os.Remove(backups[0]); err != nil {
+			t.Fatal(err)
+		}
+		return checkErr
+	})
+	_, err := Apply(context.Background(), dir, check, []Change{{Rel: "hosts-home.txt", Data: []byte("dns.home.arpa 10.10.10.99\n")}})
+	if !errors.Is(err, checkErr) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ошибка должна сохранить отказ проверки и причину сбоя отката: %v", err)
 	}
 }
 
