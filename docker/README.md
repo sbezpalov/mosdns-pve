@@ -39,7 +39,7 @@ cp params.env.example params.env
 | `DOCKER_SUBNET` | Подсеть macvlan. Пусто — сеть адреса `VM_IP/VM_CIDR` |
 | `DOCKER_IP_RANGE` | Диапазон адресов macvlan. Пусто — только `VM_IP/32` |
 | `DOCKER_NETWORK` | `macvlan` (по умолчанию) или `bridge` |
-| `DOCKER_PUBLISH_IP` | В режиме bridge — адрес хоста, на котором слушает порт 53. Пусто — все интерфейсы хоста |
+| `DOCKER_PUBLISH_IP` | В режиме bridge — IPv4-адрес хоста для публикации порта 53. Пустое значение означает `127.0.0.1` |
 | `LOCAL_DNS`, `PTR_NETS`, `BLOCK_AAAA`, `ENABLE_LAN_ZONE` | Те же файлы, что собирает `lib/render-user-data.sh` для VM |
 | `HOSTS_FILE` | Путь на хосте к своему `hosts-home.txt`. Учитывается командой `render`, первым `up` и `up --force` |
 | `VM_NAMESERVER` | DNS самого контейнера (скачивание списков). Не адрес, который слушает mosdns |
@@ -67,7 +67,9 @@ cp params.env.example params.env
 
 ### bridge
 
-Запасной режим, если macvlan на хосте нельзя (нет своего адреса в LAN, NAS без поддержки macvlan, проверка на машине разработчика). Наружу публикуются только `53/udp` и `53/tcp`. Клиенты ходят на адрес хоста, а не на `VM_IP`. В DHCP option 6 тогда ставят адрес хоста. Имя `dns.home.arpa` по-прежнему берётся из `VM_IP`: в этом режиме имеет смысл сделать `VM_IP` адресом хоста в LAN либо не опираться на это имя.
+Запасной режим, если macvlan на хосте нельзя (нет своего адреса в LAN, NAS без поддержки macvlan, проверка на машине разработчика). Порты `53/udp` и `53/tcp` по умолчанию публикуются на `127.0.0.1`. Для обслуживания клиентов LAN перед `up` укажите в `DOCKER_PUBLISH_IP` IPv4-адрес Docker-хоста в этой сети, даже если ранее хватало пустого значения. Этот же адрес указывайте в DHCP option 6. Если клиенты используют имя `dns.home.arpa` для обращения к DNS-серверу, задайте тот же адрес в `VM_IP`.
+
+В версиях Docker Engine до 28.0.0 порты, опубликованные на loopback, могут быть доступны другим узлам того же L2-сегмента. [Документация Docker о публикации портов](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
 
 ```sh
 ./docker/mosdns-docker.sh --bridge up

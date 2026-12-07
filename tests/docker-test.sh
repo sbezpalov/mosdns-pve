@@ -510,27 +510,48 @@ ok "compose config macvlan"
 relative_data="./space's \${MOSDNS_TEST_COMPONENT}"
 (
   cd "$WORK"
+  unset DOCKER_PUBLISH_IP
   MOSDNS_DOCKER_DATA="$relative_data" MOSDNS_TEST_COMPONENT=unexpected \
     "$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/params.env"
 ) > "$WORK/bridge.yml"
-python3 - "$WORK/bridge.yml" "$WORK/$relative_data" <<'PY'
+sed 's/^DOCKER_PUBLISH_IP=.*/DOCKER_PUBLISH_IP=/' "$WORK/params.env" > "$WORK/bridge-default.env"
+(
+  unset DOCKER_PUBLISH_IP
+  "$ROOT/docker/mosdns-docker.sh" config --bridge --params "$WORK/bridge-default.env"
+) > "$WORK/bridge-default.yml"
+: > "$WORK/bridge-direct.env"
+(
+  unset DOCKER_PUBLISH_IP
+  "${DOCKER_BIN[@]}" compose --project-directory "$ROOT/docker" \
+    -f "$ROOT/docker/docker-compose.bridge.yml" --env-file "$WORK/bridge-direct.env" config
+) > "$WORK/bridge-direct.yml"
+python3 - "$WORK/bridge.yml" "$WORK/$relative_data" \
+  "$WORK/bridge-default.yml" "$WORK/bridge-direct.yml" <<'PY'
 import sys
 from pathlib import Path
 import yaml
+
+def published_ports(service):
+    bindings = set()
+    for port in service["ports"]:
+        if isinstance(port, str):
+            mapping, protocol = port.rsplit("/", 1)
+            address, published, target = mapping.rsplit(":", 2)
+        else:
+            address = port.get("host_ip")
+            published, target, protocol = port["published"], port["target"], port["protocol"]
+        bindings.add((address, int(published), int(target), protocol))
+    return bindings
+
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 if "9099" in str(doc):
     sys.exit("в bridge compose есть 9099")
 svc = doc["services"]["mosdns"]
-ports = svc.get("ports") or []
-seen = set()
-for item in ports:
-    if isinstance(item, str):
-        host, proto = item.rsplit("/", 1)
-        target = host.rsplit(":", 1)[-1]
-        seen.add((int(target), proto))
-    else:
-        seen.add((int(item["target"]), item["protocol"]))
-assert seen == {(53, "udp"), (53, "tcp")}, seen
+assert published_ports(svc) == {("192.0.2.10", 53, 53, protocol) for protocol in ("udp", "tcp")}
+for path in sys.argv[3:]:
+    default_doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    actual = published_ports(default_doc["services"]["mosdns"])
+    assert actual == {("127.0.0.1", 53, 53, protocol) for protocol in ("udp", "tcp")}, (path, actual)
 assert "lan" not in (doc.get("networks") or {})
 # Compose escapes literal dollar signs in its serialized YAML.
 volumes = {item["target"]: Path(item["source"].replace("$$", "$")) for item in svc["volumes"]}

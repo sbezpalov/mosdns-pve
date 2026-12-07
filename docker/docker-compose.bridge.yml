@@ -1,4 +1,4 @@
-# Запасной режим: bridge. Наружу только 53/udp и 53/tcp хоста.
+# Запасной режим: bridge. По умолчанию 53/udp и 53/tcp на loopback хоста.
 # Порт API не публикуется. Запуск: ./docker/mosdns-docker.sh --bridge up
 # Секция сервиса совпадает с docker-compose.yml, кроме сети и ports.
 name: mosdns-pve
@@ -29,8 +29,8 @@ services:
       - SETGID
       - CHOWN
     ports:
-      - "${DOCKER_PUBLISH_IP:-0.0.0.0}:53:53/udp"
-      - "${DOCKER_PUBLISH_IP:-0.0.0.0}:53:53/tcp"
+      - "${DOCKER_PUBLISH_IP:-127.0.0.1}:53:53/udp"
+      - "${DOCKER_PUBLISH_IP:-127.0.0.1}:53:53/tcp"
     volumes:
       - "${MOSDNS_CONFIG_DIR:-./data/config}:/etc/mosdns"
       - "${MOSDNS_LISTS_DIR:-./data/lists}:/etc/mosdns/lists"
