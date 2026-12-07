@@ -434,6 +434,62 @@ func TestReloadRestoresFiles(t *testing.T) {
 	}
 }
 
+func TestReloadUsesPreRestartBackupsWhenLastGoodIsDamaged(t *testing.T) {
+	dir := t.TempDir()
+	hosts := filepath.Join(dir, "hosts-home.txt")
+	const confirmed = "dns.home.arpa 10.10.10.53\n"
+	const beforeRestart = "dns.home.arpa 10.10.10.54\n"
+	if err := os.WriteFile(hosts, []byte(confirmed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = ioWrite(w, "mosdns_cache_hit_total{tag=\"cache_main\"} 0\n")
+	}))
+	t.Cleanup(api.Close)
+	service := &Service{
+		Dir:      dir,
+		API:      &mosdnsapi.Client{BaseURL: api.URL, HTTP: api.Client()},
+		Check:    checkFunc(func(context.Context, string) error { return nil }),
+		Reloader: reloadFunc(func(context.Context) error { return nil }),
+	}
+	ctx := context.Background()
+	if _, err := service.Reload(ctx, false, true); err != nil {
+		t.Fatal(err)
+	}
+	damagedCopy := filepath.Join(dir, ".mcp-backup", "last-good.v1", "hosts-home.txt")
+	if err := os.Remove(damagedCopy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hosts, []byte(beforeRestart), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restartError := errors.New("первый перезапуск не удался")
+	calls := 0
+	service.Reloader = reloadFunc(func(context.Context) error {
+		calls++
+		if calls == 1 {
+			if err := os.WriteFile(hosts, []byte("interrupted reload\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return restartError
+		}
+		if got := readFile(t, dir, "hosts-home.txt"); got != beforeRestart {
+			t.Errorf("hosts перед повторным reload: %q", got)
+		}
+		return nil
+	})
+	result, err := service.Reload(ctx, false, true)
+	if !errors.Is(err, restartError) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ожидались причины сбоя перезапуска и снимка: %v", err)
+	}
+	if calls != 2 || result.Applied || result.Reloaded {
+		t.Fatalf("ожидался восстановительный reload: calls=%d result=%+v", calls, result)
+	}
+	if got := readFile(t, dir, "hosts-home.txt"); got != beforeRestart {
+		t.Fatalf("hosts после отката: %q", got)
+	}
+}
+
 func TestFailedReloadRestoresDerivedPTR(t *testing.T) {
 	const originalPTR = "53.10.10.10.in-addr.arpa. 300 IN PTR dns.home.arpa.\n"
 	const originalRules = "# baseline\n"
@@ -570,7 +626,7 @@ func TestSnapshotFailureRollsBackReload(t *testing.T) {
 			if got := readFile(t, dir, "extra-block.txt"); got != original {
 				t.Fatalf("правила после отката: %q", got)
 			}
-			if got := readFile(t, dir, ".mcp-backup/last-good/extra-block.txt"); got != original {
+			if got := readFile(t, dir, ".mcp-backup/last-good.v1/extra-block.txt"); got != original {
 				t.Fatalf("снимок после отката: %q", got)
 			}
 		})

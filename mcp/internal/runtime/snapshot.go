@@ -1,0 +1,185 @@
+package runtime
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
+)
+
+const (
+	lastGoodName   = "last-good.v1"
+	manifestName   = "manifest.json"
+	snapshotAbsent = "absent"
+)
+
+// SaveLastGood сохраняет снимок подтверждённой конфигурации с SHA-256 и списком отсутствующих файлов.
+// Вызывающий удерживает блокировку каталога до завершения ротации снимков.
+func SaveLastGood(dir string) error {
+	backupRoot := filepath.Join(dir, ".mcp-backup")
+	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
+		return err
+	}
+	final := filepath.Join(backupRoot, lastGoodName)
+	previous := final + ".previous"
+	staging := final + ".tmp"
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+
+	manifest := make(map[string]string)
+	for _, rel := range Editable() {
+		src, err := safePath(dir, rel)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(src)
+		if os.IsNotExist(err) {
+			manifest[rel] = snapshotAbsent
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s должен быть обычным файлом", src)
+		}
+		dst := filepath.Join(staging, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := store.CopyAtomic(dst, src); err != nil {
+			return err
+		}
+		digest, err := snapshotDigest(dst)
+		if err != nil {
+			return err
+		}
+		manifest[rel] = digest
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	if err := store.WriteAtomic(filepath.Join(staging, manifestName), data, 0o600); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(final); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("снимок %s должен быть каталогом", final)
+		}
+		if err := os.RemoveAll(previous); err != nil {
+			return err
+		}
+		if err := os.Rename(final, previous); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(staging, final)
+}
+
+// RestoreLastGood проверяет снимок целиком до подмены файлов конфигурации.
+// Возвращает false без ошибки, если подтверждённого снимка ещё нет.
+func RestoreLastGood(dir string) (bool, error) {
+	backupRoot := filepath.Join(dir, ".mcp-backup")
+	for _, name := range []string{lastGoodName, lastGoodName + ".previous", "last-good", "last-good.previous"} {
+		snapshot := filepath.Join(backupRoot, name)
+		info, err := os.Lstat(snapshot)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("снимок %s должен быть каталогом", snapshot)
+		}
+		versioned := name == lastGoodName || name == lastGoodName+".previous"
+		backups, err := snapshotBackups(snapshot, versioned)
+		if err != nil {
+			return false, fmt.Errorf("снимок %s повреждён: %w", snapshot, err)
+		}
+		return true, Rollback(dir, backups)
+	}
+	return false, nil
+}
+
+func snapshotBackups(snapshot string, versioned bool) (map[string]string, error) {
+	rels := Editable()
+	var manifest map[string]string
+	if versioned {
+		path := filepath.Join(snapshot, manifestName)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s должен быть обычным файлом", manifestName)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			return nil, err
+		}
+		if len(manifest) != len(rels) {
+			return nil, fmt.Errorf("перечень файлов в manifest.json неполный или содержит лишние записи")
+		}
+	}
+
+	backups := make(map[string]string, len(rels))
+	for _, rel := range rels {
+		digest, listed := manifest[rel]
+		if versioned && !listed {
+			return nil, fmt.Errorf("%s отсутствует в manifest.json", rel)
+		}
+		path := filepath.Join(snapshot, filepath.FromSlash(rel))
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) && (!versioned || digest == snapshotAbsent) {
+			backups[rel] = ""
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s должен быть обычным файлом", rel)
+		}
+		if versioned {
+			actual, err := snapshotDigest(path)
+			if err != nil {
+				return nil, err
+			}
+			if actual != digest {
+				return nil, fmt.Errorf("SHA-256 файла %s не совпадает с manifest.json", rel)
+			}
+		}
+		backups[rel] = path
+	}
+	return backups, nil
+}
+
+func snapshotDigest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}

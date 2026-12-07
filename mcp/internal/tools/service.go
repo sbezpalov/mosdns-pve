@@ -411,15 +411,15 @@ func (s *Service) Reload(ctx context.Context, dryRun, confirm bool) (ChangeResul
 		defer cancel()
 		restoredGood, rerr := runtime.RestoreLastGood(s.Dir)
 		if rerr != nil {
-			return ChangeResult{}, fmt.Errorf("%w; откат не удался: %v", err, rerr)
+			err = fmt.Errorf("%w; не удалось восстановить рабочий снимок: %w", err, rerr)
 		}
-		if !restoredGood {
+		if !restoredGood || rerr != nil {
 			if rerr := runtime.Rollback(s.Dir, backups); rerr != nil {
-				return ChangeResult{}, fmt.Errorf("%w; откат не удался: %v", err, rerr)
+				return ChangeResult{}, fmt.Errorf("%w; откат не удался: %w", err, rerr)
 			}
 		}
 		if rerr := s.reloadVerified(rctx); rerr != nil {
-			return ChangeResult{}, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %v", err, rerr)
+			return ChangeResult{}, fmt.Errorf("%w; файлы возвращены, повторный reload не подтвердил службу: %w", err, rerr)
 		}
 		return ChangeResult{}, fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", err)
 	}

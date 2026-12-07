@@ -231,7 +231,7 @@ func TestLastGoodSurvivesInterruptedRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Эмулируем прерывание между двумя переименованиями каталога снимка.
-	active := filepath.Join(dir, ".mcp-backup", "last-good")
+	active := filepath.Join(dir, ".mcp-backup", lastGoodName)
 	if err := os.Rename(active, active+".previous"); err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +253,74 @@ func TestLastGoodSurvivesInterruptedRotation(t *testing.T) {
 	previous, err := os.ReadFile(filepath.Join(active+".previous", "hosts-home.txt"))
 	if err != nil || string(previous) != updated {
 		t.Fatalf("предыдущий снимок %q, ожидалось %q: %v", previous, updated, err)
+	}
+}
+
+func TestLastGoodRejectsDamagedSnapshotBeforeChangingFiles(t *testing.T) {
+	for _, damage := range []string{"missing file", "changed file", "missing manifest"} {
+		t.Run(damage, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(path, contents string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			config := filepath.Join(dir, "config.yaml")
+			hosts := filepath.Join(dir, "hosts-home.txt")
+			extra := filepath.Join(dir, "extra-block.txt")
+			write(config, "# confirmed\n")
+			write(hosts, "dns.home.arpa 10.10.10.53\n")
+			if err := SaveLastGood(dir); err != nil {
+				t.Fatal(err)
+			}
+			copies, err := filepath.Glob(filepath.Join(dir, ".mcp-backup", "last-good*", "hosts-home.txt"))
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("файл снимка: %v %v", copies, err)
+			}
+			switch damage {
+			case "missing file":
+				if err := os.Remove(copies[0]); err != nil {
+					t.Fatal(err)
+				}
+			case "changed file":
+				write(copies[0], "dns.home.arpa 10.10.10.88\n")
+			case "missing manifest":
+				if err := os.Remove(filepath.Join(filepath.Dir(copies[0]), manifestName)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(config, "# staged\n")
+			write(hosts, "dns.home.arpa 10.10.10.54\n")
+			write(extra, "staged.example\n")
+
+			if _, err := RestoreLastGood(dir); err == nil {
+				t.Errorf("повреждённый снимок принят")
+			}
+			for path, want := range map[string]string{config: "# staged\n", hosts: "dns.home.arpa 10.10.10.54\n", extra: "staged.example\n"} {
+				if body, err := os.ReadFile(path); err != nil || string(body) != want {
+					t.Errorf("изменился %s: %q %v", filepath.Base(path), body, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLastGoodRestoresLegacySnapshot(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, ".mcp-backup", "last-good.previous")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const previous = "dns.home.arpa 10.10.10.53\n"
+	if err := os.WriteFile(filepath.Join(legacy, "hosts-home.txt"), []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := RestoreLastGood(dir)
+	if !ok || err != nil {
+		t.Fatalf("RestoreLastGood: %v %v", ok, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "hosts-home.txt")); err != nil || string(body) != previous {
+		t.Fatalf("содержимое из прежнего формата снимка: %q %v", body, err)
 	}
 }

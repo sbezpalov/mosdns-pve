@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -167,108 +168,17 @@ func BackupFiles(dir string, rels []string) (map[string]string, error) {
 
 // Rollback возвращает файлы из копий Snapshot или Apply.
 func Rollback(dir string, backups map[string]string) error {
-	var first error
+	var failures []error
 	for rel, backup := range backups {
 		path, err := safePath(dir, rel)
+		if err == nil {
+			err = store.Restore(path, backup)
+		}
 		if err != nil {
-			return err
-		}
-		if err := store.Restore(path, backup); err != nil && first == nil {
-			first = fmt.Errorf("%s: %w", rel, err)
+			failures = append(failures, fmt.Errorf("%s: %w", rel, err))
 		}
 	}
-	return first
-}
-
-// SaveLastGood сохраняет снимок подтверждённой рабочей конфигурации в .mcp-backup/last-good.
-// Вызывающий удерживает блокировку каталога до завершения ротации снимков.
-func SaveLastGood(dir string) error {
-	backupRoot := filepath.Join(dir, ".mcp-backup")
-	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
-		return err
-	}
-	staging := filepath.Join(backupRoot, "last-good.tmp")
-	final := filepath.Join(backupRoot, "last-good")
-	previous := final + ".previous"
-	if err := os.RemoveAll(staging); err != nil {
-		return err
-	}
-	if err := os.Mkdir(staging, 0o700); err != nil {
-		return err
-	}
-	defer os.RemoveAll(staging)
-	for _, rel := range Editable() {
-		src, err := safePath(dir, rel)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(src); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
-		}
-		dst := filepath.Join(staging, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		if err := store.CopyAtomic(dst, src); err != nil {
-			return err
-		}
-	}
-	if info, err := os.Lstat(final); err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("снимок %s должен быть каталогом", final)
-		}
-		if err := os.RemoveAll(previous); err != nil {
-			return err
-		}
-		if err := os.Rename(final, previous); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	return os.Rename(staging, final)
-}
-
-// RestoreLastGood восстанавливает последнюю подтверждённую конфигурацию из .mcp-backup/last-good.
-// Если ротация прервалась, снимок сохраняется в .mcp-backup/last-good.previous.
-// Возвращает false, если подтверждённого снимка ещё нет.
-func RestoreLastGood(dir string) (bool, error) {
-	final := filepath.Join(dir, ".mcp-backup", "last-good")
-	info, err := os.Lstat(final)
-	if os.IsNotExist(err) {
-		final += ".previous"
-		info, err = os.Lstat(final)
-	}
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if !info.IsDir() {
-		return false, nil
-	}
-	var first error
-	for _, rel := range Editable() {
-		target, err := safePath(dir, rel)
-		if err != nil {
-			return true, err
-		}
-		src := filepath.Join(final, filepath.FromSlash(rel))
-		if _, err := os.Stat(src); os.IsNotExist(err) {
-			if rerr := os.Remove(target); rerr != nil && !os.IsNotExist(rerr) && first == nil {
-				first = fmt.Errorf("%s: %w", rel, rerr)
-			}
-			continue
-		}
-		if rerr := store.Restore(target, src); rerr != nil && first == nil {
-			first = fmt.Errorf("%s: %w", rel, rerr)
-		}
-	}
-	return true, first
+	return errors.Join(failures...)
 }
 
 // PruneBackups удаляет старые резервные копии в .mcp-backup, оставляя не более keepPerFile на файл.
