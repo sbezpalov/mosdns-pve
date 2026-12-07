@@ -79,17 +79,7 @@ SNIPPET_NAME="mosdns-user-data-$NEW_VMID.yaml"
 if [ "$DRY_RUN" = 1 ]; then
   render_vm_user_data > /dev/null
 else
-  SNIPPET_PATH=$(pvesm path "$SNIPPET_STORAGE:snippets/$SNIPPET_NAME") \
-    || fail "не удалось определить путь к сниппету $SNIPPET_NAME"
-  [[ $SNIPPET_PATH == /* ]] || fail "pvesm не вернул абсолютный путь к сниппету"
-  [ ! -d "$SNIPPET_PATH" ] || fail "путь сниппета указывает на каталог: $SNIPPET_PATH"
-  snippet_dir=$(dirname -- "$SNIPPET_PATH")
-  mkdir -p -- "$snippet_dir"
-  staged_snippet=$(mktemp -- "$snippet_dir/.mosdns-clone.XXXXXXXX")
-  trap 'rm -f -- "$staged_snippet"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  render_vm_user_data "$staged_snippet"
+  stage_vm_user_data "$SNIPPET_NAME"
 fi
 
 msg "клонирование шаблона $TEMPLATE_ID -> $NEW_VMID"
@@ -99,8 +89,7 @@ run "${clone_args[@]}"
 
 if [ "$DRY_RUN" != 1 ]; then
   msg "user-data для VM $NEW_VMID ($VM_HOSTNAME, $VM_IP/$VM_CIDR)"
-  mv -fT -- "$staged_snippet" "$SNIPPET_PATH"
-  trap - EXIT
+  publish_vm_user_data
 fi
 
 clone_settings=(

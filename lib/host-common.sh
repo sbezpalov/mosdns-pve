@@ -217,6 +217,27 @@ render_vm_user_data() {
     "$PVE_KIT_ROOT/lib/render-user-data.sh" --params /dev/null "${args[@]}"
 }
 
+# Готовим файл рядом с конечным сниппетом, чтобы опубликовать его одной операцией переименования.
+stage_vm_user_data() {
+  local snippet_name=$1 snippet_dir
+  SNIPPET_PATH=$(pvesm path "$SNIPPET_STORAGE:snippets/$snippet_name") \
+    || fail "не удалось определить путь к сниппету $snippet_name"
+  [[ $SNIPPET_PATH == /* ]] || fail "pvesm не вернул абсолютный путь к сниппету"
+  [ ! -d "$SNIPPET_PATH" ] || fail "путь сниппета указывает на каталог: $SNIPPET_PATH"
+  snippet_dir=$(dirname -- "$SNIPPET_PATH")
+  mkdir -p -- "$snippet_dir"
+  STAGED_SNIPPET=$(mktemp -- "$snippet_dir/.mosdns-stage.XXXXXXXX")
+  trap 'rm -f -- "$STAGED_SNIPPET"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  render_vm_user_data "$STAGED_SNIPPET"
+}
+
+publish_vm_user_data() {
+  mv -fT -- "$STAGED_SNIPPET" "$SNIPPET_PATH"
+  trap - EXIT
+}
+
 # ---- запуск команд PVE с поддержкой --dry-run -----------------------------------
 DRY_RUN=${DRY_RUN:-0}
 

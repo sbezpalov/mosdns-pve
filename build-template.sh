@@ -99,6 +99,7 @@ else
     have=$(sha512sum "$part" | cut -d' ' -f1)
     [ "$have" = "$want" ] || fail "sha512 не совпал: ожидалось $want, получено $have"
     mv -fT -- "$part" "$IMG"
+    trap - EXIT
     msg "sha512 совпал"
   fi
 
@@ -113,10 +114,7 @@ else
     msg "образ уже имеет виртуальный размер не меньше $DISK_SIZE"
   fi
 
-  SNIPPET_PATH=$(pvesm path "$SNIPPET_STORAGE:snippets/$SNIPPET_NAME")
-  [[ $SNIPPET_PATH == /* ]] || fail "pvesm не вернул абсолютный путь к сниппету"
-  mkdir -p -- "$(dirname -- "$SNIPPET_PATH")"
-  render_vm_user_data "$SNIPPET_PATH"
+  stage_vm_user_data "$SNIPPET_NAME"
 fi
 
 # ---------------------------------------------------------------- создание VM
@@ -157,6 +155,7 @@ fi
 msg "cloud-init, загрузка, сеть"
 run qm set "$VMID" --ide2 "$STORAGE:cloudinit"
 run qm set "$VMID" --boot order=virtio0
+if [ "$DRY_RUN" != 1 ]; then publish_vm_user_data; fi
 run qm set "$VMID" --cicustom "user=$SNIPPET_STORAGE:snippets/$SNIPPET_NAME"
 run qm set "$VMID" --ipconfig0 "ip=$VM_IP/$VM_CIDR,gw=$GATEWAY"
 if [ -n "$SEARCH_DOMAIN" ]; then

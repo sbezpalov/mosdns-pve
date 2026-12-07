@@ -42,7 +42,10 @@ case "$1" in
       printf 'changed.home.arpa 198.51.100.9\n' > "$MOCK_CLONE_HOSTS"
     fi
     [ "${MOCK_CLONE_FAILURE:-0}" = 0 ] ;;
-  create|set|template) ;;
+  create) [ "${MOCK_VM_CREATE_FAILURE:-0}" = 0 ] ;;
+  set)
+    if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi ;;
+  template) ;;
   *) exit 2 ;;
 esac
 SH
@@ -137,7 +140,20 @@ grep -Fxq 'qm template 9053' "$MOCK_PVE_CALLS" || fail "шаблон не соз
 if grep -Eq '^qm (disk resize|resize) ' "$MOCK_PVE_CALLS"; then
   fail "размер backend-файла принят за виртуальный размер диска"
 fi
-[ -s "$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9053.yaml" ] || fail "нет сниппета шаблона"
+template_snippet=$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9053.yaml
+[ -s "$template_snippet" ] || fail "нет сниппета шаблона"
+cp "$template_snippet" "$WORK/expected-template.yaml"
+for failure in MOCK_VM_CREATE_FAILURE MOCK_TEMPLATE_CONFIG_FAILURE; do
+  if env "$failure=1" "WORKDIR=$WORK/cache" MOSDNS_VERSION=v5.3.4 \
+    "MOCK_PVE_CALLS=$WORK/$failure.calls" \
+    "$ROOT/build-template.sh" --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub" \
+    > "$WORK/$failure.log" 2>&1; then
+    fail "$failure не остановил сборку шаблона"
+  fi
+  cmp "$WORK/expected-template.yaml" "$template_snippet" || fail "$failure затронул прежний сниппет шаблона"
+  if grep -q '^qm template ' "$WORK/$failure.calls"; then fail "создан неполный шаблон"; fi
+  if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет"; fi
+done
 
 deploy
 grep -Fq -- '--net0 virtio=02:00:00:00:00:53,bridge=vmbr4,firewall=1,mtu=1450,tag=20' "$MOCK_PVE_CALLS" \
@@ -185,7 +201,7 @@ if MOCK_CLONE_FAILURE=1 deploy > "$WORK/clone-failure.log" 2>&1; then
   fail "сбой qm clone остался незамеченным"
 fi
 cmp "$WORK/expected.yaml" "$snippet" || fail "сбой клонирования изменил существующий сниппет"
-if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-clone.*" >/dev/null; then
+if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then
   fail "после сбоя клонирования остался временный сниппет"
 fi
 

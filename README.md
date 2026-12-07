@@ -188,6 +188,7 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
 
    Скрипт скачивает последний стабильный cloud-образ Alpine (`cloudinit`, nocloud, x86_64), сверяет sha512,
    создаёт VM (1 vCPU, 512 МБ, диск 2 ГБ virtio, сеть virtio, cloud-init диск, guest agent) и превращает её в шаблон.
+   Сниппет шаблона публикуется после подготовки диска и привода cloud-init.
    Любой параметр можно переопределить флагом, например `--vmid 9053 --storage local-lvm --bridge vmbr0 --vlan 10 --ip 10.10.10.53 --gw 10.10.10.1 --ssh-key-file /root/.ssh/admin.pub`.
 
 5. **Разверните VM из шаблона:**
