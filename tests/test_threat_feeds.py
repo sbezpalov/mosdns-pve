@@ -315,6 +315,49 @@ class ThreatFeedsHelperTest(unittest.TestCase):
             bad.write_text("999.999.1.1\n", encoding="utf-8")
             self.assertNotEqual(run_helper("normalize-ips", "--out", str(out), str(bad)).returncode, 0)
 
+    def test_mixed_ip_prefixes_keep_only_unprotected_addresses(self):
+        urls = "https://example.test/ips"
+        digest = hashlib.sha256(urls.encode("ascii")).hexdigest()
+        subnet_rules = b"10.0.0.0/7\n100.0.0.0/8\n::/126\n2001:db8::/31\n"
+        expected = (
+            "9.255.255.255/32\n"
+            "11.0.0.0/8\n"
+            "100.0.0.0/10\n"
+            "100.128.0.0/9\n"
+            "::2/127\n"
+            "2001:db9::/32\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fresh = root / "ips.txt"
+            output = root / "output.txt"
+            cached = root / "cache.txt"
+            fresh.write_bytes(subnet_rules + b"9.255.255.255-10.0.0.1\n")
+            keep = run_helper("normalize-ips", "--out", str(output), "--drop-private", "no", str(fresh))
+            self.assertEqual(keep.returncode, 0, keep.stderr)
+            payload = output.read_bytes()
+            self.assertIn(b"10.0.0.0/7", payload)
+            self.assertIn(b"2001:db8::/31", payload)
+            header = f"# mosdns-ti-cache-v2 {digest} {fresh.stat().st_size} {len(payload)}\n"
+            cached.write_bytes(header.encode("ascii") + payload)
+
+            source_args = (
+                "normalize-ips", "--out", str(output), "--drop-private", "yes", str(fresh),
+            )
+            cache_args = (
+                "restore-cache", "--file", str(cached), "--legacy-urls", str(root / "old.urls"),
+                "--out", str(output), "--kind", "ips", "--drop-private", "yes", "--max-days", "7",
+                "--max-bytes", str(fresh.stat().st_size),
+            )
+            for args, input_text in ((source_args, None), (cache_args, urls)):
+                with self.subTest(command=args[0]):
+                    result = run_helper(*args, "--max-entries", "6", input_text=input_text)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(encoding="utf-8"), expected)
+                    limited = run_helper(*args, "--max-entries", "5", input_text=input_text)
+                    self.assertNotEqual(limited.returncode, 0)
+                    self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

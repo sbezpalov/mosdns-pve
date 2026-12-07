@@ -430,27 +430,29 @@ threat_updater() {
 check_stale_policy() {
   local MOSDNS_DIR="$WORK/stale-policy-config"
   local RESTART_STATE="$WORK/stale-policy-restarts" TI_CURL_LOG="$WORK/stale-policy-curl.log"
+  local mixed_ips='https://fixture/ti-mixed-ips.txt'
   local cache_file cache_mtime
   export MOSDNS_DIR RESTART_STATE TI_CURL_LOG
   prepare
-  THREAT_IP_DROP_PRIVATE=no threat_updater "$domain_urls" "$ip_urls"
-  grep -Fxq '10.10.10.50/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  printf '10.0.0.0/7\n192.0.2.99\n' > "$WORK/ti-mixed-ips.txt"
+  THREAT_IP_DROP_PRIVATE=no threat_updater "$domain_urls" "$mixed_ips"
+  grep -Fxq '10.0.0.0/7' "$MOSDNS_DIR/lists/threat-ips.txt"
   cache_file="$MOSDNS_DIR/lists/.threat-cache/threat-ips.txt"
   cache_mtime=$(stat -c %Y "$cache_file")
 
-  TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
-  if grep -Eq '^(10\.10\.10\.50|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
+  TI_CURL_FAIL=1 threat_updater "$domain_urls" "$mixed_ips"
+  if grep -Eq '^(10\.0\.0\.0|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
     printf 'Резервная копия вернула частные диапазоны после смены политики.\n' >&2
     exit 1
   fi
-  grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  grep -Fxq '11.0.0.0/8' "$MOSDNS_DIR/lists/threat-ips.txt"
   grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 
-  THREAT_MAX_ENTRIES=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+  THREAT_MAX_ENTRIES=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$mixed_ips"
   if grep -q '^domain:' "$MOSDNS_DIR/lists/threat-domains.txt"; then exit 1; fi
-  grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  grep -Fxq '11.0.0.0/8' "$MOSDNS_DIR/lists/threat-ips.txt"
 
-  THREAT_MAX_BYTES=1 TI_SKIP_CURL_LOG=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
+  THREAT_MAX_BYTES=1 TI_SKIP_CURL_LOG=1 TI_CURL_FAIL=1 threat_updater "$domain_urls" "$mixed_ips"
   if grep -Eq '^[0-9]' "$MOSDNS_DIR/lists/threat-ips.txt"; then exit 1; fi
   [ "$(stat -c %Y "$cache_file")" = "$cache_mtime" ]
   grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"

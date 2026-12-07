@@ -13,6 +13,7 @@ import stat
 import sys
 import time
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from typing import BinaryIO, Iterator
 from urllib.parse import urlsplit
@@ -72,6 +73,10 @@ _NON_PUBLIC_V6 = (
     ipaddress.IPv6Network("fe80::/10"),
     ipaddress.IPv6Network("ff00::/8"),
 )
+_NON_PUBLIC_BOUNDS = {
+    version: sorted((int(net.network_address), int(net.broadcast_address)) for net in prefixes)
+    for version, prefixes in ((4, _NON_PUBLIC_V4), (6, _NON_PUBLIC_V6))
+}
 
 
 def _fail(msg: str) -> None:
@@ -129,6 +134,28 @@ def _is_non_public(net: ipaddress._BaseNetwork) -> bool:
     if isinstance(net, ipaddress.IPv4Network):
         return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V4)
     return any(net.subnet_of(prefix) for prefix in _NON_PUBLIC_V6)
+
+
+def _public_parts(
+    net: ipaddress.IPv4Network | ipaddress.IPv6Network,
+) -> Iterator[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    first = start = int(net.network_address)
+    last = int(net.broadcast_address)
+    address_type = type(net.network_address)
+    for excluded_first, excluded_last in _NON_PUBLIC_BOUNDS[net.version]:
+        if excluded_last < start:
+            continue
+        if excluded_first > last:
+            break
+        if start < excluded_first:
+            yield from ipaddress.summarize_address_range(address_type(start), address_type(excluded_first - 1))
+        start = excluded_last + 1
+        if start > last:
+            return
+    if start == first:
+        yield net
+    else:
+        yield from ipaddress.summarize_address_range(address_type(start), address_type(last))
 
 
 def cmd_validate_url(args: argparse.Namespace) -> None:
@@ -351,6 +378,8 @@ def cmd_normalize_domains(args: argparse.Namespace) -> None:
 
 
 def cmd_normalize_ips(args: argparse.Namespace) -> None:
+    if args.max_entries < 0:
+        _fail("лимит записей TI IP-фида должен быть неотрицательным")
     files = _read_limited(args.inputs, args.max_bytes)
     drop_private = args.drop_private == "yes"
     v4_nets: list[ipaddress.IPv4Network] = []
@@ -387,6 +416,7 @@ def cmd_normalize_ips(args: argparse.Namespace) -> None:
                     _fail(f"TI IP-фид {path}:{lineno}: некорректный адрес {cleaned!r}")
 
             for net in parsed_nets:
+                # Смешанные сети делим после объединения, чтобы не раздувать повторы.
                 if drop_private and _is_non_public(net):
                     continue
                 if isinstance(net, ipaddress.IPv4Network):
@@ -394,20 +424,17 @@ def cmd_normalize_ips(args: argparse.Namespace) -> None:
                 else:
                     v6_nets.append(net)
 
-    collapsed_v4 = list(ipaddress.collapse_addresses(v4_nets))
-    collapsed_v6 = list(ipaddress.collapse_addresses(v6_nets))
-    total = len(collapsed_v4) + len(collapsed_v6)
-    if total > args.max_entries:
-        _fail(f"TI IP-фид содержит {total} диапазонов > лимита {args.max_entries}")
+    collapsed = chain(ipaddress.collapse_addresses(v4_nets), ipaddress.collapse_addresses(v6_nets))
+    networks = chain.from_iterable(map(_public_parts, collapsed)) if drop_private else collapsed
+    lines = []
+    for net in networks:
+        if len(lines) >= args.max_entries:
+            _fail(f"TI IP-фид превышает лимит {args.max_entries} диапазонов")
+        lines.append(f"{net}\n")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if total > 0:
-        lines = [f"{net}\n" for net in collapsed_v4] + [f"{net}\n" for net in collapsed_v6]
-        body = "".join(lines)
-    else:
-        body = _EMPTY_IPS + "\n"
-    out_path.write_text(body, encoding="utf-8")
+    out_path.write_text("".join(lines) if lines else _EMPTY_IPS + "\n", encoding="utf-8")
 
 
 def _cache_payload_size(args: argparse.Namespace, source: BinaryIO, size: int, urls: bytes) -> int:
@@ -450,6 +477,7 @@ def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: Binary
         rule = raw_line.decode("utf-8").strip()
         if not rule or rule.startswith("#"):
             continue
+        rules = (raw_line,)
         if args.kind == "domains":
             if not rule.startswith("domain:") or not _is_valid_domain(rule[7:]):
                 raise ValueError("некорректная доменная запись в сохранённом списке")
@@ -458,12 +486,16 @@ def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: Binary
                 network = ipaddress.ip_network(rule)
             except ValueError:
                 raise ValueError("некорректный CIDR в сохранённом списке") from None
-            if args.drop_private == "yes" and _is_non_public(network):
-                continue
-        count += 1
-        if count > args.max_entries:
-            raise ValueError("сохранённый список превышает текущий лимит записей")
-        target.write(raw_line)
+            if args.drop_private == "yes":
+                rules = (
+                    raw_line if part == network else f"{part}{os.linesep}".encode("ascii")
+                    for part in _public_parts(network)
+                )
+        for line in rules:
+            count += 1
+            if count > args.max_entries:
+                raise ValueError("сохранённый список превышает текущий лимит записей")
+            target.write(line)
     if remaining:
         raise ValueError("размер сохранённого списка изменился при чтении")
     if not count:
