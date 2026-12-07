@@ -40,6 +40,18 @@ case " $* " in
   *' +tcp '*) transport=tcp ;;
 esac
 printf '%s %s %s %s\n' "$count" "$transport" "$host" "$port" >> "$PROBE_LOG"
+if [ "$9" = dns.home.arpa ]; then
+  case "${DNS_SCENARIO:-}:$count:$transport" in
+    local-missing:1:tcp|local-missing-rollback:1:tcp|local-missing-rollback:2:tcp)
+      printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 100\n'
+      exit 0
+      ;;
+  esac
+  address=10.10.10.53
+  if [ "${DNS_SCENARIO:-}:$count:$transport" = local-trial-wrong:0:udp ]; then address=10.10.10.54; fi
+  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 100\n;; ANSWER SECTION:\ndns.home.arpa. 60 IN A %s\n' "$address"
+  exit 0
+fi
 if [ "$transport" = tcp ]; then
   case "${DNS_SCENARIO:-}:$count" in
     tcp-trial:0|tcp-fail:1|tcp-fail-rollback:1|tcp-fail-rollback:2) exit 9 ;;
@@ -343,6 +355,37 @@ fi
 grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "откат при SERVFAIL не вернул mosdns-ctl"
 [ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "откат при SERVFAIL не удалил ad-zones.txt"
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "ожидался повторный перезапуск при откате после SERVFAIL"
+
+setup_vm
+printf 'dns.home.arpa 10.10.10.53\n' >> "$MOSDNS_DIR/hosts-home.txt"
+if MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-missing upgrade --from "$ROOT" > "$WORK/local-missing.log" 2>&1; then
+  fail "обновление подтвердилось при NXDOMAIN для заданной dns.home.arpa"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "сбой локальной записи не вернул mosdns-ctl"
+[ ! -e "$MOSDNS_DIR/ad-zones.txt" ] || fail "сбой локальной записи не удалил новый ad-zones.txt"
+[ "$(cat "$RESTART_COUNT")" = 2 ] || fail "не было перезапуска с прежним комплектом"
+[ ! -e "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "подтверждённый откат локальной записи оставил снимок"
+
+setup_vm
+printf 'dns.home.arpa 10.10.10.53\n' >> "$MOSDNS_DIR/hosts-home.txt"
+if MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-trial-wrong upgrade --from "$ROOT" > "$WORK/local-trial.log" 2>&1; then
+  fail "комплект опубликован после неверного A-ответа пробного экземпляра"
+fi
+grep -Fxq '# старый mosdns-ctl' "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "пробный сбой локального имени изменил mosdns-ctl"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "пробный сбой локального имени вызвал перезапуск"
+
+setup_vm
+printf 'dns.home.arpa 10.10.10.53\n' >> "$MOSDNS_DIR/hosts-home.txt"
+if MOCK_PARSE_LOCAL_HOSTS=1 DNS_SCENARIO=local-missing-rollback upgrade --from "$ROOT" > "$WORK/local-rollback.log" 2>&1; then
+  fail "подтверждён неудачный откат локальной записи"
+fi
+pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
+[ -d "$pending" ] || fail "потерян снимок после неудачной проверки dns.home.arpa при откате"
+if MOCK_PARSE_LOCAL_HOSTS=1 upgrade --from "$WORK/unavailable.tar.gz" > "$WORK/local-recovery.log" 2>&1; then
+  fail "несуществующий архив принят"
+fi
+[ "$(cat "$RESTART_COUNT")" = 3 ] || fail "повторное восстановление не перезапустило службу"
+[ ! -e "$pending" ] || fail "снимок остался после восстановления локальной записи"
 
 setup_vm
 sed -i -e '/type: udp_server/,/listen:/s/listen: .*/listen: "10.10.10.53:15451"/' \

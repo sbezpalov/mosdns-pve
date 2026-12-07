@@ -442,7 +442,7 @@ def local_dns_ipv4(plugins, directory):
     return []
 
 
-def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file):
+def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file, directory):
     if not all(0 < port <= 65535 for port in (dns_port, api_port)) or dns_port == api_port:
         raise ValueError("некорректные порты пробного запуска")
     api = config.get("api")
@@ -466,9 +466,11 @@ def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file):
     config.pop("include", None)
     config["plugins"] = plugins
     if plan_file:
-        Path(plan_file).write_bytes(
-            "".join(f"{proto} {port} {probe}\n" for proto, port, probe in plan).encode("ascii")
-        )
+        lines = [f"{proto} {port} {probe}\n" for proto, port, probe in plan]
+        addresses = local_dns_ipv4(plugins, directory)
+        if addresses:
+            lines.insert(0, f"local_a {','.join(addresses)}\n")
+        Path(plan_file).write_bytes("".join(lines).encode("ascii"))
     print(json.dumps(config))
 
 
@@ -482,7 +484,7 @@ def main():
     endpoints = list(dns_endpoints(servers))
     if mode == "trial":
         dns, api, plan = arguments
-        prepare_trial(config, plugins, servers, int(dns), int(api), plan)
+        prepare_trial(config, plugins, servers, int(dns), int(api), plan, directory)
     elif mode in ("endpoints", "verify"):
         if mode == "verify":
             addresses = local_dns_ipv4(plugins, directory)
@@ -605,42 +607,60 @@ dns_healthy() (
   port=$1
   host=$2
   protocol=$3
+  expected_a=${4:-}
   case "$protocol" in
     udp) set -- +notcp +ignore ;;
     tcp) set -- +tcp ;;
     *) exit 1 ;;
   esac
-  answer=$(dig -r +time=1 +tries=1 +noall +comments -p "$port" "@$host" probe.home.arpa A "$@" 2>/dev/null) \
+  qname=probe.home.arpa
+  if [ -n "$expected_a" ]; then
+    qname=dns.home.arpa
+    set -- "$@" +answer
+  fi
+  answer=$(dig -r +time=1 +tries=1 +noall +comments -p "$port" "@$host" "$qname" A "$@" 2>/dev/null) \
     || exit 1
   if printf '%s\n' "$answer" | grep -Eq '^;; flags:([^;]*[[:blank:]])tc([[:blank:];])'; then
     exit 1
   fi
-  printf '%s\n' "$answer" | grep -Eq '^;; .*status: (NOERROR|NXDOMAIN),'
+  if [ -z "$expected_a" ]; then
+    printf '%s\n' "$answer" | grep -Eq '^;; .*status: (NOERROR|NXDOMAIN),'
+    exit $?
+  fi
+  printf '%s\n' "$answer" | grep -Eq '^;; .*status: NOERROR,' || exit 1
+  actual_a=$(printf '%s\n' "$answer" | awk '
+    /^;; ANSWER SECTION:/ { show = 1; next }
+    show && /^;;/ { exit }
+    show && tolower($1) == "dns.home.arpa." && $3 == "IN" && $4 == "A" { print $5 }
+  ' | LC_ALL=C sort -u | paste -sd ',' -)
+  [ "$actual_a" = "$expected_a" ]
 )
 
 # CHECK_PORT переопределяет порт пробы, когда есть только один UDP-слушатель.
 wait_for_config_dns() (
   attempts=$1
   [ "$attempts" -gt 0 ] || exit 1
-  endpoints=$(mosdns_dns_endpoints "$MOSDNS_DIR/config.yaml") || {
-    log "не удалось определить привязки DNS для проверки"
+  plan=$(mosdns_dns_verification_plan "$MOSDNS_DIR/config.yaml") || {
+    log "не удалось подготовить проверку DNS"
     exit 1
   }
+  expected_a=$(printf '%s\n' "$plan" | awk '$1 == "local_a" {print $2; exit}')
   udp_override=
-  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$endpoints" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
+  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$plan" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
     udp_override=$CHECK_PORT
   fi
   while [ "$attempts" -gt 0 ]; do
     if startup_read_lock "$MOSDNS_DIR"; then
       failed=
       while IFS=' ' read -r protocol host port; do
+        [ "$protocol" != local_a ] || continue
         if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
-        if ! dns_healthy "$port" "$host" "$protocol"; then
-          failed="DNS не отвечает по $protocol на $host, порт $port"
+        if ! dns_healthy "$port" "$host" "$protocol" "$expected_a"; then
+          failed="DNS не прошёл проверку по $protocol на $host, порт $port"
           break
         fi
       done <<EOF
-$endpoints
+$plan
 EOF
     else
       failed="mosdns ещё загружает конфигурацию"
@@ -663,6 +683,8 @@ import sys
 from pathlib import Path
 
 for line in Path(sys.argv[1]).read_text(encoding="ascii").splitlines():
+    if line.startswith("local_a "):
+        continue
     protocol, port, _ = line.split()
     kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
     try:
@@ -681,9 +703,10 @@ PY
 
 trial_dns_healthy() (
   startup_read_lock "$1" || exit 1
+  expected_a=$(awk '$1 == "local_a" {print $2; exit}' "$1/trial-ports")
   while read -r protocol port probe; do
-    [ "$probe" -eq 1 ] || continue
-    dns_healthy "$port" 127.0.0.1 "$protocol" || exit 1
+    [ "$probe" = 1 ] || continue
+    dns_healthy "$port" 127.0.0.1 "$protocol" "$expected_a" || exit 1
   done < "$1/trial-ports"
 )
 
