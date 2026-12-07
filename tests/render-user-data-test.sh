@@ -48,6 +48,13 @@ case "$1" in
     if [ -n "${MOCK_TEMPLATE_CREATE_HOOK:-}" ]; then sh "$MOCK_TEMPLATE_CREATE_HOOK"; fi ;;
   start) [ "${MOCK_VM_START_FAILURE:-0}" = 0 ] ;;
   importdisk) [ "${MOCK_VM_IMPORT_FAILURE:-0}" = 1 ] ;;
+  disk)
+    [ "$2" = resize ] || exit 2
+    if [ "${MOCK_VM_RESIZE_FAILURE:-0}" = 1 ]; then
+      printf 'mock PVE: disk resize failed\n' >&2
+      exit 45
+    fi ;;
+  resize) ;;
   set)
     if [ "$3" = --ide2 ] && [ "${MOCK_TEMPLATE_CONFIG_FAILURE:-0}" = 1 ]; then exit 24; fi
     if [ "$3" = --virtio0 ]; then
@@ -83,7 +90,7 @@ printf '#!/bin/sh\nprintf "0\\n"\n' > "$WORK/bin/id"
 printf '#!/bin/sh\nprintf "0 700\\n"\n' > "$WORK/bin/stat"
 cat > "$WORK/bin/qemu-img" <<'SH'
 #!/bin/sh
-cat <<'JSON'
+cat <<JSON
 {
     "children": [
         {
@@ -94,7 +101,7 @@ cat <<'JSON'
             }
         }
     ],
-    "virtual-size": 2147483648,
+    "virtual-size": ${MOCK_IMAGE_VIRTUAL_SIZE:-2147483648},
     "format": "qcow2"
 }
 JSON
@@ -189,6 +196,24 @@ if grep -Eq '^qm (importdisk |template |set 9063 --ide2 )' "$WORK/import-failure
 fi
 if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет после ошибки импорта"; fi
 [ ! -e "$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9063.yaml" ] || fail "после ошибки импорта опубликован сниппет"
+
+MOCK_IMAGE_VIRTUAL_SIZE=1073741824 WORKDIR="$WORK/cache" MOCK_PVE_CALLS="$WORK/resize.calls" \
+  "$ROOT/build-template.sh" --vmid 9065 --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub"
+grep -Fxq 'qm disk resize 9065 virtio0 2G' "$WORK/resize.calls" || fail "сборка не расширила меньший диск"
+grep -Fxq 'qm template 9065' "$WORK/resize.calls" || fail "после расширения не создан шаблон"
+
+resize_status=0
+MOCK_VM_RESIZE_FAILURE=1 MOCK_IMAGE_VIRTUAL_SIZE=1073741824 WORKDIR="$WORK/cache" \
+  MOCK_PVE_CALLS="$WORK/resize-failure.calls" \
+  "$ROOT/build-template.sh" --vmid 9066 --params "$WORK/params.env" --ssh-key-file "$WORK/key.pub" \
+  > "$WORK/resize-failure.log" 2>&1 || resize_status=$?
+[ "$resize_status" -eq 45 ] || fail "сборка не сохранила исходный код ошибки расширения: $resize_status"
+grep -Fxq 'mock PVE: disk resize failed' "$WORK/resize-failure.log" || fail "исходная ошибка расширения потеряна"
+if grep -Eq '^qm (resize |template |set 9066 --ide2 )' "$WORK/resize-failure.calls"; then
+  fail "сборка продолжилась после ошибки расширения"
+fi
+if compgen -G "$MOCK_PVE_SNIPPETS/.mosdns-stage.*" >/dev/null; then fail "остался временный сниппет после ошибки расширения"; fi
+[ ! -e "$MOCK_PVE_SNIPPETS/mosdns-user-data-template-9066.yaml" ] || fail "после ошибки расширения опубликован сниппет"
 
 (
   cd "$WORK"

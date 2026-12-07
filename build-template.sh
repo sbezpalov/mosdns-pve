@@ -154,7 +154,7 @@ msg "импорт диска (virtio) и изменение размера до 
 run qm set "$VMID" --virtio0 "$STORAGE:0,import-from=$IMG,discard=on"
 
 if [ "$resize" -eq 1 ]; then
-  run qm disk resize "$VMID" virtio0 "$DISK_SIZE" || run qm resize "$VMID" virtio0 "$DISK_SIZE"
+  run qm disk resize "$VMID" virtio0 "$DISK_SIZE"
 fi
 
 msg "cloud-init, загрузка, сеть"
