@@ -214,13 +214,22 @@ out=$(PATH="$WORK/bb:$WORK/nocurl" MOSDNS_METRICS_URL="$base" "$SCRIPT" up 2>"$W
 grep -Fq 'нужен curl' "$WORK/bb.err" || fail "нет сообщения про BusyBox wget"
 grep -Fq 'wget-called' "$WORK/bb.err" && fail "BusyBox wget был вызван для загрузки"
 
+unset INSTALL_ZABBIX_AGENT MOSDNS_VERSION
 printf '# нет параметров агента\n' > "$WORK/params"
 default=$("$ROOT/lib/render-user-data.sh" --params "$WORK/params" --ssh-key-file "$WORK/key.pub")
 printf '%s\n' "$default" | grep -Fq 'zabbix' && fail "user-data по умолчанию не должен содержать zabbix"
-printf '%s\nINSTALL_ZABBIX_AGENT=yes\n' '# agent' > "$WORK/params-on"
+printf 'INSTALL_ZABBIX_AGENT=yes\nMOSDNS_VERSION=v5.3.4\n' > "$WORK/params-on"
 enabled=$("$ROOT/lib/render-user-data.sh" --params "$WORK/params-on" --ssh-key-file "$WORK/key.pub")
 printf '%s\n' "$enabled" > "$WORK/user-data.yaml"
-grep -Fq '/usr/local/sbin/mosdns-zabbix-install' "$WORK/user-data.yaml" || fail "в user-data нет установки агента"
+runcmd=$(sed -n '/^runcmd:$/,/^$/p' "$WORK/user-data.yaml")
+expected_runcmd=$(cat <<'YAML'
+runcmd:
+  - set -e
+  - [ /usr/local/sbin/mosdns-firstboot, "v5.3.4" ]
+  - [ /usr/local/sbin/mosdns-zabbix-install ]
+YAML
+)
+[ "$runcmd" = "$expected_runcmd" ] || fail "runcmd должен завершаться при сбое первого запуска mosdns до установки агента"
 decode_path() {
   awk -v file="$1" '$1 == "-" && $2 == "path:" { found = ($3 == file) }
     found && $1 == "content:" { print $2; exit }' "$WORK/user-data.yaml" | tr -d "'" | base64 -d

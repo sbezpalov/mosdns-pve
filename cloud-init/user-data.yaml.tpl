@@ -54,7 +54,9 @@ resize_rootfs: true
 write_files:
 @@WRITE_FILES@@
 
+# Сбой первого запуска DNS должен остановить скрипт до установки агента Zabbix.
 runcmd:
+  - set -e
   - [ /usr/local/sbin/mosdns-firstboot, "@@MOSDNS_VERSION@@" ]
 @@ZABBIX_RUNCMD@@
 
