@@ -88,7 +88,7 @@ DNS слушает UDP/53 и TCP/53.
 
 - Конфигурация: `docker/data/config` → `/etc/mosdns` (`config.yaml`, `conf.d/`, `hosts-home.txt`).
 - Списки: `docker/data/lists` → `/etc/mosdns/lists`.
-- Кеш: `docker/data/cache` → `/var/lib/mosdns` (`cache.dump`, на него смотрит ссылка `/etc/mosdns/state`).
+- Кеш: `docker/data/cache` → `/var/lib/mosdns` (`public-cache.dump`, на него смотрит ссылка `/etc/mosdns/state`).
   Обновление списков — тот же `update-lists.sh`: проверка объёма, пробный запуск, откат.
 
 ### Проверка живости

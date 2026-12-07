@@ -10,13 +10,14 @@
 #   4. политика AAAA (conf.d/aaaa-policy.yaml);
 #   5. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt;
 #      force-block.txt блокируется всегда);
-#   6. кеш с lazy cache;
-#   7. зоны из ad-zones.txt -> AD DNS (conf.d/forward-ad.yaml); пустой список = пересылка выключена;
+#   6. зоны из ad-zones.txt -> напрямую AD DNS (conf.d/forward-ad.yaml);
+#   7. кеш ответов обычных апстримов с lazy cache;
 #   8. домены из российских списков -> локальные резолверы (conf.d/forward-local.yaml);
 #      остальные -> DoH (Cloudflare + Quad9) с fallback на DoT (conf.d/forward-foreign.yaml);
 #   9. если «внешний» ответ попал в geoip RU — перепроверка локальным резолвером;
-#  10. опционально: блокировка ответа по IP из threat-ips.txt (кроме allow-domains.txt);
-#  11. минимальный/максимальный TTL.
+#  10. минимальный/максимальный TTL нового ответа обычного апстрима;
+#  11. опционально: блокировка свежего или кешированного ответа по IP из threat-ips.txt
+#      (кроме allow-domains.txt).
 # ECS (EDNS Client Subnet) не используется: плагины ecs/ecs_handler не подключены.
 
 log:
@@ -135,7 +136,7 @@ plugins:
     args:
       size: 32768
       lazy_cache_ttl: 86400     # устаревший ответ отдаётся с TTL 5 с, обновляется в фоне
-      dump_file: state/cache.dump
+      dump_file: state/public-cache.dump
       dump_interval: 3600
 
   # ---------- вспомогательные sequence ----------
@@ -166,6 +167,13 @@ plugins:
       - matches: has_resp
         exec: accept
       - exec: reject 3
+
+  - tag: seq_ad_zone
+    type: sequence
+    args:
+      - exec: $forward_ad
+      - matches: "!has_resp"
+        exec: reject 2
 
   - tag: seq_local_zone
     type: sequence
@@ -221,6 +229,27 @@ plugins:
       secondary: seq_keep_answer
       threshold: 800
 
+  # Кешируем ответы апстримов до применения IP-фильтра в main.
+  - tag: seq_public_resolve
+    type: sequence
+    args:
+      - exec: $cache_main
+      - matches: has_resp
+        exec: accept
+
+      - matches: qname $ru_domains
+        exec: mark 1
+      - matches: mark 1
+        exec: $ru_resolve
+      - matches: "!mark 1"
+        exec: $forward_foreign
+      - matches:
+          - "!mark 1"
+          - resp_ip $geoip_ru
+        exec: $recheck_ru
+      - matches: has_resp
+        exec: ttl 60-86400
+
   # ---------- главная цепочка ----------
   - tag: main
     type: sequence
@@ -260,38 +289,15 @@ plugins:
           - "!qname $allow_domains"
         exec: reject 3
 
-      - exec: $cache_main
-      - matches: has_resp
-        exec: accept
-
-      # условная пересылка ad-зон: до развилки RU/foreign; наружу эти имена не уходят
+      # AD DNS отвечает напрямую, даже если имя раньше кешировалось как публичное.
       - matches: qname $ad_zones
-        exec: $forward_ad
-      - matches:
-          - qname $ad_zones
-          - has_resp
-        exec: accept
-      - matches: qname $ad_zones
-        exec: reject 2
+        exec: goto seq_ad_zone
 
-      - matches: qname $ru_domains
-        exec: mark 1
-      - matches: mark 1
-        exec: $ru_resolve
-      - matches: "!mark 1"
-        exec: $forward_foreign
-      - matches:
-          - "!mark 1"
-          - resp_ip $geoip_ru
-        exec: $recheck_ru
-
+      - exec: $seq_public_resolve
       - matches:
           - "!qname $allow_domains"
           - resp_ip $threat_ips
         exec: reject 3
-
-      - matches: has_resp
-        exec: ttl 60-86400
 
   # ---------- серверы ----------
   - tag: udp_server

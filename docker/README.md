@@ -87,7 +87,7 @@ docker compose --project-directory docker -f docker/docker-compose.bridge.yml up
 |---|---|---|
 | `docker/data/config` | `/etc/mosdns` | `config.yaml`, `conf.d/`, hosts, правила. Списки этого каталога скрыты соседним монтированием |
 | `docker/data/lists` | `/etc/mosdns/lists` | `ru-domains.txt`, `ads-domains.txt`, `geoip-ru.txt` и каталог `.prev` после обновления |
-| `docker/data/cache` | `/var/lib/mosdns` | `cache.dump`. Ссылка `/etc/mosdns/state` указывает сюда |
+| `docker/data/cache` | `/var/lib/mosdns` | `public-cache.dump`. Ссылка `/etc/mosdns/state` указывает сюда |
 
 Первый `up` заполняет пустые каталоги файлами комплекта и подставляет параметры. Повторный `up` файлы не пересобирает. Команда `render` показывает дерево до запуска; если оно уже есть, нужен `--force` (снова записывает `forward-local`, `ptr-nets`, политику AAAA и строки `dns`/`gw`).
 

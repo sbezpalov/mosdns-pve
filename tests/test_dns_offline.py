@@ -21,6 +21,7 @@ HEADER = struct.Struct("!6H")
 QUESTION = struct.Struct("!2H")
 RECORD = struct.Struct("!HHIH")
 LENGTH = struct.Struct("!H")
+CACHE_DUMP = "state/public-cache.dump"
 
 
 def decode_name(message, offset):
@@ -122,12 +123,59 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def api_get(port, route):
+    no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with no_proxy.open(f"http://127.0.0.1:{port}{route}", timeout=1) as response:
+        return response.read()
+
+
+@contextlib.contextmanager
+def router(binary, tree):
+    port = free_port()
+    api = free_port()
+    while api == port:
+        api = free_port()
+    config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+    dns_listener = 'listen: "0.0.0.0:53"'
+    api_listener = 'http: "127.0.0.1:9099"'
+    if config.count(dns_listener) != 2 or config.count(api_listener) != 1:
+        raise RuntimeError("expected two DNS listeners and a loopback API in config.yaml")
+    config = config.replace(dns_listener, f'listen: "127.0.0.1:{port}"')
+    config = config.replace(api_listener, f'http: "127.0.0.1:{api}"')
+    (tree / "config.yaml").write_text(config, encoding="utf-8")
+    log_path = tree / "mosdns.log"
+    with log_path.open("wb") as log:
+        process = subprocess.Popen([binary, "start", "-c", "config.yaml"], cwd=tree, stdout=log, stderr=log)
+    try:
+        for _ in range(30):
+            if process.poll() is not None:
+                break
+            try:
+                ready = query(port, "probe.home.arpa") == (3, [])
+            except OSError:
+                ready = False
+            if ready:
+                yield port, api
+                return
+            time.sleep(0.1)
+        raise RuntimeError(log_path.read_text(encoding="utf-8", errors="replace"))
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 class RoutingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         stack = contextlib.ExitStack()
         cls.addClassCleanup(stack.close)
         tree = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        cls.tree = tree
         shutil.copytree(ROOT / "mosdns", tree, dirs_exist_ok=True)
         (tree / "generated").mkdir()
         (tree / "state").mkdir()
@@ -173,38 +221,22 @@ class RoutingTest(unittest.TestCase):
                 f"plugins:\n  - tag: forward_{name}\n    type: forward\n    args:\n"
                 f'      upstreams:\n        - addr: "127.0.0.1:{port}"\n', encoding="ascii"
             )
-        cls.port = free_port()
-        cls.api = free_port()
-        while cls.api == cls.port:
-            cls.api = free_port()
-        config = (ROOT / "config.yaml").read_text(encoding="utf-8")
-        dns_listener = 'listen: "0.0.0.0:53"'
-        api_listener = 'http: "127.0.0.1:9099"'
-        if config.count(dns_listener) != 2 or config.count(api_listener) != 1:
-            raise RuntimeError("expected two DNS listeners and a loopback API in config.yaml")
-        config = config.replace(dns_listener, f'listen: "127.0.0.1:{cls.port}"')
-        config = config.replace(api_listener, f'http: "127.0.0.1:{cls.api}"')
-        (tree / "config.yaml").write_text(config, encoding="utf-8")
-        log_path = tree / "mosdns.log"
-        with log_path.open("wb") as log:
-            process = subprocess.Popen([cls.binary, "start", "-c", "config.yaml"], cwd=tree, stdout=log, stderr=log)
-        stack.callback(cls.stop, process)
-        for _ in range(30):
-            if process.poll() is not None:
-                break
-            try:
-                if query(cls.port, "probe.home.arpa") == (3, []):
-                    return
-            except OSError:
-                pass
-            time.sleep(0.1)
-        raise RuntimeError(log_path.read_text(encoding="utf-8", errors="replace"))
+        cls.port, cls.api = stack.enter_context(router(cls.binary, tree))
 
-    @staticmethod
-    def stop(process):
-        if process.poll() is None:
-            process.terminate()
-        process.wait(timeout=5)
+    @contextlib.contextmanager
+    def restart_fixture(self):
+        with tempfile.TemporaryDirectory() as path:
+            tree = Path(path)
+            shutil.copytree(self.tree, tree, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("state", "config.yaml", "mosdns.log"))
+            (tree / "state").mkdir()
+            yield tree
+
+    def cache_hits(self, api):
+        metrics = api_get(api, "/metrics").decode("ascii")
+        counter = re.search(r'^mosdns_cache_hit_total\{tag="cache_main"\} (\d+)$', metrics, re.MULTILINE)
+        self.assertIsNotNone(counter)
+        return int(counter[1])
 
     def test_local_zone_and_acl(self):
         self.assertEqual(query(self.port, "wb.home.arpa"), (0, ["10.10.10.2"]))
@@ -233,6 +265,38 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "bad-ip.test"), (3, []))
         self.assertEqual(query(self.port, "allow-bad-ip.test"), (0, ["198.51.100.77"]))
 
+    def test_changed_threat_ips_apply_to_cached_responses(self):
+        with self.restart_fixture() as tree:
+            rules = tree / "lists/threat-ips.txt"
+            rules.write_text("", encoding="ascii")
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "bad-ip.test"), (0, ["198.51.100.77"]))
+                saved_cache = api_get(api, "/plugins/cache_main/dump")
+            (tree / CACHE_DUMP).write_bytes(saved_cache)
+            rules.write_text("198.51.100.77/32\n", encoding="ascii")
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "bad-ip.test"), (3, []))
+                self.assertEqual(self.cache_hits(api), 1)
+                saved_cache = api_get(api, "/plugins/cache_main/dump")
+            (tree / CACHE_DUMP).write_bytes(saved_cache)
+            rules.write_text("", encoding="ascii")
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "bad-ip.test"), (0, ["198.51.100.77"]))
+                self.assertEqual(self.cache_hits(api), 1)
+
+    def test_ad_zone_ignores_cached_public_responses(self):
+        with self.restart_fixture() as tree:
+            zones = tree / "ad-zones.txt"
+            zones.write_text("", encoding="ascii")
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "host.ad.test"), (0, ["203.0.113.99"]))
+                saved_cache = api_get(api, "/plugins/cache_main/dump")
+            (tree / CACHE_DUMP).write_bytes(saved_cache)
+            zones.write_text("ad.test\n", encoding="ascii")
+            with router(self.binary, tree) as (port, api):
+                self.assertEqual(query(port, "host.ad.test"), (0, ["192.0.2.77"]))
+                self.assertEqual(self.cache_hits(api), 0)
+
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {
             "ru.test": "192.0.2.10",
@@ -247,12 +311,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "blocked.test"), (3, []))
         self.assertEqual(query(self.port, "forced.test"), (3, []))
         self.assertEqual(query(self.port, "world.test"), (0, ["203.0.113.20"]))
-        no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with no_proxy.open(f"http://127.0.0.1:{self.api}/metrics", timeout=1) as response:
-            metrics = response.read().decode("ascii")
-        counter = re.search(r'^mosdns_cache_hit_total\{tag="cache_main"\} (\d+)$', metrics, re.MULTILINE)
-        self.assertIsNotNone(counter)
-        self.assertGreater(int(counter[1]), 0)
+        self.assertGreater(self.cache_hits(self.api), 0)
 
 
 if __name__ == "__main__":
