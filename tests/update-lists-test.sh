@@ -99,6 +99,10 @@ if [ "${CHECK_STARTUP_LOCK:-0}" = 1 ]; then
 fi
 count=$(cat "$RESTART_STATE")
 printf '%s\n' "$((count + 1))" > "$RESTART_STATE"
+if [ "${PUBLISH_SCENARIO:-}" = restart ]; then
+  kill -KILL "$(cat "$FIXTURE_DIR/interrupted-updater")"
+  exit 1
+fi
 [ "$count" -ne 0 ] || [ "${RESTART_SCENARIO:-}" != fail ]
 SH
 cat > "$WORK/bin/mv" <<'SH'
@@ -183,16 +187,16 @@ unchanged
 # SIGKILL оставляет смесь старых и новых файлов. Следующий запуск восстанавливает
 # набор до обращения к источникам, даже если их загрузка снова не удалась.
 interrupt_update() {
-  PUBLISH_SCENARIO=interrupt sh "$ROOT/update-lists.sh" > "$WORK/interrupted.log" 2>&1 &
+  PUBLISH_SCENARIO=${1:-interrupt} sh "$ROOT/update-lists.sh" > "$WORK/interrupted.log" 2>&1 &
   interrupted=$!
   printf '%s\n' "$interrupted" > "$WORK/interrupted-updater"
   if wait "$interrupted"; then exit 1; fi
   grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
   grep -Fxq 'domain:ad.example' "$MOSDNS_DIR/lists/ads-domains.txt"
-  [ "$(cat "$RESTART_STATE")" = 0 ]
 }
 prepare
 interrupt_update
+[ "$(cat "$RESTART_STATE")" = 0 ]
 if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
 if ! unchanged; then
   printf 'После SIGKILL и ошибки загрузки остались частично опубликованные списки.\n' >&2
@@ -200,6 +204,29 @@ if ! unchanged; then
 fi
 grep -Fxq 'domain:old-ads.example' "$MOSDNS_DIR/lists/.prev/ads-domains.txt"
 [ "$(cat "$RESTART_STATE")" = 1 ]
+[ ! -e "$MOSDNS_DIR/lists/.pending" ]
+
+prepare
+interrupt_update restart
+[ "$(cat "$RESTART_STATE")" = 1 ]
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater --no-restart > "$WORK/no-restart.log" 2>&1; then exit 1; fi
+if [ ! -f "$MOSDNS_DIR/lists/.pending/ru-domains.txt" ]; then
+  printf 'Откат с --no-restart удалил снимок списков.\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+grep -Fq 'повторите команду без --no-restart' "$WORK/no-restart.log"
+[ "$(cat "$RESTART_STATE")" = 1 ]
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 2 ]
+[ ! -e "$MOSDNS_DIR/lists/.pending" ]
+
+prepare
+interrupt_update
+if GEOIP_RU_V6_URLS="$WORK/geo6-empty" updater --no-restart; then exit 1; fi
+unchanged
+[ "$(cat "$RESTART_STATE")" = 0 ]
 [ ! -e "$MOSDNS_DIR/lists/.pending" ]
 
 # OpenRC и Docker используют этот путь до запуска mosdns. Повторный запуск

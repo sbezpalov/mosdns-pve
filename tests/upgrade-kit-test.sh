@@ -440,12 +440,19 @@ fi
 grep -Fq 'прервано обновление комплекта' "$WORK/pending-reload.log"
 if UPGRADE_INTERRUPTION=restore-fail upgrade --from "$WORK/unavailable.tar.gz"; then fail "не замечен сбой восстановления"; fi
 [ -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "потерян снимок после сбоя восстановления"
-if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
+if upgrade --from "$WORK/unavailable.tar.gz" --no-restart; then fail "несуществующий архив принят"; fi
 previous_kit
 [ "$(cat "$RESTART_COUNT")" = 0 ] || fail "сервис перезапущен после прерывания до первого перезапуска"
 
 interrupt_upgrade restart
 [ "$(cat "$RESTART_COUNT")" = 1 ] || fail "не прерван первый перезапуск"
+if upgrade --from "$WORK/unavailable.tar.gz" --no-restart > "$WORK/no-restart.log" 2>&1; then
+  fail "разрешено восстановление без проверки перезапуска"
+fi
+[ -d "$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending" ] || fail "потерян снимок после прерванного перезапуска"
+cmp -s "$ROOT/vm/mosdns-ctl.sh" "$MOSDNS_SBIN_DIR/mosdns-ctl" || fail "--no-restart изменил файлы"
+[ "$(cat "$RESTART_COUNT")" = 1 ] || fail "--no-restart перезапустил службу"
+grep -Fq 'повторите команду без --no-restart' "$WORK/no-restart.log"
 if upgrade --from "$WORK/unavailable.tar.gz"; then fail "несуществующий архив принят"; fi
 previous_kit
 [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "повторный запуск не перезапустил службу с восстановленными файлами"

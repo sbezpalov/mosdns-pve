@@ -88,6 +88,7 @@ publishing=0
 restart_attempted=0
 
 restart_service() {
+  rm -f -- "$PENDING/.not-restarted" || return 1
   # Разрешаем запуск только после полной подмены или восстановления всех файлов.
   : > "$PENDING/.restart-ready" || return 1
   restart_with_cmd
@@ -118,6 +119,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
+  # Старый снимок без отметки мог остаться после начала перезапуска.
+  if [ "$restart" -eq 0 ] && [ ! -f "$PENDING/.not-restarted" ]; then
+    die "восстановление требует перезапуска; повторите команду без --no-restart"
+  fi
   rollback_list_update "$restart" || die "не удалось завершить предыдущий откат, резервные файлы в $PENDING"
 fi
 need_cmd curl python3 awk sort cmp mktemp dig
@@ -462,6 +467,7 @@ trial_start "$WORK/tree" 8>&- 9>&- || die "mosdns не стартовал с н�
 # ---------------------------------------------------------------- снимок и подмена
 PREV="$LISTS_DIR/.prev"
 mkdir -p "$PREV" "$WORK/previous"
+: > "$WORK/previous/.not-restarted"
 for f in $mosdns_list_names; do
   active="$LISTS_DIR/$f.txt"
   if [ -e "$active" ] || [ -L "$active" ]; then

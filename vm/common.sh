@@ -149,6 +149,10 @@ rollback_pending_kit() {
     retire_pending_kit
     return
   fi
+  if [ "$1" -eq 0 ] && [ -f "$kit_pending/.restart" ]; then
+    log "ОШИБКА: восстановление требует перезапуска; повторите команду без --no-restart"
+    return 1
+  fi
   log "восстанавливаем прежние файлы"
   if ! restore_pending_kit; then
     log "ОШИБКА: не все файлы восстановлены; резервная копия в $kit_pending"

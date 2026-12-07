@@ -190,6 +190,11 @@ interrupt_install() {
   [ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
 }
 interrupt_install
+if RELEASE_OFFLINE=1 install_test --no-restart > "$WORK/no-restart.log" 2>&1; then exit 1; fi
+[ -f "$MOSDNS_BIN.pending/previous" ] || { printf 'Откат с --no-restart удалил снимок бинарника.\n' >&2; exit 1; }
+[ "$("$MOSDNS_BIN" version)" = v5.3.4-0-g1234567 ]
+[ "$(cat "$RESTART_STATE")" = 1 ]
+grep -Fq 'повторите команду без --no-restart' "$WORK/no-restart.log"
 if RELEASE_OFFLINE=1 RESTART_SCENARIO=always-fail install_test; then exit 1; fi
 old_version
 [ -f "$MOSDNS_BIN.pending/previous" ]

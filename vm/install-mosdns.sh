@@ -94,7 +94,10 @@ trap 'exit 143' TERM
 if [ -e "$pending" ] || [ -L "$pending" ]; then
   try_lock_binary_publication || die "не удалось получить блокировку публикации бинарника"
   if [ -e "$pending" ] || [ -L "$pending" ]; then
-    if [ "$restart" -eq 1 ] && [ -f "$pending/.restart" ]; then need_cmd dig; fi
+    if [ -f "$pending/.restart" ]; then
+      [ "$restart" -eq 1 ] || die "восстановление требует перезапуска; повторите команду без --no-restart"
+      need_cmd dig
+    fi
     rollback_binary "$restart" || die "не удалось завершить предыдущий откат, копия в $pending"
     log "восстановлен бинарник после прерванного обновления"
   fi
