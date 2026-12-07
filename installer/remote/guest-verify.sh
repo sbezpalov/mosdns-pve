@@ -15,6 +15,18 @@ sanitize_val() {
 }
 
 read_dns_endpoints() (
+  common_lib=${MOSDNS_LIB:-${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}/common.sh}
+  if [ -r "$common_lib" ]; then
+    # The installed library is checked separately and can come from an older kit.
+    # shellcheck source=/dev/null
+    . "$common_lib"
+  fi
+  if command -v mosdns_dns_endpoints >/dev/null 2>&1; then
+    mosdns_dns_endpoints "$MOSDNS_DIR/config.yaml"
+    exit $?
+  fi
+
+  # Совместимость с гостями, обновлёнными из старого архива.
   work=$(mktemp -d) || exit 1
   trap 'rm -rf -- "$work"' EXIT
   "$MOSDNS_BIN" config conv -i "$MOSDNS_DIR/config.yaml" -o "$work/config.json" >/dev/null || exit 1
@@ -130,7 +142,7 @@ probe_transport() (
   while read -r kind host port; do
     [ "$kind" = "$protocol" ] || continue
     probe_host=$host
-    if [ "$protocol" = udp ]; then port=${CHECK_PORT:-$port}; fi
+    if [ "$protocol" = udp ]; then port=${udp_override:-$port}; fi
     probe_dig "$LOCAL_PROBE" 5 "$@"
     local_status=$status
     probe_dig "$EXTERNAL_PROBE" 10 "$@"
@@ -149,8 +161,12 @@ EOF
 )
 
 endpoints=
+udp_override=
 if command -v dig >/dev/null 2>&1 && [ -x "$MOSDNS_BIN" ]; then
   endpoints=$(read_dns_endpoints 2>/dev/null) || endpoints=
+  if [ -n "${CHECK_PORT:-}" ] && [ "$(printf '%s\n' "$endpoints" | awk '$1 == "udp" {n++} END {print n}')" = 1 ]; then
+    udp_override=$CHECK_PORT
+  fi
 fi
 probe_transport udp
 probe_transport tcp

@@ -684,19 +684,46 @@ grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade 
 # --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
 verify_bin=$WORK/verify-bin
 mkdir -p "$verify_bin"
-cat > "$verify_bin/mosdns" <<'SH'
-#!/bin/sh
-case "$1" in
-  version) printf 'v5.3.4\n' ;;
-  config)
-    [ "${MOCK_DNS_CONFIG_FAIL:-0}" = 0 ] && [ "$2" = conv ] && [ "$3" = -i ] && [ -r "$4" ] && [ "$5" = -o ] || exit 2
-    cat > "$6" <<'JSON'
-{"plugins":[{"tag":"dns-main","type":"udp_server","args":{"listen":"10.10.10.53:15453"}},{"tag":"dns-tcp","type":"tcp_server","args":{"listen":"[::1]:15454"}}]}
-JSON
-    ;;
-  *) exit 2 ;;
+# Windows Python can launch a native executable when resolving includes.
+# Running Python from this directory makes `config` and `version` its fixtures.
+verify_mosdns=$(python3 -c 'import sys; print(sys.executable, end="")')
+case "$(uname -s)" in
+  MSYS*|MINGW*|CYGWIN*) verify_mosdns=$(cygpath -u -- "$verify_mosdns") ;;
 esac
-SH
+cat > "$verify_bin/version" <<'PY'
+import sys
+
+sys.stdout.write("v5.3.4")
+PY
+cat > "$verify_bin/config" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+_, command, input_flag, source, output_flag, target = sys.argv
+if (command, input_flag, output_flag) != ("conv", "-i", "-o"):
+    sys.exit(2)
+if os.environ.get("MOCK_DNS_CONFIG_FAIL", "0") != "0" or not Path(source).is_file():
+    sys.exit(2)
+
+layout = os.environ.get("MOCK_DNS_LAYOUT", "root")
+plugins = [
+    {"tag": "dns-main", "type": "udp_server", "args": {"listen": "10.10.10.53:15453"}},
+    {"tag": "dns-tcp", "type": "tcp_server", "args": {"listen": "[::1]:15454"}},
+]
+config = {"plugins": plugins}
+if Path(source).name == "config.yaml":
+    if layout == "included":
+        config = {"plugins": [], "include": ["listeners.yaml"]}
+    elif layout == "missing":
+        config["include"] = ["missing-listeners.yaml"]
+    elif layout == "multiple":
+        plugins.append(
+            {"tag": "dns-extra", "type": "udp_server", "args": {"listen": "10.10.10.53:15455"}}
+        )
+Path(target).write_text(json.dumps(config), encoding="ascii")
+PY
 cat > "$verify_bin/rc-service" <<'SH'
 #!/bin/sh
 printf ' * status: started\n'
@@ -715,7 +742,14 @@ cat > "$verify_bin/dig" <<'SH'
 #!/bin/sh
 [ "$1" = -r ] && [ "$4" = -p ] || exit 1
 case " $* " in
-  *' +notcp +ignore '*) [ "$5" = 15453 ] && [ "$6" = '@10.10.10.53' ] || exit 1 ;;
+  *' +notcp +ignore '*)
+    [ "$6" = '@10.10.10.53' ] || exit 1
+    case "$5" in
+      15453) ;;
+      15455) printf ';; no servers could be reached\n'; exit 9 ;;
+      *) exit 1 ;;
+    esac
+    ;;
   *' +tcp '*)
     [ "$5" = 15454 ] && [ "$6" = '@::1' ] || exit 1
     if [ "${MOCK_DNS_TCP_FAIL:-0}" = 1 ]; then
@@ -744,14 +778,16 @@ chmod +x "$verify_bin/"*
 printf '#!/bin/sh\necho up\n' > "$MOSDNS_SBIN_DIR/mosdns-upgrade"
 chmod +x "$MOSDNS_SBIN_DIR/mosdns-upgrade"
 sed 's/0\.0\.0\.0:53/10.10.10.53:15453/g' "$ROOT/config.yaml" > "$MOSDNS_DIR/config.yaml"
+: > "$MOSDNS_DIR/listeners.yaml"
 
 # shellcheck disable=SC2329  # Подстановки вызываются из дочернего Bash.
 verify_guest() (
+  cd "$verify_bin"
   rc-service() { "$verify_bin/rc-service" "$@"; }
   curl() { "$verify_bin/curl" "$@"; }
   dig() { "$verify_bin/dig" "$@"; }
   awk() { "$pve_bin/awk" "$@"; }
-  export verify_bin pve_bin MOSDNS_BIN="$verify_bin/mosdns"
+  export verify_bin pve_bin MOSDNS_BIN="$verify_mosdns"
   export -f rc-service curl dig awk
   if [ "${1:-}" = stdin ]; then
     cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | bash
@@ -776,6 +812,23 @@ printf '%s\n' "$verify_out" | grep -Fxq 'probe_tcp_host=::1' || fail "guest-veri
 
 verify_out=$(verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "guest-verify не проверил API при передаче скриптов по SSH"
+
+printf '# common.sh из старого архива\n' > "$WORK/legacy-common.sh"
+verify_out=$(MOSDNS_LIB="$WORK/legacy-common.sh" verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify потерял UDP старого архива"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify потерял TCP старого архива"
+
+verify_out=$(MOCK_DNS_LAYOUT=included verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify потерял UDP из include"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify потерял TCP из include"
+
+verify_out=$(MOCK_DNS_LAYOUT=missing verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=UNKNOWN' || fail "guest-verify принял отсутствующий include"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=UNKNOWN' || fail "guest-verify принял TCP при отсутствующем include"
+
+verify_out=$(MOCK_DNS_LAYOUT=multiple CHECK_PORT=15453 verify_guest stdin)
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=TIMEOUT' || fail "CHECK_PORT скрыл отказ второго UDP-слушателя"
+printf '%s\n' "$verify_out" | grep -Fxq 'dns_tcp_external_status=NOERROR' || fail "guest-verify потерял исправный TCP"
 
 verify_out=$(MOCK_DNS_TCP_FAIL=1 verify_guest stdin)
 printf '%s\n' "$verify_out" | grep -Fxq 'dns_external_status=NOERROR' || fail "guest-verify потерял исправный UDP"
