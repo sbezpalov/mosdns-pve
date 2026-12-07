@@ -3,7 +3,7 @@
 # Использование: mosdns-ctl {status|check|reload|recover|gen-ptr|aaaa block|pass|lan on|off|querylog on|off|flush|test}
 set -eu
 
-openrc_runtime=/run/mosdns
+openrc_runtime=${OPENRC_RUNTIME:-/run/mosdns}
 if [ "${1:-}" = openrc-run ]; then
   MOSDNS_LIB=$openrc_runtime/common.sh
 fi
@@ -13,6 +13,7 @@ fi
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 confd=${MOSDNS_CONFD:-/etc/conf.d/mosdns}
+MOSDNS_LIB_DIR=${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}
 
 usage() {
   cat >&2 <<USAGE
@@ -35,7 +36,7 @@ gen_ptr() (
   hosts="$MOSDNS_DIR/hosts-home.txt"
   out="$MOSDNS_DIR/generated/ptr-home.txt"
   [ -r "$hosts" ] || die "нет файла $hosts"
-  mkdir -p "$MOSDNS_DIR/generated" || die "не удалось создать каталог PTR"
+  (umask 022; mkdir -p -- "$MOSDNS_DIR/generated") || die "не удалось создать каталог PTR"
   tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
   trap 'rm -f -- "$tmp"' EXIT
   awk '
@@ -157,7 +158,7 @@ lock_mcp_operation() {
 
 check_mcp_recovery() {
   command -v mcp_commit_completed >/dev/null || die "установите обновлённый common.sh"
-  [ -r /usr/local/lib/mosdns/start-mosdns.py ] || die "не установлен помощник запуска mosdns"
+  [ -r "$MOSDNS_LIB_DIR/start-mosdns.py" ] || die "не установлен помощник запуска mosdns"
   if [ -x "$openrc_runtime/mosdns-ctl" ]; then
     version=$(MOSDNS_LIB="$openrc_runtime/common.sh" "$openrc_runtime/mosdns-ctl" mcp-recovery-version) ||
       die "перезапустите mosdns через OpenRC для обновления механизма восстановления"
@@ -188,25 +189,42 @@ prepare_openrc() (
   lock_startup || die "не удалось получить блокировку запуска"
   stage=$(mktemp -d "$openrc_runtime/.launcher.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
-  # Откат комплекта может заменить установленные скрипты уже работающей службы.
-  cp /usr/local/sbin/mosdns-ctl /usr/local/lib/mosdns/common.sh "$stage/"
-  cp /usr/local/lib/mosdns/start-mosdns.py "$stage/"
-  chmod 0700 "$stage/mosdns-ctl"
-  chmod 0600 "$stage/common.sh" "$stage/start-mosdns.py"
-  if [ -r /usr/local/lib/mosdns/prepare-cache.py ]; then
-    cp /usr/local/lib/mosdns/prepare-cache.py "$stage/"
-    chmod 0600 "$stage/prepare-cache.py"
+  mkdir -p "$stage/fallback" "$stage/active"
+  # Откат комплекта может заменить установленные скрипты уже работающей службы;
+  # запасная копия нужна только если откат вернёт комплект без openrc-run.
+  cp "$MOSDNS_SBIN_DIR/mosdns-ctl" "$MOSDNS_LIB_DIR/common.sh" "$stage/fallback/"
+  cp "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/fallback/"
+  chmod 0700 "$stage/fallback/mosdns-ctl"
+  chmod 0600 "$stage/fallback/common.sh" "$stage/fallback/start-mosdns.py"
+  if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
+    cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/fallback/"
+    chmod 0600 "$stage/fallback/prepare-cache.py"
   fi
   recover_binary_before_start retain
   rm -f -- "$openrc_runtime/querylog-restored"
   recover_kit_before_start publish_restored_openrc_config retain
   recover_lists_before_start retain
   publish_openrc_config
+  source_dir=$stage/fallback
+  if [ -r "$MOSDNS_SBIN_DIR/mosdns-ctl" ] && [ -r "$MOSDNS_LIB_DIR/common.sh" ] &&
+    [ -r "$MOSDNS_LIB_DIR/start-mosdns.py" ] &&
+    grep -Fq 'openrc-run' "$MOSDNS_SBIN_DIR/mosdns-ctl" &&
+    grep -Fq 'confirm_startup_recovery' "$MOSDNS_LIB_DIR/common.sh"; then
+    cp "$MOSDNS_SBIN_DIR/mosdns-ctl" "$MOSDNS_LIB_DIR/common.sh" \
+      "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/active/"
+    chmod 0700 "$stage/active/mosdns-ctl"
+    chmod 0600 "$stage/active/common.sh" "$stage/active/start-mosdns.py"
+    if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
+      cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/active/"
+      chmod 0600 "$stage/active/prepare-cache.py"
+    fi
+    source_dir=$stage/active
+  fi
   for file in mosdns-ctl common.sh start-mosdns.py; do
-    mv -fT "$stage/$file" "$openrc_runtime/$file"
+    mv -fT "$source_dir/$file" "$openrc_runtime/$file"
   done
-  if [ -f "$stage/prepare-cache.py" ]; then
-    mv -fT "$stage/prepare-cache.py" "$openrc_runtime/prepare-cache.py"
+  if [ -f "$source_dir/prepare-cache.py" ]; then
+    mv -fT "$source_dir/prepare-cache.py" "$openrc_runtime/prepare-cache.py"
   else
     rm -f -- "$openrc_runtime/prepare-cache.py"
   fi
@@ -243,10 +261,13 @@ run_openrc() {
 
   if [ "$((recovered_kit + recovered_binary + recovered_lists))" -gt 0 ]; then
     recovery_dir=$(mktemp -d "$openrc_runtime/.recovery-ready.XXXXXX") || die "не удалось подготовить проверку восстановления"
+    mosdns_pid=$$
     (
-      unlock_startup
-      confirm_startup_recovery "$$" "$recovery_dir" "$openrc_runtime/config.yaml"
-    ) &
+      (
+        unlock_startup
+        confirm_startup_recovery "$mosdns_pid" "$recovery_dir" "$openrc_runtime/config.yaml"
+      ) &
+    )
     exec python3 -B "$openrc_runtime/start-mosdns.py" "$MOSDNS_BIN" "$MOSDNS_DIR" "$openrc_runtime/config.yaml" \
       --ready-file "$recovery_dir/loaded" 6>&- 7>&- 8>&-
   fi

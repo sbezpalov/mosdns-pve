@@ -83,7 +83,7 @@ LISTS_DIR="$MOSDNS_DIR/lists"
 PENDING="$LISTS_DIR/.pending"
 PREV="$LISTS_DIR/.prev"
 PREV_PENDING="$LISTS_DIR/.prev.pending"
-mkdir -p "$LISTS_DIR"
+(umask 022; mkdir -p -- "$LISTS_DIR")
 
 lock_maintenance "$LOCK_FILE"
 try_lock_list_publication "$LISTS_DIR" || die "не удалось получить блокировку публикации списков"

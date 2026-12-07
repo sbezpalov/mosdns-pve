@@ -59,7 +59,7 @@ printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' \
   || die "SHA-256 должен содержать 64 шестнадцатеричных символа"
 sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
 
-need_cmd sha256sum tar awk mktemp cp
+need_cmd python3 sha256sum mktemp cp
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-guest-upgrade.XXXXXX")
 cleanup() {
@@ -77,22 +77,63 @@ have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
 [ "$have" = "$sha256_want" ] || die "SHA-256 архива не совпадает: ожидалось $sha256_want, получено $have"
 printf 'SHA-256 архива совпадает (%s)\n' "$have" >&2
 
-if ! tar -tzf "$snapshot" > "$WORK/tar.list"; then
-  die "не удалось прочитать список файлов архива: $archive"
-fi
-
-if awk '
-  { sub(/^\.\//, "") }
-  /^\// || /(^|\/)\.\.(\/|$)/ { bad = 1 }
-  END { exit bad }
-' "$WORK/tar.list"; then
-  :
-else
-  die "архив содержит небезопасные пути (/ или ..): $archive"
-fi
-
 mkdir -p "$WORK/extract"
-tar -xzf "$snapshot" -C "$WORK/extract" || die "ошибка распаковки архива: $archive"
+python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива: $archive"
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tarfile
+
+archive_path = Path(sys.argv[1])
+extract_root = Path(sys.argv[2]).resolve()
+max_members = 5000
+max_bytes = 64 * 1024 * 1024
+
+try:
+    with tarfile.open(archive_path, "r:gz") as archive:
+        members = archive.getmembers()
+        if len(members) > max_members:
+            print("ОШИБКА: архив содержит слишком много записей", file=sys.stderr)
+            sys.exit(1)
+        total_bytes = 0
+        targets = []
+        for member in members:
+            if not (member.isfile() or member.isdir()):
+                print(f"ОШИБКА: архив содержит недопустимые типы записей: {member.name}", file=sys.stderr)
+                sys.exit(1)
+            name = member.name
+            if not name or "\x00" in name or "\\" in name or name.startswith("/"):
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            parts = PurePosixPath(name).parts
+            if (parts and ":" in parts[0]) or any(part == ".." for part in parts):
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            if member.size < 0:
+                print(f"ОШИБКА: некорректный размер записи в архиве: {name}", file=sys.stderr)
+                sys.exit(1)
+            total_bytes += member.size
+            if total_bytes > max_bytes:
+                print("ОШИБКА: распакованный размер архива превышает 64 МиБ", file=sys.stderr)
+                sys.exit(1)
+            dest = (extract_root / Path(*parts)).resolve()
+            if dest != extract_root and extract_root not in dest.parents:
+                print(f"ОШИБКА: архив содержит небезопасные пути: {name}", file=sys.stderr)
+                sys.exit(1)
+            targets.append((member, dest))
+
+        for member, dest in targets:
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+        for member, dest in targets:
+            if member.isfile():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, dest.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+except (tarfile.TarError, EOFError, OSError) as error:
+    print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
 
 KIT=
 if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/vm/upgrade-kit.sh" ]; then

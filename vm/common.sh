@@ -51,7 +51,7 @@ lock_maintenance() {
     if [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] && [ -f "$kit_pending/.switch" ]; then
       die "прервано переключение конфигурации; запустите mosdns-ctl recover для восстановления"
     fi
-    die "прервано обновление комплекта; запустите mosdns-upgrade для восстановления"
+    die "прервано обновление комплекта; запустите mosdns-ctl recover для восстановления"
   fi
 }
 
@@ -359,7 +359,7 @@ confirm_startup_recovery() (
     log 'запуск не подтверждён, снимки восстановления сохранены'
     exit 1
   fi
-  if ! wait_for_config_dns 10 "$3" || ! kill -0 "$1" 2>/dev/null; then
+  if ! wait_for_config_dns 10 "$3" "$1" || ! kill -0 "$1" 2>/dev/null; then
     log 'DNS не подтвердил восстановление, снимки сохранены'
     exit 1
   fi
@@ -740,18 +740,27 @@ EOF
 
 wait_for_config_dns() (
   attempts=$1
+  watch_pid=${3:-}
   [ "$attempts" -gt 0 ] || exit 1
   plan=$(mosdns_listener_verification_plan "${2:-$MOSDNS_DIR/config.yaml}") || {
     log "не удалось подготовить проверку DNS"
     exit 1
   }
   while [ "$attempts" -gt 0 ]; do
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
+      exit 1
+    fi
     if startup_read_lock "$MOSDNS_DIR"; then
       if failed=$(probe_dns_plan "$plan"); then exit 0; fi
     else
       failed="mosdns ещё загружает конфигурацию"
     fi
     unlock_startup
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
+      exit 1
+    fi
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done

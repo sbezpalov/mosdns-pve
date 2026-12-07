@@ -728,6 +728,35 @@ bad_trav_sha=${bad_trav_sha%% *}
 if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-traversal.tar.gz" --sha256 "$bad_trav_sha" 2>/dev/null; then
   fail "guest-upgrade принял архив с path traversal"
 fi
+python3 -B - "$WORK/bad-sym.tar.gz" "$WORK/bad-lnk.tar.gz" <<'PY'
+import io
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("mosdns/ad-zones.txt")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/hosts"
+    tf.addfile(info)
+
+with tarfile.open(sys.argv[2], "w:gz") as tf:
+    cfg = tarfile.TarInfo("config.yaml")
+    data = b"log: {level: info}\n"
+    cfg.size = len(data)
+    tf.addfile(cfg, io.BytesIO(data))
+    hl = tarfile.TarInfo("mosdns/ad-zones.txt")
+    hl.type = tarfile.LNKTYPE
+    hl.linkname = "config.yaml"
+    tf.addfile(hl)
+PY
+bad_sym_sha=$(sha256sum "$WORK/bad-sym.tar.gz"); bad_sym_sha=${bad_sym_sha%% *}
+bad_lnk_sha=$(sha256sum "$WORK/bad-lnk.tar.gz"); bad_lnk_sha=${bad_lnk_sha%% *}
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-sym.tar.gz" --sha256 "$bad_sym_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с символической ссылкой"
+fi
+if sh "$ROOT/installer/remote/guest-upgrade.sh" --archive "$WORK/bad-lnk.tar.gz" --sha256 "$bad_lnk_sha" 2>/dev/null; then
+  fail "guest-upgrade принял архив с жёсткой ссылкой"
+fi
 
 setup_fake_guest() {
   rm -rf -- "$WORK/g"
@@ -758,12 +787,19 @@ archive_plan() (
   export HASH_PATH="$WORK/archive-hashed" TAR_PATHS="$WORK/archive-reads"
   : > "$TAR_PATHS"
   sha256sum() { printf '%s\n' "$1" > "$HASH_PATH"; command sha256sum "$@"; }
-  tar() { printf '%s\n' "$2" >> "$TAR_PATHS"; command tar "$@"; }
-  export -f sha256sum tar
+  python3() {
+    for arg in "$@"; do
+      case "$arg" in
+        *.tar.gz) printf '%s\n' "$arg" >> "$TAR_PATHS" ;;
+      esac
+    done
+    command python3 "$@"
+  }
+  export -f sha256sum python3
   plan=$(PATH="$guest_bin:$PATH" bash "$1" "$2" "$kit_tgz" --sha256 "$kit_sha" --dry-run) || fail "не удалось построить план для $1"
   snapshot=$(cat "$HASH_PATH")
   [ -n "$snapshot" ] && [ "$snapshot" != "$kit_tgz" ] || fail "SHA-256 должен проверять приватную копию архива"
-  printf '%s\n' "$snapshot" "$snapshot" | cmp -s - "$TAR_PATHS" || fail "список и распаковка должны читать проверенную копию архива"
+  printf '%s\n' "$snapshot" | cmp -s - "$TAR_PATHS" || fail "распаковка должна читать проверенную копию архива"
   printf '%s\n' "$plan"
 )
 
