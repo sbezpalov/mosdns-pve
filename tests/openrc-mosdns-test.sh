@@ -44,6 +44,19 @@ cmp "$config" /run/mosdns/config.yaml
 [ "$(stat -c '%a %U:%G' /run/mosdns)" = '750 root:mosdns' ]
 [ "$(stat -c '%a %U:%G' /run/mosdns/config.yaml)" = '640 root:mosdns' ]
 
+# Подмена пробных портов не должна скрывать ошибки исходных адресов.
+sed 's/http: "127.0.0.1:9099"/http: true/' /tmp/openrc-original.yaml > "$config"
+if /usr/local/sbin/mosdns-ctl check > /tmp/openrc-invalid-check.log 2>&1; then
+  exit 1
+fi
+grep -Fq 'API mosdns должен слушать только 127.0.0.1:9099' /tmp/openrc-invalid-check.log
+sed 's/listen: "0.0.0.0:53"/listen: invalid-address/' /tmp/openrc-original.yaml > "$config"
+if /usr/local/sbin/mosdns-ctl check > /tmp/openrc-invalid-check.log 2>&1; then
+  exit 1
+fi
+grep -Fq 'некорректный адрес DNS-слушателя udp: invalid-address' /tmp/openrc-invalid-check.log
+cp /tmp/openrc-original.yaml "$config"
+
 # Тот же допустимый YAML должен проверяться и запускаться одинаково.
 python3 -B - "$config" <<'PY'
 from pathlib import Path

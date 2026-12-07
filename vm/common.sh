@@ -393,18 +393,20 @@ def dns_endpoints(servers):
             raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
+        elif ":" in host:
+            raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
         host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
         if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
             raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
-        print(transport, host, int(port))
+        yield transport, host, int(port)
 
 
 def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file):
     if not all(0 < port <= 65535 for port in (dns_port, api_port)) or dns_port == api_port:
         raise ValueError("некорректные порты пробного запуска")
     api = config.get("api")
-    if not isinstance(api, dict) or not api.get("http"):
-        raise ValueError("в конфигурации нет api.http для пробного запуска")
+    if not isinstance(api, dict) or api.get("http") != "127.0.0.1:9099":
+        raise ValueError("API mosdns должен слушать только 127.0.0.1:9099")
     api["http"] = f"127.0.0.1:{api_port}"
     primary = set()
     extra_ports = (port for port in range(dns_port + 1, 65536) if port != api_port)
@@ -436,11 +438,13 @@ def main():
     config = json.loads(Path(parsed).read_bytes())
     plugins = list(plugins_in_order(binary, directory, config, ()))
     servers = listeners(plugins)
+    endpoints = list(dns_endpoints(servers))
     if mode == "trial":
         dns, api, plan = arguments
         prepare_trial(config, plugins, servers, int(dns), int(api), plan)
     elif mode == "endpoints":
-        dns_endpoints(servers)
+        for endpoint in endpoints:
+            print(*endpoint)
     else:
         raise ValueError("неизвестный режим проверки слушателей")
 
