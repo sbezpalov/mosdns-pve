@@ -513,6 +513,70 @@ SH
   WORK="$WORK" ctl flush >/dev/null
   grep -Fq 'cache_main/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_main"
   grep -Fq 'cache_servfail/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_servfail"
+
+  # Docker-ограничение для querylog и флаг --for N
+  if MOSDNS_CONFD=/etc/conf.d/mosdns RESTART_CMD=/usr/local/sbin/mosdns-restart ctl querylog on 2>"$WORK/docker-qlog.log"; then
+    fail "querylog on должен отклоняться внутри Docker"
+  fi
+  grep -Fq 'Docker-контейнере' "$WORK/docker-qlog.log"
+
+  qdir=$WORK/qlog-for
+  mkdir -p "$qdir/bin" "$qdir/mosdns/generated" "$qdir/mosdns/conf.d" "$qdir/sbin"
+  cp "$WORK/config/hosts-home.txt" "$qdir/mosdns/hosts-home.txt"
+  cp "$ROOT/config.yaml" "$qdir/mosdns/config.yaml"
+  cp -R "$ROOT/mosdns/conf.d/." "$qdir/mosdns/conf.d/"
+  cat > "$qdir/bin/sleep" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" > "$QLOG_SLEEP_LOG"
+exit 0
+SH
+  chmod +x "$qdir/bin/sleep"
+  printf '# fixture\n#export MOSDNS_QUERY_LOG=1\n' > "$qdir/confd"
+  if MOSDNS_DIR="$qdir/mosdns" MOSDNS_CONFD="$qdir/confd" MOSDNS_SBIN_DIR="$qdir/sbin" \
+    PATH="$qdir/bin:$WORK/bin:$PATH" ctl querylog on --for 0 2>/dev/null; then
+    fail "--for 0 должен отклоняться"
+  fi
+  QLOG_SLEEP_LOG="$qdir/sleep.log" MOSDNS_DIR="$qdir/mosdns" MOSDNS_CONFD="$qdir/confd" MOSDNS_SBIN_DIR="$qdir/sbin" \
+    PATH="$qdir/bin:$WORK/bin:$PATH" ctl querylog on --for 5 > "$qdir/for.log" 2>&1
+  grep -Fq 'автоотключение журнала запросов запланировано через 5 мин' "$qdir/for.log"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$qdir/confd"; then break; fi
+    "$REAL_SLEEP" 0.2
+  done
+  grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$qdir/confd" || fail "querylog --for не выключил журнал"
+  [ "$(cat "$qdir/sleep.log")" = 300 ] || fail "ожидалась пауза 300 с для --for 5"
+
+  # periodic-mosdns-update-lists: джиттер отключён (0) и детерминированный ненулевой
+  cron_bin=$WORK/cron-bin
+  mkdir -p "$cron_bin"
+  cat > "$cron_bin/sleep" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$CRON_SLEEP_LOG"
+SH
+  cat > "$cron_bin/logger" <<'SH'
+#!/bin/sh
+cat >/dev/null
+SH
+  cat > "$cron_bin/update-stub" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CRON_UPDATE_LOG"
+SH
+  chmod +x "$cron_bin/"*
+  CRON_SLEEP_LOG="$WORK/cron-sleep-0" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=0 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  [ ! -s "$WORK/cron-sleep-0" ] || fail "при MOSDNS_CRON_JITTER_SEC=0 sleep не должен вызываться"
+  grep -Fxq -- '--quiet' "$WORK/cron-upd" || fail "periodic-mosdns-update-lists не вызвал update-lists --quiet"
+
+  CRON_SLEEP_LOG="$WORK/cron-sleep-n1" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=900 MOSDNS_JITTER_SEED=mosdns-1 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  CRON_SLEEP_LOG="$WORK/cron-sleep-n2" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=900 MOSDNS_JITTER_SEED=mosdns-2 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  d1=$(cat "$WORK/cron-sleep-n1")
+  d2=$(cat "$WORK/cron-sleep-n2")
+  [ -n "$d1" ] && [ -n "$d2" ] && [ "$d1" != "$d2" ] || fail "ожидался разный джиттер для двух узлов ($d1 vs $d2)"
 )
 
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

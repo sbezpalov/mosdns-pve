@@ -1,4 +1,21 @@
 #!/bin/sh
 # Запускается crond через run-parts (/etc/periodic/daily, обычно в 02:00).
 # Итог (в том числе ошибки загрузки) пишется в syslog с тегом mosdns-update-lists.
-/usr/local/sbin/mosdns-update-lists --quiet 2>&1 | logger -t mosdns-update-lists -p daemon.notice
+set -eu
+
+jitter=${MOSDNS_CRON_JITTER_SEC:-900}
+case "$jitter" in
+  ''|*[!0-9]*) jitter=900 ;;
+esac
+if [ "$jitter" -gt 0 ]; then
+  seed=${MOSDNS_JITTER_SEED:-$(uname -n 2>/dev/null || printf 'mosdns')}
+  sum=$(printf '%s' "$seed" | cksum)
+  crc=${sum%% *}
+  delay=$((crc % jitter))
+  if [ "$delay" -gt 0 ]; then
+    sleep "$delay"
+  fi
+fi
+
+cmd=${MOSDNS_UPDATE_CMD:-/usr/local/sbin/mosdns-update-lists}
+"$cmd" --quiet 2>&1 | logger -t mosdns-update-lists -p daemon.notice

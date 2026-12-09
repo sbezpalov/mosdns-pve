@@ -24,9 +24,9 @@ usage() {
   reload           пересобрать PTR из hosts-home.txt, проверить конфигурацию, перезапустить
   recover          откатить прерванное изменение файлов из снимка
   gen-ptr          только пересобрать generated/ptr-home.txt
-  aaaa block|pass  отвечать на AAAA пустым NOERROR / пропускать AAAA (перезапуск)
-  lan on|off       включить/выключить зону .lan (перезапуск)
-  querylog on|off  журнал запросов в /var/log/mosdns/mosdns.log (для подбора белого списка; перезапуск)
+  aaaa block|pass         отвечать на AAAA пустым NOERROR / пропускать AAAA (перезапуск)
+  lan on|off              включить/выключить зону .lan (перезапуск)
+  querylog on [--for M]|off  журнал запросов (для подбора белого списка; перезапуск)
   flush            сбросить кеш через API
   test             контрольные запросы к локальному серверу
 USAGE
@@ -375,8 +375,38 @@ case "$cmd" in
     case "${1:-}" in on|off) ;; *) usage ;; esac
     apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
   querylog)
-    case "${1:-}" in on|off) ;; *) usage ;; esac
-    apply_switch switch_querylog "$1" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    if [ "$confd" = /etc/conf.d/mosdns ] &&
+      { [ "$RESTART_CMD" = /usr/local/sbin/mosdns-restart ] || [ -x /usr/local/sbin/docker-entrypoint.sh ]; }; then
+      die "в Docker-контейнере querylog управляется переменной окружения MOSDNS_QUERY_LOG=1 при запуске (см. docker/README.md)"
+    fi
+    action=${1:-}
+    auto_off_mins=
+    case "$action" in
+      on)
+        if [ "$#" -gt 1 ]; then
+          [ "$#" -eq 3 ] && [ "${2:-}" = --for ] || usage
+          auto_off_mins=$3
+          case "$auto_off_mins" in
+            ''|*[!0-9]*|0) die "значение --for должно быть целым числом минут 1..1440" ;;
+          esac
+          [ "$auto_off_mins" -le 1440 ] || die "значение --for не должно превышать 1440 минут"
+        fi
+        ;;
+      off)
+        [ "$#" -eq 1 ] || usage
+        ;;
+      *) usage ;;
+    esac
+    apply_switch switch_querylog "$action" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt"
+    if [ -n "$auto_off_mins" ]; then
+      self_script=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
+      (
+        sleep "$((auto_off_mins * 60))"
+        exec sh "$self_script" querylog off
+      ) </dev/null >/dev/null 2>&1 3>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+      log "автоотключение журнала запросов запланировано через ${auto_off_mins} мин."
+    fi
+    ;;
   flush)
     need_cmd curl
     curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" >/dev/null || exit 1

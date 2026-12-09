@@ -13,6 +13,36 @@ from pathlib import Path
 
 CACHE_DUMP = Path("state/public-cache.dump")
 FILE_MATCHERS = {"qname", "cname", "resp_ip", "client_ip", "ptr_ip"}
+AUTO_ROUTE_LISTS = {"lists/ru-domains.txt", "lists/geoip-ru.txt"}
+
+
+def should_preserve_auto_lists(config_dir: Path) -> bool:
+    """Return True if update-lists.conf sets FLUSH_CACHE_ON_LIST_UPDATE=no."""
+    conf = config_dir / "update-lists.conf"
+    try:
+        with open_regular(conf) as stream:
+            text = stream.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    value = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[6:].lstrip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        if key.strip() != "FLUSH_CACHE_ON_LIST_UPDATE":
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        elif "#" in val:
+            val = val.split("#", 1)[0].strip()
+        value = val.strip().lower()
+    return value == "no"
 
 
 def open_regular(path):
@@ -73,7 +103,7 @@ def exec_reference(rule):
     return "", ""
 
 
-def routing_files(config_dir, plugins):
+def routing_files(config_dir, plugins, preserve_auto_lists=False):
     dump = (config_dir / CACHE_DUMP).resolve()
     caches = {
         tag for tag, plugin in plugins.items()
@@ -127,17 +157,21 @@ def routing_files(config_dir, plugins):
             args = args or {}
             files.update(strings(args.get("files")))
             pending.extend(strings(args.get("sets")))
+    if preserve_auto_lists:
+        files -= AUTO_ROUTE_LISTS
     return sorted(files)
 
 
-def route_digest(config_dir, config_file, binary):
+def route_digest(config_dir, config_file, binary, preserve_auto_lists=False):
     digest = hashlib.sha256()
+    if preserve_auto_lists:
+        digest.update(b"preserve-auto-lists\0")
     with tempfile.TemporaryDirectory(prefix="mosdns-cache-config-") as work:
         plugins = {
             plugin["tag"]: plugin for plugin in hash_config_tree(digest, binary, config_dir, config_file, Path(work))
             if plugin.get("tag")
         }
-    for name in routing_files(config_dir, plugins):
+    for name in routing_files(config_dir, plugins, preserve_auto_lists=preserve_auto_lists):
         checksum = hashlib.sha256()
         with open_regular(config_dir / name) as stream:
             for block in iter(lambda: stream.read(128 * 1024), b""):
@@ -156,14 +190,22 @@ def write_digest(stamp, digest):
         Path(temporary).unlink(missing_ok=True)
 
 
-def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns"):
+def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns", preserve_auto_lists=None):
     state = config_dir / "state"
     if not state.is_dir():
         return
 
+    if preserve_auto_lists is None:
+        preserve_auto_lists = should_preserve_auto_lists(config_dir)
+
     stamp = state / "cache-routes.sha256"
     try:
-        current = route_digest(config_dir, config_file or config_dir / "config.yaml", binary)
+        current = route_digest(
+            config_dir,
+            config_file or config_dir / "config.yaml",
+            binary,
+            preserve_auto_lists=preserve_auto_lists,
+        )
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         print("Не удалось вычислить отпечаток маршрутизации DNS. Запуск с пустым кешем.", file=sys.stderr)
         current = None
@@ -191,9 +233,22 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns"):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3, 4):
-        raise SystemExit(f"Использование: {sys.argv[0]} КАТАЛОГ_КОНФИГУРАЦИИ [ФАЙЛ_CONFIG_YAML [БИНАРНИК_MOSDNS]]")
+    raw_args = sys.argv[1:]
+    flag_preserve = None
+    pos_args = []
+    for item in raw_args:
+        if item == "--preserve-auto-lists":
+            flag_preserve = True
+        else:
+            pos_args.append(item)
+    if len(pos_args) not in (1, 2, 3):
+        raise SystemExit(
+            f"Использование: {sys.argv[0]} [--preserve-auto-lists] КАТАЛОГ_КОНФИГУРАЦИИ [ФАЙЛ_CONFIG_YAML [БИНАРНИК_MOSDNS]]"
+        )
     try:
-        prepare_cache(*(Path(arg) for arg in sys.argv[1:]))
+        cfg_dir = Path(pos_args[0])
+        cfg_file = Path(pos_args[1]) if len(pos_args) >= 2 else None
+        mosdns_bin = pos_args[2] if len(pos_args) >= 3 else "/usr/local/bin/mosdns"
+        prepare_cache(cfg_dir, cfg_file, mosdns_bin, preserve_auto_lists=flag_preserve)
     except OSError as error:
         raise SystemExit(f"Не удалось подготовить сохранённый DNS-кэш: {error}") from None
