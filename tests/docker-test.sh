@@ -538,6 +538,33 @@ PATH="$timeout_bin:$PATH" DOCKER_CALLS="$WORK/sudo-calls" DOCKER_SCENARIO=sudo \
 [ "$sudo_status" -eq 23 ] || fail "не выполнен Compose через sudo после отказа Docker"
 grep -Fxq 'sudo -n docker info' "$WORK/sudo-calls"
 
+# Проверка Zabbix sidecar overlay (без docker.sock и без публикации порта 9099)
+python3 - "$ROOT/docker/docker-compose.zabbix.yml" "$ROOT/docker/zabbix-agent2-sidecar.conf" <<'PY'
+import pathlib, sys, yaml
+
+zbx_yaml = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+zbx_conf = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+doc = yaml.safe_load(zbx_yaml)
+assert "9099" not in zbx_yaml and "docker.sock" not in zbx_yaml, "sidecar не должен упоминать 9099 или docker.sock"
+svc = doc["services"]["zabbix-agent2"]
+assert svc["network_mode"] == "service:mosdns"
+assert svc["cap_drop"] == ["ALL"]
+assert svc["read_only"] is True
+assert "no-new-privileges:true" in svc["security_opt"]
+assert "ports" not in svc
+for v in svc["volumes"]:
+    assert v.endswith(":ro"), f"том sidecar должен быть :ro: {v}"
+for key in ("mosdns.api.up", "mosdns.metrics", "mosdns.metrics.lld", "mosdns.lists", "mosdns.mcp"):
+    assert f"UserParameter={key}," in zbx_conf, key
+PY
+cfgs=$(bash -euo pipefail -c '
+  source "$1/docker/mosdns-docker.sh"
+  WITH_ZABBIX=1 DOCKER_NETWORK=macvlan
+  compose_files
+' _ "$ROOT")
+grep -Fq 'docker-compose.zabbix.yml' <<< "$cfgs" || fail "--with-zabbix не подключил docker-compose.zabbix.yml"
+ok "zabbix sidecar overlay (офлайн-проверка)"
+
 if ! select_docker compose version; then
   [ "$smoke" != 1 ] || fail "для проверки образа требуется Docker Compose"
   printf 'пропуск: Docker Compose недоступен, проверка compose-файлов и smoke не запускались\n'
@@ -627,6 +654,17 @@ assert volumes == {
 }, volumes
 PY
 ok "compose config bridge"
+
+"$ROOT/docker/mosdns-docker.sh" --with-zabbix --params "$WORK/params.env" config > "$WORK/macvlan-zabbix.yml"
+python3 - "$WORK/macvlan-zabbix.yml" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+assert "zabbix-agent2" in doc["services"]
+assert doc["services"]["zabbix-agent2"]["network_mode"] == "service:mosdns"
+assert "ports" not in doc["services"]["zabbix-agent2"]
+assert "9099" not in str(doc)
+PY
+ok "compose config --with-zabbix"
 
 if [ "$smoke" = 0 ]; then
   printf 'пропуск: MOSDNS_DOCKER_SMOKE=0\n'
