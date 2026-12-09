@@ -16,7 +16,7 @@ zabbix_export:
         Элементы Docker выключены: их включают на варианте compose вместе с макросом {$MOSDNS.DOCKER.MONITOR}.
       vendor:
         name: mosdns-pve
-        version: 7.0-3
+        version: 7.0-4
       groups:
         - name: Templates/Applications
       tags:
@@ -135,6 +135,126 @@ zabbix_export:
                 - name: 'mosdns: API /metrics недоступен'
                   expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.api.up)=0'
 
+        - uuid: 7b4c9e10a2f34d81b560c0de00000101
+          name: 'mosdns: запросы кеша в секунду'
+          type: DEPENDENT
+          key: 'mosdns.cache.query.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: '1/s'
+          description: 'Скорость запросов к кешу cache_main.'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_cache_query_total{tag="cache_main"}'
+                - value
+            - type: CHANGE_PER_SECOND
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000102
+          name: 'mosdns: попадания в кеш в секунду'
+          type: DEPENDENT
+          key: 'mosdns.cache.hit.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: '1/s'
+          description: 'Скорость попаданий в кеш cache_main.'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_cache_hit_total{tag="cache_main"}'
+                - value
+            - type: CHANGE_PER_SECOND
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000103
+          name: 'mosdns: попадания в устаревший кеш в секунду'
+          type: DEPENDENT
+          key: 'mosdns.cache.lazy_hit.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: '1/s'
+          description: 'Скорость попаданий в устаревший кеш (lazy_cache_ttl).'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_cache_lazy_hit_total{tag="cache_main"}'
+                - value
+            - type: CHANGE_PER_SECOND
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000104
+          name: 'mosdns: эффективность кеша (hit ratio)'
+          type: CALCULATED
+          key: 'mosdns.cache.hit.ratio'
+          delay: '{$MOSDNS.METRICS.INTERVAL}'
+          value_type: FLOAT
+          units: '%'
+          params: '100*(last(//mosdns.cache.hit.rate)+last(//mosdns.cache.lazy_hit.rate))/last(//mosdns.cache.query.rate)'
+          description: 'Доля ответов из кеша (включая lazy_hit) в процентах.'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000105
+          name: 'mosdns: доля устаревших ответов кеша'
+          type: CALCULATED
+          key: 'mosdns.cache.lazy_hit.ratio'
+          delay: '{$MOSDNS.METRICS.INTERVAL}'
+          value_type: FLOAT
+          units: '%'
+          params: '100*last(//mosdns.cache.lazy_hit.rate)/last(//mosdns.cache.query.rate)'
+          description: 'Рост доли lazy_hit показывает, что апстримы деградировали и клиентов спасает устаревший кеш.'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000106
+          name: 'mosdns: размер кеша отказов (cache_servfail)'
+          type: DEPENDENT
+          key: 'mosdns.servfail_cache.size'
+          delay: '0'
+          value_type: UNSIGNED
+          description: 'Число уникальных доменов в cache_servfail (попадают только при отказе всех веток апстримов).'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_cache_size_current{tag="cache_servfail"}'
+                - value
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: MULTIPLIER
+              parameters:
+                - '1'
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000107
+              expression: 'min(/Mosdns PVE by Zabbix agent 2/mosdns.servfail_cache.size,{$MOSDNS.SERVFAIL.TIME})>={$MOSDNS.SERVFAIL.SIZE.MAX}'
+              name: 'mosdns: отказ внешних резолверов (рост cache_servfail)'
+              priority: HIGH
+              description: 'В течение {$MOSDNS.SERVFAIL.TIME} число записей в cache_servfail не опускается ниже {$MOSDNS.SERVFAIL.SIZE.MAX}: все внешние апстримы (DoH/DoT) не отвечают.'
+              manual_close: 'YES'
+              dependencies:
+                - name: 'mosdns: API /metrics недоступен'
+                  expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.api.up)=0'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000108
+          name: 'mosdns: попадания в кеш SERVFAIL в секунду'
+          type: DEPENDENT
+          key: 'mosdns.servfail_cache.hit.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: '1/s'
+          description: 'Скорость повторных обращений клиентов к 5-секундному кешу SERVFAIL.'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_cache_hit_total{tag="cache_servfail"}'
+                - value
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+
         - uuid: 519dbbfed00f46cd83779106b07fe014
           name: 'mosdns: запросы цепочки main'
           type: DEPENDENT
@@ -172,6 +292,42 @@ zabbix_export:
             - type: MULTIPLIER
               parameters:
                 - '1'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000109
+          name: 'mosdns: запросы цепочки main в секунду (QPS)'
+          type: DEPENDENT
+          key: 'mosdns.query.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: 'qps'
+          description: 'Общий поток DNS-запросов через главную цепочку main.'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_metrics_collector_query_total{name="main"}'
+                - value
+            - type: CHANGE_PER_SECOND
+
+        - uuid: 7b4c9e10a2f34d81b560c0de0000010a
+          name: 'mosdns: ошибки цепочки main в секунду'
+          type: DEPENDENT
+          key: 'mosdns.query.err.rate'
+          delay: '0'
+          value_type: FLOAT
+          units: 'err/s'
+          description: 'Скорость ошибок шагов цепочки main.'
+          master_item:
+            key: 'mosdns.metrics'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'mosdns_metrics_collector_err_total{name="main"}'
+                - value
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
 
         - uuid: d040b4741a504038bf5a89ff6d9712c5
           name: 'mosdns: сумма задержки цепочки main'
@@ -893,6 +1049,85 @@ zabbix_export:
               description: 'IP TI-фид не обновлялся успешно дольше {$MOSDNS.THREAT.STALE.SEC} с.'
               manual_close: 'YES'
 
+        - uuid: 7b4c9e10a2f34d81b560c0de00000201
+          name: 'mosdns-mcp: состояние службы и TLS-сертификата (JSON)'
+          key: 'mosdns.mcp'
+          delay: '{$MOSDNS.LISTS.INTERVAL}'
+          timeout: 10s
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'UserParameter mosdns.mcp. Проверяет установку, статус автозапуска и срок действия публичного cert.pem.'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000202
+          name: 'mosdns-mcp: бинарник установлен'
+          type: DEPENDENT
+          key: 'mosdns.mcp.installed'
+          delay: '0'
+          value_type: UNSIGNED
+          valuemap:
+            name: 'Mosdns service state'
+          master_item:
+            key: 'mosdns.mcp'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.mcp.installed
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000203
+          name: 'mosdns-mcp: служба включена в OpenRC'
+          type: DEPENDENT
+          key: 'mosdns.mcp.enabled'
+          delay: '0'
+          value_type: UNSIGNED
+          valuemap:
+            name: 'Mosdns service state'
+          master_item:
+            key: 'mosdns.mcp'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.mcp.enabled
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000204
+          name: 'mosdns-mcp: осталось дней действия TLS-сертификата'
+          type: DEPENDENT
+          key: 'mosdns.mcp.cert.days_left'
+          delay: '0'
+          value_type: FLOAT
+          units: d
+          master_item:
+            key: 'mosdns.mcp'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.mcp.cert_days_left
+              error_handler: DISCARD_VALUE
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000205
+              expression: '{$MOSDNS.MCP.MONITOR}=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.mcp.cert.days_left)<{$MOSDNS.MCP.CERT.WARN.DAYS}'
+              name: 'mosdns-mcp: истекает TLS-сертификат'
+              priority: WARNING
+              description: 'До истечения самоподписанного сертификата MCP осталось меньше {$MOSDNS.MCP.CERT.WARN.DAYS} дней. Перевыпустите сертификат и обновите отпечаток в OpenClaw.'
+              manual_close: 'YES'
+
+        - uuid: 7b4c9e10a2f34d81b560c0de00000206
+          name: 'mosdns-mcp: процесс запущен'
+          key: 'proc.num[mosdns-mcp]'
+          delay: '{$MOSDNS.METRICS.INTERVAL}'
+          value_type: UNSIGNED
+          description: 'Число процессов mosdns-mcp. Триггер активен только при {$MOSDNS.MCP.MONITOR}=1.'
+          triggers:
+            - uuid: 7b4c9e10a2f34d81b560c0de00000207
+              expression: '{$MOSDNS.MCP.MONITOR}=1 and last(/Mosdns PVE by Zabbix agent 2/proc.num[mosdns-mcp])=0'
+              name: 'mosdns-mcp: процесс не запущен'
+              priority: HIGH
+              description: 'Служба mosdns-mcp остановлена при включённом мониторинге {$MOSDNS.MCP.MONITOR}=1.'
+              manual_close: 'YES'
+              dependencies:
+                - name: 'Zabbix agent: нет данных'
+                  expression: 'nodata(/Mosdns PVE by Zabbix agent 2/agent.ping,{$MOSDNS.AGENT.NODATA})=1'
+
       discovery_rules:
         - uuid: 54a2e27c37994445aedd327df91ec4a8
           name: 'mosdns: upstream discovery'
@@ -962,6 +1197,45 @@ zabbix_export:
                   dependencies:
                     - name: 'mosdns: API /metrics недоступен'
                       expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.api.up)=0'
+            - uuid: 7b4c9e10a2f34d81b560c0de00000301
+              name: 'mosdns: задержка/с {#TAG}/{#UPSTREAM} (сумма)'
+              type: DEPENDENT
+              key: 'mosdns.forward.latency.sum.rate[{#TAG},{#UPSTREAM}]'
+              delay: '0'
+              value_type: FLOAT
+              units: ms/s
+              master_item:
+                key: mosdns.metrics
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'mosdns_forward_response_latency_millisecond_sum{tag="{#TAG}",upstream="{#UPSTREAM}"}'
+                    - value
+                - type: CHANGE_PER_SECOND
+            - uuid: 7b4c9e10a2f34d81b560c0de00000302
+              name: 'mosdns: ответы/с {#TAG}/{#UPSTREAM} (число)'
+              type: DEPENDENT
+              key: 'mosdns.forward.latency.count.rate[{#TAG},{#UPSTREAM}]'
+              delay: '0'
+              value_type: FLOAT
+              units: 1/s
+              master_item:
+                key: mosdns.metrics
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'mosdns_forward_response_latency_millisecond_count{tag="{#TAG}",upstream="{#UPSTREAM}"}'
+                    - value
+                - type: CHANGE_PER_SECOND
+            - uuid: 7b4c9e10a2f34d81b560c0de00000303
+              name: 'mosdns: средняя задержка {#TAG}/{#UPSTREAM}'
+              type: CALCULATED
+              key: 'mosdns.forward.latency.ms[{#TAG},{#UPSTREAM}]'
+              delay: '{$MOSDNS.METRICS.INTERVAL}'
+              value_type: FLOAT
+              units: ms
+              params: 'last(//mosdns.forward.latency.sum.rate[{#TAG},{#UPSTREAM}])/last(//mosdns.forward.latency.count.rate[{#TAG},{#UPSTREAM}])'
+              description: 'Средняя задержка успешных ответов конкретного upstream.'
         - uuid: 8722cae615d44692aa2fc9e4c2673f47
           name: 'Network interface discovery'
           key: net.if.discovery
@@ -1104,6 +1378,18 @@ zabbix_export:
         - macro: '{$MOSDNS.THREAT.STALE.SEC}'
           value: '172800'
           description: 'Порог устаревания включённых TI-фидов (threat-domains, threat-ips), секунды.'
+        - macro: '{$MOSDNS.SERVFAIL.SIZE.MAX}'
+          value: '5'
+          description: 'Число записей в cache_servfail для срабатывания тревоги отказа внешних резолверов.'
+        - macro: '{$MOSDNS.SERVFAIL.TIME}'
+          value: '3m'
+          description: 'Как долго число записей в cache_servfail должно держаться не ниже порога.'
+        - macro: '{$MOSDNS.MCP.MONITOR}'
+          value: '0'
+          description: '1 включает триггеры службы mosdns-mcp и срока действия её TLS-сертификата.'
+        - macro: '{$MOSDNS.MCP.CERT.WARN.DAYS}'
+          value: '30'
+          description: 'За сколько дней предупреждать об истечении TLS-сертификата mosdns-mcp.'
       valuemaps:
         - uuid: 9442e3095efc4ece963da9ce9fa8c6a8
           name: 'Mosdns service state'

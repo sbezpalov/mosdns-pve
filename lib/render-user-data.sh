@@ -168,7 +168,19 @@ add_file "$ROOT/vm/sysctl-mosdns.conf" /etc/sysctl.d/90-mosdns.conf 0644
 add_file "$ROOT/vm/logrotate-mosdns" /etc/logrotate.d/mosdns 0644
 add_file "$ROOT/vm/periodic-mosdns-update-lists" /etc/periodic/daily/mosdns-update-lists 0755
 if [ "$INSTALL_ZABBIX_AGENT" = yes ]; then
-  add_file "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" /etc/zabbix/zabbix_agent2.d/mosdns.conf 0644
+  zabbix_conf=$ROOT/zabbix/zabbix_agent2.d/mosdns.conf
+  [ -r "$zabbix_conf" ] || fail "нет файла $zabbix_conf"
+  zbx_server=$ZABBIX_SERVER
+  zbx_active=${ZABBIX_SERVER_ACTIVE:-$ZABBIX_SERVER}
+  zbx_host=$ZABBIX_HOSTNAME
+  awk -v srv="$zbx_server" -v act="$zbx_active" -v host="$zbx_host" '
+    { sub(/\r$/, "") }
+    srv != "" && /^Server=CHANGE_ME[[:space:]]*$/ { print "Server=" srv; next }
+    act != "" && /^ServerActive=CHANGE_ME[[:space:]]*$/ { print "ServerActive=" act; next }
+    host != "" && /^HostnameItem=system\.hostname[[:space:]]*$/ { print "Hostname=" host; next }
+    { print }
+  ' "$zabbix_conf" > "$STAGE/zabbix-mosdns.conf"
+  add_file "$STAGE/zabbix-mosdns.conf" /etc/zabbix/zabbix_agent2.d/mosdns.conf 0644
   add_file "$ROOT/zabbix/libexec/mosdns-metrics.sh" /usr/local/libexec/mosdns-metrics.sh 0755
   add_file "$ROOT/zabbix/install-agent.sh" /usr/local/sbin/mosdns-zabbix-install 0755
 fi

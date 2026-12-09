@@ -83,6 +83,9 @@ load_params() {
     [ALPINE_ARCH]=x86_64
     [WORKDIR]=/var/tmp/mosdns-pve
     [INSTALL_ZABBIX_AGENT]=no
+    [ZABBIX_SERVER]=""
+    [ZABBIX_SERVER_ACTIVE]=""
+    [ZABBIX_HOSTNAME]=""
     # Ключи Docker читаются из того же params.env. Скрипты VM их не подставляют в user-data.
     [DOCKER_PARENT]=""
     [DOCKER_SUBNET]=""
@@ -139,6 +142,16 @@ validate_params() {
   case "$BLOCK_AAAA" in yes|no) ;; *) fail "BLOCK_AAAA должен быть yes или no" ;; esac
   case "$ENABLE_LAN_ZONE" in yes|no) ;; *) fail "ENABLE_LAN_ZONE должен быть yes или no" ;; esac
   case "$INSTALL_ZABBIX_AGENT" in yes|no) ;; *) fail "INSTALL_ZABBIX_AGENT должен быть yes или no" ;; esac
+  validate_zabbix_servers ZABBIX_SERVER "$ZABBIX_SERVER"
+  validate_zabbix_servers ZABBIX_SERVER_ACTIVE "$ZABBIX_SERVER_ACTIVE"
+  if [ -n "$ZABBIX_HOSTNAME" ]; then
+    [[ $ZABBIX_HOSTNAME != *$'\n'* && $ZABBIX_HOSTNAME != *$'\r'* ]] \
+      || fail "ZABBIX_HOSTNAME должен быть в одной строке"
+    [[ $ZABBIX_HOSTNAME != *CHANGE_ME* && $ZABBIX_HOSTNAME != *'#'* ]] \
+      || fail "ZABBIX_HOSTNAME содержит недопустимую строку"
+    [[ $ZABBIX_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]{0,127}$ ]] \
+      || fail "ZABBIX_HOSTNAME='$ZABBIX_HOSTNAME' — недопустимое имя узла Zabbix"
+  fi
   [[ $MOSDNS_VERSION == latest || $MOSDNS_VERSION =~ ^v5\.[0-9]+\.[0-9]+$ ]] \
     || fail "MOSDNS_VERSION должен быть latest или v5.X.Y"
   [[ $LOCAL_DNS != *$'\n'* && $LOCAL_DNS != *$'\r'* ]] || fail "LOCAL_DNS должен быть в одной строке"
@@ -192,6 +205,24 @@ is_ipv4_cidr() {
 
 is_vmid() { [[ $1 =~ ^[1-9][0-9]{2,8}$ ]]; }
 
+validate_zabbix_servers() {
+  local name=$1 raw=$2 tok
+  [ -n "$raw" ] || return 0
+  [[ $raw != *$'\n'* && $raw != *$'\r'* && $raw != *'#'* ]] \
+    || fail "$name должен быть списком адресов в одной строке без #"
+  [[ $raw != *CHANGE_ME* ]] || fail "$name не должен содержать CHANGE_ME"
+  local IFS=,
+  read -r -a tokens <<< "$raw"
+  [ "${#tokens[@]}" -ge 1 ] || fail "$name пуст"
+  for tok in "${tokens[@]}"; do
+    [ -n "$tok" ] || fail "$name содержит пустой элемент"
+    case "$tok" in
+      0.0.0.0/0|::/0) fail "$name: $tok открывает доступ всем узлам" ;;
+    esac
+    [[ $tok =~ ^[A-Za-z0-9.:_/-]{1,253}$ ]] || fail "$name: недопустимый адрес '$tok'"
+  done
+}
+
 # read_pubkey — печатает тип и данные ключа без произвольного комментария.
 read_pubkey() {
   local f=$SSH_PUBKEY_FILE key
@@ -213,7 +244,8 @@ render_vm_user_data() {
     VM_NAMESERVER="$VM_NAMESERVER" SEARCH_DOMAIN="$SEARCH_DOMAIN" \
     MOSDNS_VERSION="$MOSDNS_VERSION" LOCAL_DNS="$LOCAL_DNS" PTR_NETS="$PTR_NETS" \
     BLOCK_AAAA="$BLOCK_AAAA" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" HOSTS_FILE="$HOSTS_FILE" \
-    INSTALL_ZABBIX_AGENT="$INSTALL_ZABBIX_AGENT" \
+    INSTALL_ZABBIX_AGENT="$INSTALL_ZABBIX_AGENT" ZABBIX_SERVER="$ZABBIX_SERVER" \
+    ZABBIX_SERVER_ACTIVE="$ZABBIX_SERVER_ACTIVE" ZABBIX_HOSTNAME="$ZABBIX_HOSTNAME" \
     "$PVE_KIT_ROOT/lib/render-user-data.sh" --params /dev/null "${args[@]}"
 }
 
@@ -272,6 +304,10 @@ parse_common_flag() {
     --block-aaaa) BLOCK_AAAA=$2 ;;
     --lan-zone) ENABLE_LAN_ZONE=$2 ;;
     --hosts-file) HOSTS_FILE=$2 ;;
+    --install-zabbix-agent) INSTALL_ZABBIX_AGENT=$2 ;;
+    --zabbix-server) ZABBIX_SERVER=$2 ;;
+    --zabbix-server-active) ZABBIX_SERVER_ACTIVE=$2 ;;
+    --zabbix-hostname) ZABBIX_HOSTNAME=$2 ;;
     *) return 1 ;;
   esac
 }

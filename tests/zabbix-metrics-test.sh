@@ -397,4 +397,52 @@ for key in ("ru_domains", "ads_domains", "geoip_ru", "threat_domains", "threat_i
     assert d[key]["age_sec"] is None, (key, d[key])
 PY
 
+# --- Команда mcp: статус бинарника, автозапуска и срок TLS-сертификата --------
+mcp_none=$(MOSDNS_MCP_BIN="$WORK/no-mcp" MOSDNS_MCP_RUNLEVEL="$WORK/no-runlevel" \
+  MOSDNS_MCP_CERT="$WORK/no-cert.pem" "$SCRIPT" mcp)
+python3 - "$mcp_none" <<'PY'
+import json, sys
+assert json.loads(sys.argv[1]) == {
+    "mcp": {"installed": 0, "enabled": 0, "tls_enabled": 0, "cert_days_left": None}
+}, sys.argv[1]
+PY
+
+mcp_bin=$WORK/mcp-bin
+mcp_run=$WORK/mcp-runlevel
+mcp_cert=$WORK/mcp-cert.pem
+mcp_key=$WORK/mcp-key.pem
+printf '#!/bin/sh\nexit 0\n' > "$mcp_bin"
+chmod +x "$mcp_bin"
+: > "$mcp_run"
+if command -v openssl >/dev/null 2>&1; then
+  sh "$ROOT/mcp/scripts/gen-self-signed-cert.sh" "$mcp_cert" "$mcp_key" mosdns.home.arpa 10.10.10.53 >/dev/null 2>&1
+  mcp_tls=$(MOSDNS_MCP_BIN="$mcp_bin" MOSDNS_MCP_RUNLEVEL="$mcp_run" \
+    MOSDNS_MCP_CERT="$mcp_cert" MOSDNS_NOW="$now_epoch" "$SCRIPT" mcp)
+  python3 - "$mcp_tls" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["mcp"]
+assert d["installed"] == 1 and d["enabled"] == 1 and d["tls_enabled"] == 1, d
+assert isinstance(d["cert_days_left"], int) and d["cert_days_left"] > 800, d
+PY
+fi
+
+# --- Zero-touch Zabbix в user-data -------------------------------------------
+(
+  export INSTALL_ZABBIX_AGENT=yes MOSDNS_VERSION=v5.3.4
+  export ZABBIX_SERVER=10.10.10.20 ZABBIX_SERVER_ACTIVE=10.10.10.21:10051 ZABBIX_HOSTNAME=mosdns-1
+  zt_yaml=$("$ROOT/lib/render-user-data.sh" --params "$WORK/params" --ssh-key-file "$WORK/key.pub")
+  printf '%s\n' "$zt_yaml" > "$WORK/zt-user-data.yaml"
+)
+awk '$1 == "-" && $2 == "path:" { found = ($3 == "/etc/zabbix/zabbix_agent2.d/mosdns.conf") }
+  found && $1 == "content:" { print $2; exit }' "$WORK/zt-user-data.yaml" | tr -d "'" | base64 -d > "$WORK/zt-agent.conf"
+grep -Fxq 'Server=10.10.10.20' "$WORK/zt-agent.conf" || fail "не подставлен ZABBIX_SERVER"
+grep -Fxq 'ServerActive=10.10.10.21:10051' "$WORK/zt-agent.conf" || fail "не подставлен ZABBIX_SERVER_ACTIVE"
+grep -Fxq 'Hostname=mosdns-1' "$WORK/zt-agent.conf" || fail "не подставлен ZABBIX_HOSTNAME"
+grep -Fq 'UserParameter=mosdns.mcp,/usr/local/libexec/mosdns-metrics.sh mcp' "$WORK/zt-agent.conf" \
+  || fail "в user-data нет UserParameter mosdns.mcp"
+
+if ZABBIX_SERVER='0.0.0.0/0' "$ROOT/lib/render-user-data.sh" --params "$WORK/params" --ssh-key-file "$WORK/key.pub" >/dev/null 2>"$WORK/bad-zbx.err"; then
+  fail "render-user-data принял небезопасный ZABBIX_SERVER=0.0.0.0/0"
+fi
+
 printf '%s\n' "ok zabbix metrics"

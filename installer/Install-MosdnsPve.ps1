@@ -32,6 +32,11 @@ param(
   [string]$VmPublicKey,
   [string]$ParentNic,
   [string]$VztmplStorage,
+  [ValidateSet('', 'yes', 'no')]
+  [string]$InstallZabbixAgent,
+  [string]$ZabbixServer,
+  [string]$ZabbixServerActive,
+  [string]$ZabbixHostname,
   [string]$TargetHost,
   [string]$KitArchive,
   [string]$KitSha256,
@@ -218,6 +223,9 @@ function Read-ExampleDefault {
     ALPINE_ARCH          = 'x86_64'
     WORKDIR              = '/var/tmp/mosdns-pve'
     INSTALL_ZABBIX_AGENT = 'no'
+    ZABBIX_SERVER        = ''
+    ZABBIX_SERVER_ACTIVE = ''
+    ZABBIX_HOSTNAME      = ''
   }
   $path = Join-Path $script:RepoRoot 'params.env.example'
   if (-not (Test-Path -LiteralPath $path)) { return $fallback }
@@ -546,8 +554,32 @@ function Resolve-InstallerSetting {
   if ($defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -and -not [string]::IsNullOrWhiteSpace([string]$defaults['INSTALL_ZABBIX_AGENT'])) {
     $installZabbix = [string]$defaults['INSTALL_ZABBIX_AGENT']
   }
+  if ($script:Bound.ContainsKey('InstallZabbixAgent') -and -not [string]::IsNullOrWhiteSpace($InstallZabbixAgent)) {
+    $installZabbix = $InstallZabbixAgent
+  }
   if ($installZabbix -notin @('yes', 'no')) {
-    throw 'INSTALL_ZABBIX_AGENT в params.env.example должен быть yes или no.'
+    throw 'INSTALL_ZABBIX_AGENT должен быть yes или no.'
+  }
+  $zabbixServer = if ($script:Bound.ContainsKey('ZabbixServer')) { $ZabbixServer } else { [string]$defaults['ZABBIX_SERVER'] }
+  $zabbixServerActive = if ($script:Bound.ContainsKey('ZabbixServerActive')) { $ZabbixServerActive } else { [string]$defaults['ZABBIX_SERVER_ACTIVE'] }
+  $zabbixHostname = if ($script:Bound.ContainsKey('ZabbixHostname')) { $ZabbixHostname } else { [string]$defaults['ZABBIX_HOSTNAME'] }
+  foreach ($zPair in @(@('ZABBIX_SERVER', $zabbixServer), @('ZABBIX_SERVER_ACTIVE', $zabbixServerActive))) {
+    $zName = $zPair[0]; $zVal = $zPair[1]
+    if (-not [string]::IsNullOrWhiteSpace($zVal)) {
+      Assert-SafeToken -Name $zName -Value $zVal
+      if ($zVal -match 'CHANGE_ME|#') { throw "$zName не должен содержать CHANGE_ME или #." }
+      foreach ($tok in ($zVal -split ',')) {
+        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -in @('0.0.0.0/0', '::/0') -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
+          throw "$zName содержит недопустимый адрес: $tok"
+        }
+      }
+    }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($zabbixHostname)) {
+    Assert-SafeToken -Name 'ZABBIX_HOSTNAME' -Value $zabbixHostname
+    if ($zabbixHostname -match 'CHANGE_ME|#' -or $zabbixHostname -notmatch '^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$') {
+      throw "ZABBIX_HOSTNAME недопустим: $zabbixHostname"
+    }
   }
   $script:Cfg = @{
     Mode          = $modeValue
@@ -585,7 +617,10 @@ function Resolve-InstallerSetting {
     AlpineBranch  = [string]$defaults['ALPINE_BRANCH']
     AlpineArch    = [string]$defaults['ALPINE_ARCH']
     Workdir       = [string]$defaults['WORKDIR']
-    InstallZabbix = $installZabbix
+    InstallZabbix      = $installZabbix
+    ZabbixServer       = $zabbixServer
+    ZabbixServerActive = $zabbixServerActive
+    ZabbixHostname     = $zabbixHostname
   }
   if ($script:Cfg['Hostname'] -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
     throw 'VM_HOSTNAME в params.env.example недопустим.'
@@ -1139,7 +1174,10 @@ function Write-ParamsFile {
     (Format-EnvLine 'ALPINE_BRANCH' $cfg['AlpineBranch']),
     (Format-EnvLine 'ALPINE_ARCH' $cfg['AlpineArch']),
     (Format-EnvLine 'WORKDIR' $cfg['Workdir']),
-    (Format-EnvLine 'INSTALL_ZABBIX_AGENT' $cfg['InstallZabbix'])
+    (Format-EnvLine 'INSTALL_ZABBIX_AGENT' $cfg['InstallZabbix']),
+    (Format-EnvLine 'ZABBIX_SERVER' $cfg['ZabbixServer']),
+    (Format-EnvLine 'ZABBIX_SERVER_ACTIVE' $cfg['ZabbixServerActive']),
+    (Format-EnvLine 'ZABBIX_HOSTNAME' $cfg['ZabbixHostname'])
   )
   $utf8 = New-Object System.Text.UTF8Encoding $false
   $text = ($lines -join "`n") + "`n"
@@ -1528,6 +1566,9 @@ function Invoke-LxcProvision {
     MEMORY               = $cfg['Memory']
     DISK_GB              = $cfg['DiskGb']
     INSTALL_ZABBIX_AGENT = $cfg['InstallZabbix']
+    ZABBIX_SERVER        = $cfg['ZabbixServer']
+    ZABBIX_SERVER_ACTIVE = $cfg['ZabbixServerActive']
+    ZABBIX_HOSTNAME      = $cfg['ZabbixHostname']
   }
   Write-InstallerLine 'Запуск LXC: шаблон Alpine, pct create, установка mosdns. Это может занять несколько минут.'
   $raw = Invoke-NodeCommand -Body ($exports + "`nbash ./remote/lxc-deploy.sh") -WorkingDirectory $script:RemoteFinal -TimeoutSec 2400 -Live

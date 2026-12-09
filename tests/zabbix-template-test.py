@@ -44,8 +44,17 @@ REQUIRED_KEYS = {
     "mosdns.cache.hit",
     "mosdns.cache.lazy_hit",
     "mosdns.cache.size",
+    "mosdns.cache.query.rate",
+    "mosdns.cache.hit.rate",
+    "mosdns.cache.lazy_hit.rate",
+    "mosdns.cache.hit.ratio",
+    "mosdns.cache.lazy_hit.ratio",
+    "mosdns.servfail_cache.size",
+    "mosdns.servfail_cache.hit.rate",
     "mosdns.query.total",
     "mosdns.query.err",
+    "mosdns.query.rate",
+    "mosdns.query.err.rate",
     "mosdns.latency.sum",
     "mosdns.latency.count",
     "mosdns.latency.sum.rate",
@@ -74,6 +83,11 @@ REQUIRED_KEYS = {
     "mosdns.lists.threat_ips.enabled",
     "mosdns.lists.threat_ips.rules",
     "mosdns.lists.threat_ips.age",
+    "mosdns.mcp",
+    "mosdns.mcp.installed",
+    "mosdns.mcp.enabled",
+    "mosdns.mcp.cert.days_left",
+    "proc.num[mosdns-mcp]",
     "system.cpu.util[,user]",
     "system.cpu.util[,system]",
     "system.cpu.util[,idle]",
@@ -96,7 +110,10 @@ REQUIRED_TRIGGER_NAMES = {
     "mosdns: процесс не запущен",
     "mosdns: ошибки upstream выше порога",
     "mosdns: размер кеша равен нулю",
+    "mosdns: отказ внешних резолверов (рост cache_servfail)",
     "mosdns: высокая задержка ответов",
+    "mosdns-mcp: истекает TLS-сертификат",
+    "mosdns-mcp: процесс не запущен",
     "mosdns: список ru-domains пуст или отсутствует",
     "mosdns: список ru-domains устарел",
     "mosdns: список ads-domains пуст или отсутствует",
@@ -124,6 +141,10 @@ REQUIRED_MACROS = {
     "{$MOSDNS.DNS.UDP.IP}",
     "{$MOSDNS.DNS.TCP.IP}",
     "{$MOSDNS.DNS.PROBE.NAME}",
+    "{$MOSDNS.SERVFAIL.SIZE.MAX}",
+    "{$MOSDNS.SERVFAIL.TIME}",
+    "{$MOSDNS.MCP.MONITOR}",
+    "{$MOSDNS.MCP.CERT.WARN.DAYS}",
 }
 
 
@@ -253,6 +274,9 @@ def main():
     docker_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.DOCKER.MONITOR}")
     if str(docker_macro["value"]) != "0":
         fail("Docker по умолчанию должен быть выключен макросом")
+    mcp_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.MCP.MONITOR}")
+    if str(mcp_macro["value"]) != "0":
+        fail("MCP-триггеры по умолчанию должны быть выключены макросом")
     docker_name_macro = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.DOCKER.NAME.MATCHES}")
     docker_name_re = re.compile(str(docker_name_macro["value"]))
     if not docker_name_re.search("/mosdns-pve") or not docker_name_re.search("mosdns-pve"):
@@ -285,6 +309,16 @@ def main():
                 fail(f"{key} должен иметь один шаг JSONPATH")
             jparams = json_steps[0].get("parameters") or []
             if len(jparams) != 1 or not str(jparams[0]).startswith("$.lists."):
+                fail(f"{key}: неверный JSONPATH {jparams!r}")
+        elif item.get("type") == "DEPENDENT" and key.startswith("mosdns.mcp."):
+            master = (item.get("master_item") or {}).get("key")
+            if master != "mosdns.mcp":
+                fail(f"{key} зависит не от mosdns.mcp")
+            json_steps = [s for s in (item.get("preprocessing") or []) if s.get("type") == "JSONPATH"]
+            if len(json_steps) != 1:
+                fail(f"{key} должен иметь один шаг JSONPATH")
+            jparams = json_steps[0].get("parameters") or []
+            if len(jparams) != 1 or not str(jparams[0]).startswith("$.mcp."):
                 fail(f"{key}: неверный JSONPATH {jparams!r}")
         elif item.get("type") == "DEPENDENT" and key.startswith("mosdns.") and "{#" not in key:
             master = (item.get("master_item") or {}).get("key")
@@ -332,7 +366,7 @@ def main():
             fail("правило LLD Docker должно быть выключено")
 
     items_by_key = {item["key"]: item for item in items}
-    for key in ("mosdns.metrics", "mosdns.api.up", "mosdns.lists"):
+    for key in ("mosdns.metrics", "mosdns.api.up", "mosdns.lists", "mosdns.mcp"):
         if items_by_key[key].get("timeout") != "10s":
             fail(f"{key}: должен иметь timeout: 10s (выше Timeout=8 агента)")
     lld_rule = next(r for r in (template.get("discovery_rules") or []) if r.get("key") == "mosdns.metrics.lld")
