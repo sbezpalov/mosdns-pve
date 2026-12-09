@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- Пользовательский белый список `mosdns/extra-allow.txt` (подключён в `config.yaml`, `lib/render-user-data.sh`, `vm/upgrade-kit.sh`, `docker/Dockerfile` и `mcp/` как `extra_allow` с сохранением совместимости для конфигураций без этого файла).
+- Офлайн-трассировщик маршрута запроса [`vm/explain-domain.py`](vm/explain-domain.py) и команда `mosdns-ctl explain <domain|ip> [qtype] [resp_ip]` без включения `querylog`.
+- Разброс времени запуска ежедневного обновления списков (`MOSDNS_CRON_JITTER_SEC`, по умолчанию `900` с в `vm/periodic-mosdns-update-lists`, детерминированно по имени узла; `0` отключает) и опция сохранения дискового кеша при обновлении списков (`FLUSH_CACHE_ON_LIST_UPDATE=no` в `mosdns/update-lists.conf` и `--preserve-auto-lists` в `vm/prepare-cache.py`).
+- Ограничение времени работы журнала запросов `mosdns-ctl querylog on --for <мин>` с фоновым автоотключением и защитой от запуска `querylog` в Docker без OpenRC.
+- Zero-touch передача настроек Zabbix Agent 2 через `params.env` (`ZABBIX_SERVER`, `ZABBIX_SERVER_ACTIVE`, `ZABBIX_HOSTNAME` и PSK-параметры) в `lib/host-common.sh`, `lib/render-user-data.sh` и `installer/Install-MosdnsPve.ps1`.
+- Сбор состояния `mosdns-mcp` в `zabbix/libexec/mosdns-metrics.sh` (`mosdns.mcp` в `zabbix/zabbix_agent2.d/mosdns.conf`) и обновление шаблона `zabbix/templates/mosdns-pve.yaml` до версии `7.0-4`: коэффициенты попаданий `cache_main`, размер/попадания `cache_servfail` и триггер отказа зарубежных ветвей, QPS/доля ошибок `main`, задержка по каждому upstream (LLD), опциональный мониторинг `mosdns-mcp` (`{$MOSDNS.MCP.MONITOR}`, `{$MOSDNS.MCP.CERT.WARN.DAYS}`).
+- В `mcp/`: подкоманда `mosdns-mcp version` / `--version` (версия передаётся через `.github/workflows/release.yml`), инструменты `mosdns_explain`, `mosdns_flush_cache`, `mosdns_rollback`, `mosdns_recover`, `mosdns_apply_batch`, `mosdns_set_policy`, `mosdns_export_profile`, `mosdns_import_profile`, поддержка `extra_allow`, сохранение IPv6 при правке `hosts-home.txt` и генерация `.ip6.arpa.` PTR, метрики `cache_servfail` и `concurrent: 2` в `forward_ad` при `>= 2` серверах.
+
+### Изменено
+
+- В `config.yaml` правило `qname $ad_zones -> goto seq_ad_zone` перенесено перед `aaaa_policy` и списками блокировки, чтобы домены Active Directory всегда уходили на `forward_ad`; прежние SHA-256 `config.yaml` добавлены в `legacy_stock_config()` в `docker/stock-config.sh`.
+- В `vm/mosdns-ctl.sh` команда `status` дополнена сводкой списков и состоянием `querylog`, а `flush` сбрасывает оба кеша (`cache_main` и `cache_servfail`); в `mcp/` `Status` и `ShowRoutes` читают `.last-update*`, `geoip_ru` и `lists/.threat-enabled`.
+
 ### Исправлено
 
 - Устранены замечания пост-аудит ревью (краевые случаи):

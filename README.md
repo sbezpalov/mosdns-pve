@@ -42,11 +42,11 @@ flowchart LR
 2. PTR: адреса из `ptr-nets.txt` отвечаются локально; при промахе в зоне из `ad-zones.txt` запрос уходит AD DNS (при его недоступности возвращается `SERVFAIL`);
    прочие частные сети уходят локальным резолверам.
 3. Локальная зона: неизвестное имя A — `NXDOMAIN`, прочие типы записей для известного имени — пустой `NOERROR`.
-4. Политика AAAA (по флагу `BLOCK_AAAA`).
-5. Блокировка: `force-block.txt` всегда побеждает; иначе `lists/threat-domains.txt` (опциональные фиды безопасности) и `ads-domains.txt`,
-   если имени нет в `allow-domains.txt`.
-6. Зоны из `ad-zones.txt` (например, домен Active Directory и его обратные зоны) пересылаются напрямую на AD DNS
-   из `conf.d/forward-ad.yaml`. Пустой список выключает пересылку. Наружу эти имена не уходят.
+4. Зоны из `ad-zones.txt` (например, домен Active Directory и его обратные зоны) пересылаются напрямую на AD DNS
+   из `conf.d/forward-ad.yaml` до политики AAAA и списков блокировки. Пустой список выключает пересылку. Наружу эти имена не уходят.
+5. Политика AAAA (по флагу `BLOCK_AAAA`).
+6. Блокировка: `force-block.txt` всегда побеждает; иначе `lists/threat-domains.txt` (опциональные фиды безопасности) и `ads-domains.txt`,
+   если имени нет в `allow-domains.txt` и `extra-allow.txt`.
 7. Кеш ответов обычных апстримов.
 8. Домены из `ru-domains.txt` — `fallback`: сначала локальные резолверы (ответы с частными/loopback-адресами отбрасываются как заглушки),
    при ошибке — зарубежные.
@@ -69,7 +69,7 @@ mosdns/                  файлы, которые попадают в /etc/mos
   ad-zones.txt           зоны условной пересылки на AD DNS (пусто = выключено)
   allow-domains.txt      белый список (Aqara, Xiaomi, Tuya, Apple, WB, NTP)
   force-block.txt        домены, которые блокируются всегда
-  extra-block.txt, extra-ru.txt   ваши добавки
+  extra-allow.txt, extra-block.txt, extra-ru.txt   ваши добавки к белому, чёрному и RU-спискам
   lan-clients.txt, ptr-nets.txt, private-nets.txt, bogus-ips.txt, local-zones.txt
   update-lists.conf      переопределения для обновления списков
   lists/                 начальные списки (заполняются при первом запуске)
@@ -277,16 +277,16 @@ nslookup wb.home.arpa 10.10.10.53
 На самой VM:
 
 ```sh
-mosdns-ctl status        # версия, состояние службы, возраст и размеры списков
+mosdns-ctl status        # версия, состояние службы, возраст и размеры списков, querylog
+mosdns-ctl explain ya.ru # трассировка маршрута домена или IP по файлам без querylog
 mosdns-ctl test          # контрольные запросы
 mosdns-ctl check         # пробный запуск текущей конфигурации на 127.0.0.1:15353
 curl -s http://127.0.0.1:9099/metrics | head
 ```
 
-Подбор белого списка: если устройство перестало работать, включите журнал запросов `mosdns-ctl querylog on`, повторите действие,
-посмотрите `/var/log/mosdns/mosdns.log` (строки вида `q {"qname": "...", "rcode": ...}`), добавьте нужный домен в
-`/etc/mosdns/allow-domains.txt` (или в `extra-ru.txt`, если он должен резолвиться локально), выполните `mosdns-ctl reload`,
-затем отключите журнал: `mosdns-ctl querylog off`.
+Подбор белого списка: сначала можно проверить маршрут без записи журнала (`mosdns-ctl explain <домен|IP> [тип] [resp_ip]`). Если нужен живой журнал, включите его с автоотключением `mosdns-ctl querylog on --for 10` (или вручную `querylog on` / `querylog off`), повторите действие,
+посмотрите `/var/log/mosdns/mosdns.log` (строки вида `q {"qname": "...", "rcode": ...}`) и добавьте нужный домен в
+`/etc/mosdns/extra-allow.txt` (системный `/etc/mosdns/allow-domains.txt` тоже остаётся), либо в `extra-ru.txt`, выполните `mosdns-ctl reload`.
 
 ## Управление
 
@@ -296,9 +296,9 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Включить зону `.lan` | `mosdns-ctl lan on` (и раскомментированные строки `#lan:` в `hosts-home.txt`) |
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
 | Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
-| Сбросить кеш | `mosdns-ctl flush` |
-| Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists`, журнал `logread \| grep mosdns-update-lists`) |
-| Добавить свой блок/RU-домен | `/etc/mosdns/extra-block.txt`, `/etc/mosdns/extra-ru.txt`, затем `mosdns-ctl reload` |
+| Сбросить кеш | `mosdns-ctl flush` (`cache_main` и `cache_servfail`) |
+| Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists` со случайным для узла сдвигом `MOSDNS_CRON_JITTER_SEC`, журнал `logread \| grep mosdns-update-lists`) |
+| Добавить свой allow/block/RU | `/etc/mosdns/extra-allow.txt`, `/etc/mosdns/extra-block.txt`, `/etc/mosdns/extra-ru.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |
 | Сменить локальные резолверы | `/etc/mosdns/conf.d/forward-local.yaml`, затем `mosdns-ctl reload` |
 
@@ -319,7 +319,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 Если процесс был принудительно завершён во время замены, предыдущий набор восстанавливается из `lists/.pending` при старте службы или перед следующей попыткой загрузки списков.
 Под блокировкой обновлятор удаляет брошенные временные каталоги загрузки. После подтверждения набора в `lists/.prev.pending` сохраняются прежние списки, отметка проверки и новый резервный TI-кэш. Если запись прервётся, следующий запуск завершит её до скачивания новых данных. При повторной загрузке тех же списков обновлятор тем же способом записывает метаданные и сохраняет имеющуюся копию `lists/.prev`.
 Zabbix определяет свежесть основных списков по последнему успешному запуску обновлятора, в том числе когда скачанные данные совпали с рабочими.
-Кеш сохраняется в `/var/lib/mosdns/public-cache.dump` (он же `/etc/mosdns/state/public-cache.dump`). При запуске OpenRC или Docker сохранённые ответы загружаются, если не изменились основной конфиг, его файлы `include` на всех уровнях и списки доменов или IP, используемые в цепочке кеширования. Поддерживаются файлы в `domain_set`, `ip_set`, вложенные наборы `sets` и ссылки `&файл` прямо в условиях. IP-фильтр в `main` проверяет также ответы из кеша. Если отпечаток нельзя вычислить, служба начинает с пустым кешем. При первом запуске после обновления схемы отпечатка кеш заполняется заново.
+Кеш сохраняется в `/var/lib/mosdns/public-cache.dump` (он же `/etc/mosdns/state/public-cache.dump`). По умолчанию при обновлении базовых списков дисковый кеш сбрасывается; если нужно сохранять кеш при обновлении авто-списков, задайте `FLUSH_CACHE_ON_LIST_UPDATE=no` в `/etc/mosdns/update-lists.conf`. При запуске OpenRC или Docker сохранённые ответы загружаются, если не изменились основной конфиг, его файлы `include` на всех уровнях и списки доменов или IP, используемые в цепочке кеширования. Поддерживаются файлы в `domain_set`, `ip_set`, вложенные наборы `sets` и ссылки `&файл` прямо в условиях. IP-фильтр в `main` проверяет также ответы из кеша. Если отпечаток нельзя вычислить, служба начинает с пустым кешем. При первом запуске после обновления схемы отпечатка кеш заполняется заново.
 
 ## Фиды безопасности (Threat Intelligence)
 
