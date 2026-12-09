@@ -41,6 +41,10 @@ cat > "$WORK/bin/mosdns" <<'SH'
 if [ "${1:-}:${2:-}" = config:conv ]; then
   exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
 fi
+if [ "${1:-}" = version ]; then
+  printf 'v5.3.4\n'
+  exit 0
+fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 # Пробный процесс не должен удерживать блокировку при гибели команды.
 if ( : >&6 ) 2>/dev/null; then exit 1; fi
@@ -469,5 +473,46 @@ with tempfile.TemporaryDirectory() as td:
     assert not killed, f"unexpected SIGKILL: {killed}"
     assert "ПРЕДУПРЕЖДЕНИЕ" in stderr.getvalue(), stderr.getvalue()
 PY
+
+# explain, status (.last-update + предупреждение о querylog) и flush (cache_main + cache_servfail)
+(
+  explain_lib=$WORK/explain-lib
+  mkdir -p "$explain_lib"
+  cp "$ROOT/vm/explain-domain.py" "$explain_lib/explain-domain.py"
+  cat > "$WORK/config/extra-block.txt" <<'EOF'
+ads.example
+extra-ok.example
+EOF
+  cat > "$WORK/config/extra-allow.txt" <<'EOF'
+extra-ok.example
+EOF
+  explain_out=$(MOSDNS_LIB_DIR="$explain_lib" ctl explain ads.example)
+  printf '%s\n' "$explain_out" | grep -Fq 'BLOCKED_ADS' || fail "mosdns-ctl explain не распознал блокировку"
+  explain_allow=$(MOSDNS_LIB_DIR="$explain_lib" ctl explain extra-ok.example --json)
+  printf '%s\n' "$explain_allow" | grep -Fq '"ROUTE_FOREIGN"' || fail "mosdns-ctl explain не учёл extra-allow.txt"
+
+  cat > "$WORK/bin/rc-service" <<'SH'
+#!/bin/sh
+echo " * status: started"
+SH
+  chmod +x "$WORK/bin/rc-service"
+  printf 'domain:one.ru\n# comment\n\ndomain:two.ru\n' > "$WORK/config/lists/ru-domains.txt"
+  : > "$WORK/config/lists/.last-update"
+  touch -d '2026-01-02 03:04:00' "$WORK/config/lists/.last-update" 2>/dev/null || true
+  printf 'export MOSDNS_QUERY_LOG=1\n' > "$MOSDNS_CONFD"
+  status_out=$(ctl status)
+  printf '%s\n' "$status_out" | grep -Fq 'журнал запросов включён' || fail "mosdns-ctl status не предупредил о включённом querylog"
+  printf '%s\n' "$status_out" | grep -Eq 'ru-domains[[:space:]]+2 правил,' || fail "mosdns-ctl status неверно посчитал активные правила: $status_out"
+
+  cat > "$WORK/bin/curl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$WORK/curl-calls.log"
+exit 0
+SH
+  chmod +x "$WORK/bin/curl"
+  WORK="$WORK" ctl flush >/dev/null
+  grep -Fq 'cache_main/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_main"
+  grep -Fq 'cache_servfail/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_servfail"
+)
 
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

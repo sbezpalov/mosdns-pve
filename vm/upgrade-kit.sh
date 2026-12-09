@@ -429,6 +429,9 @@ if [ -e "$startup_helper" ] || [ -L "$startup_helper" ]; then
   add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
+if [ -e "$SRC/vm/explain-domain.py" ] || [ -L "$SRC/vm/explain-domain.py" ]; then
+  add_plan always 0644 "$SRC/vm/explain-domain.py"           "$MOSDNS_LIB_DIR/explain-domain.py" sys
+fi
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys
 add_plan always 0644 "$SRC/vm/inco-enterprise-ca.pem"        "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" sys
 add_plan always 0755 "$SRC/vm/install-mosdns.sh"             "$MOSDNS_SBIN_DIR/mosdns-install" sys
@@ -483,7 +486,7 @@ fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
-for f in allow-domains bogus-ips extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
+for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
   if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi

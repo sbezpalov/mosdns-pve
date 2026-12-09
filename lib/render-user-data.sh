@@ -143,7 +143,7 @@ add_file "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" /etc/mosdns/conf.d/aaaa-po
 add_file "$STAGE/hosts-home.txt" /etc/mosdns/hosts-home.txt 0644
 add_file "$STAGE/local-zones.txt" /etc/mosdns/local-zones.txt 0644
 add_file "$STAGE/ptr-nets.txt" /etc/mosdns/ptr-nets.txt 0644
-for f in allow-domains bogus-ips extra-block extra-ru force-block lan-clients private-nets ad-zones; do
+for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block lan-clients private-nets ad-zones; do
   add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
 done
 add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644
@@ -153,6 +153,7 @@ done
 add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
 add_file "$ROOT/vm/prepare-cache.py" /usr/local/lib/mosdns/prepare-cache.py 0644
 add_file "$ROOT/vm/start-mosdns.py" /usr/local/lib/mosdns/start-mosdns.py 0644
+add_file "$ROOT/vm/explain-domain.py" /usr/local/lib/mosdns/explain-domain.py 0644
 add_file "$ROOT/vm/flatten-dlc.py" /usr/local/lib/mosdns/flatten-dlc.py 0644
 add_file "$ROOT/vm/threat-feeds.py" /usr/local/lib/mosdns/threat-feeds.py 0644
 add_file "$ROOT/vm/inco-enterprise-ca.pem" /usr/local/lib/mosdns/inco-enterprise-ca.pem 0644

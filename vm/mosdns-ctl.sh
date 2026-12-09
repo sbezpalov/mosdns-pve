@@ -19,6 +19,7 @@ usage() {
   cat >&2 <<USAGE
 Использование: mosdns-ctl <команда>
   status           версия, состояние сервиса, возраст списков, число записей
+  explain <имя>    офлайн-разбор маршрута и блокировок домена/IP без querylog
   check            пробный запуск текущей конфигурации на 127.0.0.1:$TRIAL_PORT
   reload           пересобрать PTR из hosts-home.txt, проверить конфигурацию, перезапустить
   recover          откатить прерванное изменение файлов из снимка
@@ -322,12 +323,29 @@ case "$cmd" in
   status)
     if [ -x "$MOSDNS_BIN" ]; then "$MOSDNS_BIN" version; fi
     rc-service "$SERVICE" status 2>&1 || true
+    if [ -r "$confd" ] && grep -Eq '^[[:space:]]*export[[:space:]]+MOSDNS_QUERY_LOG=1([[:space:]]|$)' "$confd"; then
+      printf 'ВНИМАНИЕ: журнал запросов включён (MOSDNS_QUERY_LOG=1) — отключите после отладки: mosdns-ctl querylog off\n'
+    fi
     for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
       p="$MOSDNS_DIR/lists/$f.txt"
       if [ -e "$p" ]; then
-        printf '%-14s %8s строк, обновлён %s\n' "$f" "$(wc -l < "$p")" "$(date -r "$p" '+%Y-%m-%d %H:%M')"
+        stamp=$p
+        case "$f" in
+          ru-domains|ads-domains|geoip-ru)
+            if [ -f "$MOSDNS_DIR/lists/.last-update" ]; then stamp="$MOSDNS_DIR/lists/.last-update"; fi ;;
+          threat-domains|threat-ips)
+            if [ -f "$MOSDNS_DIR/lists/.last-update.$f" ]; then stamp="$MOSDNS_DIR/lists/.last-update.$f"; fi ;;
+        esac
+        rules=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$p")
+        printf '%-14s %8s правил, обновлён %s\n' "$f" "$rules" "$(date -r "$stamp" '+%Y-%m-%d %H:%M')"
       fi
     done
+    ;;
+  explain)
+    [ "$#" -ge 1 ] || die "использование: mosdns-ctl explain <домен|IP> [--type A|AAAA|PTR] [--resp-ip IP] [--json]"
+    need_cmd python3
+    [ -r "$MOSDNS_LIB_DIR/explain-domain.py" ] || die "не установлен помощник explain-domain.py"
+    python3 -B "$MOSDNS_LIB_DIR/explain-domain.py" "$MOSDNS_DIR" "$@"
     ;;
   check) lock_maintenance "$MAINTENANCE_LOCK"; check_conf ;;
   mcp-recovery-version)
@@ -361,7 +379,9 @@ case "$cmd" in
     apply_switch switch_querylog "$1" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
   flush)
     need_cmd curl
-    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" && echo "кеш сброшен"
+    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" >/dev/null || exit 1
+    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_servfail/flush" >/dev/null 2>&1 || true
+    echo "кеш сброшен"
     ;;
   test)
     need_cmd dig

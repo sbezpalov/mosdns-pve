@@ -7,10 +7,10 @@
 #   2. PTR для локальных сетей (ptr-nets.txt) — локально; промах в зоне из ad-zones.txt — на AD DNS,
 #      прочие частные PTR — на локальные резолверы;
 #   3. локальная зона home.arpa (+ опционально .lan) из hosts-home.txt;
-#   4. политика AAAA (conf.d/aaaa-policy.yaml);
-#   5. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt;
+#   4. зоны из ad-zones.txt -> напрямую AD DNS (conf.d/forward-ad.yaml), до фильтров блокировки и AAAA;
+#   5. политика AAAA (conf.d/aaaa-policy.yaml);
+#   6. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt и extra-allow.txt;
 #      force-block.txt блокируется всегда);
-#   6. зоны из ad-zones.txt -> напрямую AD DNS (conf.d/forward-ad.yaml);
 #   7. кеш ответов обычных апстримов с lazy cache;
 #   8. домены из российских списков -> локальные резолверы (conf.d/forward-local.yaml);
 #      остальные -> DoH (Cloudflare + Quad9) с fallback на DoT (conf.d/forward-foreign.yaml);
@@ -85,6 +85,7 @@ plugins:
     args:
       files:
         - allow-domains.txt
+        - extra-allow.txt
 
   - tag: force_block
     type: domain_set
@@ -318,6 +319,11 @@ plugins:
       - matches: qname $local_zones
         exec: goto seq_local_zone
 
+      # AD DNS отвечает напрямую до политики AAAA и списков блокировки,
+      # даже если имя раньше кешировалось как публичное.
+      - matches: qname $ad_zones
+        exec: goto seq_ad_zone
+
       - exec: jump aaaa_policy
 
       - matches: qname $force_block
@@ -330,10 +336,6 @@ plugins:
           - qname $block_domains
           - "!qname $allow_domains"
         exec: reject 3
-
-      # AD DNS отвечает напрямую, даже если имя раньше кешировалось как публичное.
-      - matches: qname $ad_zones
-        exec: goto seq_ad_zone
 
       - exec: $seq_public_resolve
       - matches:

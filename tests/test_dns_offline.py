@@ -236,9 +236,10 @@ class RoutingTest(unittest.TestCase):
         (tree / "lan-clients.txt").write_text("127.0.0.1/32\n", encoding="ascii")
         (tree / "lists/ru-domains.txt").write_text("domain:ru.test\n", encoding="ascii")
         (tree / "lists/geoip-ru.txt").write_text("198.18.0.0/15\n", encoding="ascii")
-        (tree / "extra-block.txt").write_text("blocked.test\nallowed.test\n", encoding="ascii")
+        (tree / "extra-block.txt").write_text("blocked.test\nallowed.test\nextra-allowed.test\nblocked.ad.test\n", encoding="ascii")
         (tree / "allow-domains.txt").write_text("allowed.test\nforced.test\nallow-threat.test\nallow-bad-ip.test\n", encoding="ascii")
-        (tree / "force-block.txt").write_text("forced.test\n", encoding="ascii")
+        (tree / "extra-allow.txt").write_text("extra-allowed.test\n", encoding="ascii")
+        (tree / "force-block.txt").write_text("forced.test\nforced.ad.test\n", encoding="ascii")
         (tree / "lists/threat-domains.txt").write_text("domain:malware.test\ndomain:allow-threat.test\n", encoding="ascii")
         (tree / "lists/threat-ips.txt").write_text("198.51.100.77/32\n", encoding="ascii")
         local = stack.enter_context(upstream({
@@ -259,6 +260,7 @@ class RoutingTest(unittest.TestCase):
             "absent.ru.test": "203.0.113.43",
             "geo.test": "198.18.0.20",
             "allowed.test": "203.0.113.50",
+            "extra-allowed.test": "203.0.113.51",
             "allow-threat.test": "203.0.113.60",
             "malware.test": "203.0.113.61",
             "bad-ip.test": "198.51.100.77",
@@ -278,6 +280,8 @@ class RoutingTest(unittest.TestCase):
         }))
         ad = stack.enter_context(upstream({
             "host.ad.test": "192.0.2.77",
+            "blocked.ad.test": "192.0.2.78",
+            "forced.ad.test": "192.0.2.79",
             "98.10.10.10.in-addr.arpa": "ptr:ad98.ad.test.",
             "1.55.16.172.in-addr.arpa": "ptr:ad55.ad.test.",
         }))
@@ -329,6 +333,9 @@ class RoutingTest(unittest.TestCase):
     def test_ad_forwarding(self):
         # прямая зона: AD-апстрим выигрывает у внешнего канала
         self.assertEqual(query(self.port, "host.ad.test"), (0, ["192.0.2.77"]))
+        # AD-зона приоритетнее extra-block и force-block
+        self.assertEqual(query(self.port, "blocked.ad.test"), (0, ["192.0.2.78"]))
+        self.assertEqual(query(self.port, "forced.ad.test"), (0, ["192.0.2.79"]))
         # имя в ad-зоне без записи на AD: NXDOMAIN от AD, наружу не уходит
         self.assertEqual(query(self.port, "missing.ad.test"), (3, []))
         # локальная PTR-запись приоритетнее ad-зоны
@@ -605,6 +612,7 @@ class RoutingTest(unittest.TestCase):
             "formerr.ru.test": "203.0.113.42",
             "geo.test": "192.0.2.30",
             "allowed.test": "203.0.113.50",
+            "extra-allowed.test": "203.0.113.51",
         }.items():
             with self.subTest(name=name):
                 self.assertEqual(query(self.port, name), (0, [expected]))

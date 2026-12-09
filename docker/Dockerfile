@@ -56,6 +56,7 @@ COPY installer/remote/api-check.sh /usr/local/lib/mosdns/api-check.sh
 COPY docker/stock-config.sh /usr/local/lib/mosdns/stock-config.sh
 COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py
 COPY vm/start-mosdns.py /usr/local/lib/mosdns/start-mosdns.py
+COPY vm/explain-domain.py /usr/local/lib/mosdns/explain-domain.py
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py
 COPY vm/threat-feeds.py /usr/local/lib/mosdns/threat-feeds.py
 COPY vm/inco-enterprise-ca.pem /usr/local/lib/mosdns/inco-enterprise-ca.pem
