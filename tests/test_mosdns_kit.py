@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Unit tests for vm/mosdns_kit.py."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "vm"))
+import mosdns_kit  # noqa: E402
+
+
+class MosdnsKitTests(unittest.TestCase):
+    def test_extract_tar_and_rejects_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "kit.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                payload = b"hello\n"
+                info = tarfile.TarInfo("dir/file.txt")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            dest = root / "out"
+            rc = mosdns_kit.main(["extract-tar", str(archive), str(dest)])
+            self.assertEqual(rc, 0)
+            self.assertEqual((dest / "dir" / "file.txt").read_bytes(), b"hello\n")
+
+            bad_archive = root / "bad.tar.gz"
+            with tarfile.open(bad_archive, "w:gz") as tf:
+                payload = b"pwn"
+                info = tarfile.TarInfo("../evil.txt")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            self.assertEqual(
+                mosdns_kit.main(["extract-tar", str(bad_archive), str(root / "bad-out")]),
+                1,
+            )
+
+    def test_parse_adguard_exceptions_and_important(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "adguard.txt"
+            out = root / "out.txt"
+            src.write_text(
+                "\n".join(
+                    [
+                        "! comment",
+                        "||tracker.example^",
+                        "@@||tracker.example^",
+                        "||forced.example^",
+                        "@@||forced.example^",
+                        "||forced.example^$important",
+                        "||blocked-imp.example^$important",
+                        "@@||blocked-imp.example^$important",
+                        "plain-ad.example",
+                        "0.0.0.0 localhost",
+                        "127.0.0.1 host-ad.example # inline",
+                        "||invalid..domain^",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc = mosdns_kit.main(["parse-adguard", "--out", str(out), str(src)])
+            self.assertEqual(rc, 0)
+            lines = out.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                lines,
+                [
+                    "domain:forced.example",
+                    "domain:host-ad.example",
+                    "domain:plain-ad.example",
+                ],
+            )
+
+    def test_normalize_geoip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "geo4.txt"
+            p.write_text("\ufeff# comment\n192.0.2.0/24 # tail\n\n", encoding="utf-8")
+            buf = io.BytesIO()
+            old_stdout = sys.stdout
+            wrapper = io.TextIOWrapper(buf, encoding="utf-8")
+            sys.stdout = wrapper
+            try:
+                rc = mosdns_kit.main(["normalize-geoip", "4", str(p)])
+                sys.stdout.flush()
+                wrapper.detach()
+            finally:
+                sys.stdout = old_stdout
+            self.assertEqual(rc, 0)
+            self.assertEqual(buf.getvalue(), b"192.0.2.0/24\n")
+
+            bad = Path(tmp) / "bad.txt"
+            bad.write_text("2001:db8::/32\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                mosdns_kit.main(["normalize-geoip", "4", str(bad)])
+
+    def test_render_hosts_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "hosts.txt"
+            p.write_text(
+                "full:dns.home.arpa 10.10.10.99 fd00::53 # node\n"
+                "dns.home.arpa 10.10.10.100\n"
+                "#lan: dns.lan 10.10.10.99\n"
+                "gw.home.arpa 10.10.10.1\n"
+                "wb.home.arpa 10.10.10.2\n",
+                encoding="utf-8",
+            )
+            buf = io.BytesIO()
+            old_stdout = sys.stdout
+            wrapper = io.TextIOWrapper(buf, encoding="utf-8")
+            sys.stdout = wrapper
+            try:
+                rc = mosdns_kit.main(["render-hosts-home", str(p), "10.20.30.53", "10.20.30.1"])
+                sys.stdout.flush()
+                wrapper.detach()
+            finally:
+                sys.stdout = old_stdout
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                buf.getvalue().decode("utf-8").splitlines(),
+                [
+                    "dns.home.arpa 10.20.30.53 fd00::53 # node",
+                    "#lan: dns.lan 10.20.30.53",
+                    "gw.home.arpa 10.20.30.1",
+                    "wb.home.arpa 10.10.10.2",
+                ],
+            )
+
+    def test_decode_user_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b64 = base64.b64encode(b"abc\n").decode("ascii")
+            yaml_path = root / "ud.yaml"
+            yaml_path.write_text(
+                f"#cloud-config\nwrite_files:\n"
+                f"  - path: /etc/mosdns/a.txt\n"
+                f"    permissions: '0644'\n"
+                f"    content: '{b64}'\n",
+                encoding="utf-8",
+            )
+            manifest = root / "manifest"
+            dest = root / "fs"
+            self.assertEqual(
+                mosdns_kit.main(["decode-user-data", str(yaml_path), str(dest), str(manifest)]),
+                0,
+            )
+            self.assertEqual((dest / "etc" / "mosdns" / "a.txt").read_bytes(), b"abc\n")
+            self.assertEqual(manifest.read_text(encoding="utf-8"), "0644 /etc/mosdns/a.txt\n")
+
+    def test_stock_manifest_write_and_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree = root / "etc"
+            (tree / "conf.d").mkdir(parents=True)
+            cfg = tree / "config.yaml"
+            frg = tree / "conf.d" / "forward-foreign.yaml"
+            cfg.write_text("log: {}\n", encoding="utf-8")
+            frg.write_text("plugins: []\n", encoding="utf-8")
+            manifest = root / "manifest.sha256"
+
+            self.assertEqual(
+                mosdns_kit.main(
+                    ["stock-manifest", "write", str(tree), str(manifest), "config.yaml", "conf.d/forward-foreign.yaml"]
+                ),
+                0,
+            )
+            self.assertEqual(
+                mosdns_kit.main(["stock-manifest", "match", str(manifest), str(tree), "config.yaml"]),
+                0,
+            )
+            cfg.write_text("log: {level: debug}\n", encoding="utf-8")
+            self.assertEqual(
+                mosdns_kit.main(["stock-manifest", "match", str(manifest), str(tree), "config.yaml"]),
+                1,
+            )
+
+    def test_check_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_json = Path(tmp) / "ok.json"
+            bad_json = Path(tmp) / "bad.json"
+            ok_json.write_text(json.dumps({"api": {"http": "127.0.0.1:9099"}}), encoding="utf-8")
+            bad_json.write_text(json.dumps({"api": {"http": "0.0.0.0:9099"}}), encoding="utf-8")
+            self.assertEqual(mosdns_kit.main(["check-api", str(ok_json)]), 0)
+            self.assertEqual(mosdns_kit.main(["check-api", str(bad_json)]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

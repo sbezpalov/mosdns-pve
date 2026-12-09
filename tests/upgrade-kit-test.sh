@@ -17,6 +17,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+cp "$ROOT/vm/mosdns_kit.py" "$WORK/mosdns_kit.py"
 export MOSDNS_LIB="$WORK/common.sh"
 export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" PROBE_LOG="$WORK/probe-log"
@@ -671,5 +672,26 @@ upgrade --from "$ROOT" --with-mcp --no-restart
 [ -f "$LOGROTATE_DIR/mosdns-mcp" ] || fail "--with-mcp не установил logrotate mosdns-mcp"
 [ -f "$MCP_SHARE_DIR/mosdns-mcp.env.example" ] || fail "--with-mcp не установил mosdns-mcp.env.example"
 grep -Fxq '# operator mcp conf' "$CONFD_DIR/mosdns-mcp" || fail "--with-mcp перезаписал conf.d/mosdns-mcp"
+
+# .stock-manifest.sha256: обновляет неизменённый allow-domains.txt и сохраняет отредактированный
+setup_vm
+rm -f -- "$MOSDNS_DIR/allow-domains.txt"
+upgrade --from "$ROOT" --no-restart
+[ -f "$MOSDNS_DIR/.stock-manifest.sha256" ] || fail "upgrade не создал .stock-manifest.sha256"
+cmp -s "$ROOT/mosdns/allow-domains.txt" "$MOSDNS_DIR/allow-domains.txt" || fail "не установлен allow-domains.txt"
+mkdir -p "$WORK/stock-kit"
+cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" "$ROOT/mcp" "$WORK/stock-kit/"
+printf '\ndomain:new-stock-smart.example\n' >> "$WORK/stock-kit/mosdns/allow-domains.txt"
+upgrade --from "$WORK/stock-kit" --no-restart
+grep -Fxq 'domain:new-stock-smart.example' "$MOSDNS_DIR/allow-domains.txt" \
+  || fail ".stock-manifest не обновил неизменённый allow-domains.txt"
+printf '\ndomain:operator-edited.example\n' >> "$MOSDNS_DIR/allow-domains.txt"
+printf '\ndomain:newer-stock-smart.example\n' >> "$WORK/stock-kit/mosdns/allow-domains.txt"
+upgrade --from "$WORK/stock-kit" --no-restart
+grep -Fxq 'domain:operator-edited.example' "$MOSDNS_DIR/allow-domains.txt" \
+  || fail ".stock-manifest перезаписал изменённый оператором allow-domains.txt"
+if grep -Fxq 'domain:newer-stock-smart.example' "$MOSDNS_DIR/allow-domains.txt"; then
+  fail "обновился allow-domains.txt после правки оператора"
+fi
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

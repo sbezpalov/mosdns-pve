@@ -27,6 +27,7 @@ cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+cp "$ROOT/vm/mosdns_kit.py" "$WORK/mosdns_kit.py"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED
@@ -394,6 +395,7 @@ SH
     printf '\n# v2 marker\n' >> "$prep/sbin/mosdns-ctl"
     chmod +x "$prep/sbin/mosdns-ctl"
     cp "$ROOT/vm/common.sh" "$prep/lib/common.sh"
+    cp "$ROOT/vm/mosdns_kit.py" "$prep/lib/mosdns_kit.py"
     printf '\n# v2 marker\n' >> "$prep/lib/common.sh"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/start-mosdns.py"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/prepare-cache.py"

@@ -39,18 +39,26 @@ stage_stock_file() (
 publish_stock_config() (
   seed=${MOSDNS_SEED:-/usr/local/share/mosdns-seed}
   marker=$MOSDNS_DIR/.mosdns-stock-config
+  manifest=$MOSDNS_DIR/.stock-manifest.sha256
   config=$MOSDNS_DIR/config.yaml
   foreign=$MOSDNS_DIR/conf.d/forward-foreign.yaml
   current=$(stock_config_pair "$MOSDNS_DIR") || exit 1
   incoming=$(stock_config_pair "$seed") || exit 2
+  helper=$(command -v mosdns_kit_helper >/dev/null 2>&1 && mosdns_kit_helper || printf '%s' /usr/local/lib/mosdns/mosdns_kit.py)
   recorded=
   if [ -e "$marker" ] || [ -L "$marker" ]; then
     [ -f "$marker" ] && [ ! -L "$marker" ] || exit 1
     recorded=$(cat "$marker") || exit 2
   fi
+  manifest_matched=0
+  if [ -f "$manifest" ] && [ ! -L "$manifest" ] && [ -r "$helper" ] &&
+    python3 -B "$helper" stock-manifest match "$manifest" "$MOSDNS_DIR" config.yaml &&
+    python3 -B "$helper" stock-manifest match "$manifest" "$MOSDNS_DIR" conf.d/forward-foreign.yaml; then
+    manifest_matched=1
+  fi
   if [ "$current" = "$incoming" ]; then
-    [ "$current" != "$recorded" ] || exit 1
-  elif [ "$current" != "$recorded" ] && ! legacy_stock_config "$current"; then
+    [ "$current" != "$recorded" ] || { [ -r "$helper" ] && [ "$manifest_matched" -eq 0 ]; } || exit 1
+  elif [ "$current" != "$recorded" ] && [ "$manifest_matched" -eq 0 ] && ! legacy_stock_config "$current"; then
     exit 1
   fi
 
@@ -58,8 +66,14 @@ publish_stock_config() (
   foreign_stage='' journal_stage=''
   trap 'rm -rf -- "$config_stage" ${foreign_stage:+"$foreign_stage"} ${journal_stage:+"$journal_stage"}' EXIT
   printf '%s\n' "$incoming" > "$config_stage/marker" || exit 2
+  if [ -r "$helper" ]; then
+    python3 -B "$helper" stock-manifest write "$seed" "$config_stage/manifest" config.yaml conf.d/forward-foreign.yaml allow-domains.txt || exit 2
+  fi
   if [ "$current" = "$incoming" ]; then
     mv -fT -- "$config_stage/marker" "$marker" || exit 2
+    if [ -f "$config_stage/manifest" ]; then
+      mv -fT -- "$config_stage/manifest" "$manifest" || exit 2
+    fi
     exit 1
   fi
 
@@ -69,10 +83,18 @@ publish_stock_config() (
     stage_stock_file "$seed/conf.d/forward-foreign.yaml" "$foreign" "$foreign_stage/item" &&
     save_snapshot_file "$journal_stage" 1 "$config" &&
     save_snapshot_file "$journal_stage" 2 "$foreign" &&
-    save_snapshot_file "$journal_stage" 3 "$marker" &&
-    printf '3\n' > "$journal_stage/count" &&
-    mv -fT -- "$journal_stage" "$1" || exit 2
+    save_snapshot_file "$journal_stage" 3 "$marker" || exit 2
+  if [ -f "$config_stage/manifest" ]; then
+    save_snapshot_file "$journal_stage" 4 "$manifest" &&
+      printf '4\n' > "$journal_stage/count" || exit 2
+  else
+    printf '3\n' > "$journal_stage/count" || exit 2
+  fi
+  mv -fT -- "$journal_stage" "$1" || exit 2
   mv -fT -- "$config_stage/item" "$config" &&
     mv -fT -- "$foreign_stage/item" "$foreign" &&
     mv -fT -- "$config_stage/marker" "$marker" || exit 2
+  if [ -f "$config_stage/manifest" ]; then
+    mv -fT -- "$config_stage/manifest" "$manifest" || exit 2
+  fi
 )

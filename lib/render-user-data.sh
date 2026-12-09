@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-need base64 sed awk
+need base64 sed awk python3
 load_params
 validate_params
 PUBKEY=$(read_pubkey)
@@ -47,28 +47,7 @@ mkdir -p "$STAGE"
 hosts_src=${HOSTS_FILE:-$ROOT/mosdns/hosts-home.txt}
 [ -r "$hosts_src" ] || fail "нет файла hosts: $hosts_src"
 # dns.home.arpa нужен для проверки готовности на адресе нового гостя.
-awk -v ip="$VM_IP" '
-  { sub(/\r$/, "") }
-  tolower($1) ~ /^(full:)?dns[.]home[.]arpa[.]?$/ {
-    if (found) next
-    line = $0
-    comment = ""
-    if (match(line, /[[:space:]]+#.*$/)) {
-      comment = substr(line, RSTART)
-      line = substr(line, 1, RSTART - 1)
-    }
-    sub(/^[[:space:]]+/, "", line)
-    n = split(line, tok, /[[:space:]]+/)
-    out = "dns.home.arpa " ip
-    for (i = 2; i <= n; i++) {
-      if (tok[i] ~ /:/) out = out " " tok[i]
-    }
-    print out comment
-    found = 1
-    next
-  }
-  { print }
-' "$hosts_src" > "$STAGE/hosts-home.txt"
+python3 -B -X utf8 "$ROOT/vm/mosdns_kit.py" render-hosts-home "$hosts_src" "$VM_IP" "$GATEWAY" > "$STAGE/hosts-home.txt"
 cp "$ROOT/mosdns/local-zones.txt" "$STAGE/local-zones.txt"
 sed -i 's/\r$//' "$STAGE/local-zones.txt"
 # Идентичность самого экземпляра всегда задаётся в generated/hosts-node.txt, чтобы hosts-home.txt можно было
@@ -84,11 +63,6 @@ sed -i 's/\r$//' "$STAGE/local-zones.txt"
     echo "#lan: $VM_HOSTNAME.lan $VM_IP"
   fi
 } > "$STAGE/hosts-node.txt"
-# IP самой VM (если запись присутствует) и шлюза — в служебных записях dns/gw
-sed -i -E \
-  -e "s/^((#lan: )?dns\.lan[[:space:]]+)[0-9.]+/\1$VM_IP/" \
-  -e "s/^((#lan: )?gw\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$GATEWAY/" \
-  "$STAGE/hosts-home.txt"
 if [ "$ENABLE_LAN_ZONE" = yes ]; then
   sed -i -E 's/^#lan: (.*)$/\1 #lan/' "$STAGE/hosts-home.txt" "$STAGE/hosts-node.txt" "$STAGE/local-zones.txt"
 fi
@@ -193,6 +167,13 @@ for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
   add_file "$ROOT/mosdns/lists/$f.txt" "/etc/mosdns/lists/$f.txt" 0644
 done
 add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
+add_file "$ROOT/vm/mosdns_kit.py" /usr/local/lib/mosdns/mosdns_kit.py 0644
+add_file "$ROOT/mosdns/mosdns-release.sha256" /usr/local/lib/mosdns/mosdns-release.sha256 0644
+python3 -B -X utf8 "$ROOT/vm/mosdns_kit.py" stock-manifest write "$ROOT" "$STAGE/stock-manifest.sha256" \
+  config.yaml mosdns/conf.d/forward-foreign.yaml mosdns/allow-domains.txt
+# Нормализуем пути относительно /etc/mosdns: config.yaml, conf.d/forward-foreign.yaml, allow-domains.txt
+sed -i 's|  mosdns/|  |g' "$STAGE/stock-manifest.sha256"
+add_file "$STAGE/stock-manifest.sha256" /etc/mosdns/.stock-manifest.sha256 0644
 add_file "$ROOT/vm/prepare-cache.py" /usr/local/lib/mosdns/prepare-cache.py 0644
 add_file "$ROOT/vm/start-mosdns.py" /usr/local/lib/mosdns/start-mosdns.py 0644
 add_file "$ROOT/vm/explain-domain.py" /usr/local/lib/mosdns/explain-domain.py 0644

@@ -162,7 +162,11 @@ elif [ -f "$from" ]; then
     log "SHA-256 архива совпадает ($have)"
   fi
   mkdir -p "$WORK/extract"
-  python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
+  _kit_helper=$(mosdns_kit_helper)
+  if [ -r "$_kit_helper" ]; then
+    python3 -B -X utf8 "$_kit_helper" extract-tar "$snapshot" "$WORK/extract" || die "ошибка распаковки архива $from"
+  else
+    python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
 from pathlib import Path, PurePosixPath
 import sys
 import tarfile
@@ -224,6 +228,7 @@ except (tarfile.TarError, EOFError, OSError) as error:
     print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
     sys.exit(1)
 PY
+  fi
   if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/update-lists.sh" ]; then
     SRC=$WORK/extract
   else
@@ -247,6 +252,7 @@ for req in \
   "$SRC/config.yaml" \
   "$SRC/update-lists.sh" \
   "$SRC/vm/common.sh" \
+  "$SRC/vm/mosdns_kit.py" \
   "$SRC/vm/flatten-dlc.py" \
   "$SRC/vm/threat-feeds.py" \
   "$SRC/vm/inco-enterprise-ca.pem" \
@@ -426,6 +432,10 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
 
 # Системные компоненты комплекта
 add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" service
+add_plan always 0644 "$SRC/vm/mosdns_kit.py"                 "$MOSDNS_LIB_DIR/mosdns_kit.py" service
+if [ -e "$SRC/mosdns/mosdns-release.sha256" ] || [ -L "$SRC/mosdns/mosdns-release.sha256" ]; then
+  add_plan always 0644 "$SRC/mosdns/mosdns-release.sha256"   "$MOSDNS_LIB_DIR/mosdns-release.sha256" sys
+fi
 if [ -e "$cache_helper" ] || [ -L "$cache_helper" ]; then
   add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
@@ -512,20 +522,33 @@ YAML
   fi
 fi
 add_plan missing 0644 "$router_seed" "$MOSDNS_DIR/conf.d/forward-router.yaml" etc
+stock_manifest=$MOSDNS_DIR/.stock-manifest.sha256
 foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 foreign_policy=missing
-# Обновляем только точные копии прежних шаблонов без правок оператора.
-if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ] &&
-  foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
-  case "${foreign_sha%% *}" in
-    43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
-    9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f) foreign_policy=always ;;
-  esac
+# Обновляем только точные копии прежних шаблонов (по .stock-manifest или историческим SHA-256).
+if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ]; then
+  if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+    python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" conf.d/forward-foreign.yaml; then
+    foreign_policy=always
+  elif foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
+    case "${foreign_sha%% *}" in
+      43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
+      9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f|\
+      98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc) foreign_policy=always ;;
+    esac
+  fi
 fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
-for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
+allow_policy=missing
+if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+  python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" allow-domains.txt; then
+  allow_policy=always
+fi
+add_plan "$allow_policy" 0644 "$SRC/mosdns/allow-domains.txt" "$MOSDNS_DIR/allow-domains.txt" etc
+
+for f in bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
   if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
@@ -535,6 +558,31 @@ for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
     add_plan missing 0644 "$SRC/mosdns/lists/$f.txt" "$MOSDNS_DIR/lists/$f.txt" etc
   fi
 done
+
+# Актуализируем стоковый манифест под подтверждённый или новый стоковый набор.
+stock_stage_dir=$WORK/stock-stage
+mkdir -p "$stock_stage_dir/conf.d"
+stock_rels=
+if [ "$keep_config" -eq 0 ]; then
+  cp "$STAGED_CONFIG" "$stock_stage_dir/config.yaml"
+  stock_rels="$stock_rels config.yaml"
+elif [ -f "$stock_manifest" ] && python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" config.yaml; then
+  cp "$MOSDNS_DIR/config.yaml" "$stock_stage_dir/config.yaml"
+  stock_rels="$stock_rels config.yaml"
+fi
+if [ "$foreign_policy" = always ] || [ ! -e "$foreign_config" ]; then
+  cp "$SRC/mosdns/conf.d/forward-foreign.yaml" "$stock_stage_dir/conf.d/forward-foreign.yaml"
+  stock_rels="$stock_rels conf.d/forward-foreign.yaml"
+fi
+if [ "$allow_policy" = always ] || [ ! -e "$MOSDNS_DIR/allow-domains.txt" ]; then
+  cp "$SRC/mosdns/allow-domains.txt" "$stock_stage_dir/allow-domains.txt"
+  stock_rels="$stock_rels allow-domains.txt"
+fi
+if [ -n "$stock_rels" ]; then
+  # shellcheck disable=SC2086
+  python3 -B -X utf8 "$SRC/vm/mosdns_kit.py" stock-manifest write "$stock_stage_dir" "$WORK/stock-manifest.sha256" $stock_rels
+  add_plan always 0644 "$WORK/stock-manifest.sha256" "$stock_manifest" etc
+fi
 
 if [ "$dry_run" -eq 1 ]; then
   printf 'Итого [dry-run]: изменить=%s, без изменений=%s, сохранено=%s\n' "$plan_count" "$skip_count" "$keep_count"

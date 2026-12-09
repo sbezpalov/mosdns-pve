@@ -170,7 +170,7 @@ export DLC_URL="$WORK/dlc.tgz" ADGUARD_URL="$WORK/adguard" EXTRA_ADS_URLS="$WORK
 export GEOIP_RU_V6_URLS="$WORK/geo6-wrong-family $WORK/geo6"
 export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=-fsS
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
-cp "$ROOT/vm/flatten-dlc.py" "$ROOT/vm/threat-feeds.py" "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/"
+cp "$ROOT/vm/flatten-dlc.py" "$ROOT/vm/threat-feeds.py" "$ROOT/vm/mosdns_kit.py" "$ROOT/vm/inco-enterprise-ca.pem" "$WORK/"
 export MOSDNS_DIR="$WORK/config with spaces" MOSDNS_UPDATE_CONF=/dev/null MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" LOCK_FILE="$WORK/update.lock"
 

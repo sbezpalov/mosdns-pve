@@ -359,10 +359,16 @@ if [ "$use_requested_hosts" -eq 1 ]; then
 fi
 if [ -n "$request_id" ]; then exec 8<&-; fi
 
-sed -E \
-  -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
-  -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
-  "$hosts_src" > "$config_stage/hosts-home.txt"
+if command -v python3 >/dev/null 2>&1; then
+  kit_helper=$(mosdns_kit_helper)
+  [ -r "$kit_helper" ] || die "не найден помощник $kit_helper"
+  python3 -B -X utf8 "$kit_helper" render-hosts-home "$hosts_src" "$VM_IP" "$GATEWAY" > "$config_stage/hosts-home.txt"
+else
+  sed -E \
+    -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
+    -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
+    "$hosts_src" > "$config_stage/hosts-home.txt"
+fi
 cp -p "$DEST/local-zones.txt" "$config_stage/local-zones.txt"
 {
   printf '# Узловые имена экземпляра %s (%s). Перегенерируется Docker.\n' "$VM_HOSTNAME" "$VM_IP"

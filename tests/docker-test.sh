@@ -49,17 +49,17 @@ if grep -n '9099' "$ROOT/docker/docker-compose.yml" "$ROOT/docker/docker-compose
 fi
 ok "в compose нет порта 9099"
 
-# Для обеих архитектур Docker использует те же суммы, что и DNS-тест в CI.
-amd64=3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85
-arm64=82d80a1a21606fca0bc6b65ac6f90d30cff6bb4a19a6ab6a246cf247dbb78bc0
-awk -v amd64="$amd64" -v arm64="$arm64" '
-  $1 == "target=linux-amd64" { getline; found_amd64 = ($1 == "digest=" amd64) }
-  $1 == "target=linux-arm64" { getline; found_arm64 = ($1 == "digest=" arm64) }
-  END { exit !(found_amd64 && found_arm64) }
-' "$ROOT/tests/test-dns-release.sh" || fail "контрольные суммы Linux в DNS-тесте отличаются"
-grep -q "$amd64  mosdns-linux-amd64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
-grep -q "$arm64  mosdns-linux-arm64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
-ok "контрольные суммы v5.3.4"
+# Для обеих архитектур Docker использует единый файл версий и сумм, что и DNS-тест в CI.
+RELEASE_PIN="$ROOT/mosdns/mosdns-release.sha256"
+[ -f "$RELEASE_PIN" ] || fail "отсутствует $RELEASE_PIN"
+pinned_ver=$(sed -n 's/^# MOSDNS_VERSION=v//p' "$RELEASE_PIN" | head -n 1)
+dockerfile_ver=$(sed -n 's/^ARG MOSDNS_VERSION=//p' "$ROOT/docker/Dockerfile" | head -n 1)
+[ -n "$pinned_ver" ] && [ "$pinned_ver" = "$dockerfile_ver" ] || fail "версия в Dockerfile ($dockerfile_ver) не совпадает с $RELEASE_PIN ($pinned_ver)"
+grep -qE '^[0-9a-f]{64}  mosdns-linux-amd64\.zip$' "$RELEASE_PIN"
+grep -qE '^[0-9a-f]{64}  mosdns-linux-arm64\.zip$' "$RELEASE_PIN"
+grep -Fq 'mosdns/mosdns-release.sha256' "$ROOT/tests/test-dns-release.sh"
+grep -Fq 'mosdns/mosdns-release.sha256' "$ROOT/docker/Dockerfile"
+ok "контрольные суммы v${pinned_ver}"
 
 # --- params.env.example проходит общую проверку --------------------------------
 # shellcheck source=lib/host-common.sh

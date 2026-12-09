@@ -80,7 +80,11 @@ have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
 printf 'SHA-256 архива совпадает (%s)\n' "$have" >&2
 
 mkdir -p "$WORK/extract"
-python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива: $archive"
+_kit_helper=${MOSDNS_KIT_HELPER:-/usr/local/lib/mosdns/mosdns_kit.py}
+if [ -r "$_kit_helper" ]; then
+  python3 -B -X utf8 "$_kit_helper" extract-tar "$snapshot" "$WORK/extract" || die "ошибка распаковки архива: $archive"
+else
+  python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива: $archive"
 from pathlib import Path, PurePosixPath
 import sys
 import tarfile
@@ -142,6 +146,7 @@ except (tarfile.TarError, EOFError, OSError) as error:
     print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
     sys.exit(1)
 PY
+fi
 
 KIT=
 if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/vm/upgrade-kit.sh" ]; then
