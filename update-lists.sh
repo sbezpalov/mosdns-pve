@@ -33,7 +33,10 @@ if [ -r "$CONF" ]; then
 fi
 
 DLC_URL=${DLC_URL:-https://codeload.github.com/v2fly/domain-list-community/tar.gz/refs/heads/master}
+DLC_URLS=${DLC_URLS:-$DLC_URL}
 ADGUARD_URL=${ADGUARD_URL:-https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt}
+ADGUARD_URLS=${ADGUARD_URLS:-$ADGUARD_URL}
+USE_ETAG=${USE_ETAG:-no}
 GEOIP_RU_V4_URLS=${GEOIP_RU_V4_URLS:-"https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/ru/ipv4-aggregated.txt https://www.ipdeny.com/ipblocks/data/aggregated/ru-aggregated.zone"}
 GEOIP_RU_V6_URLS=${GEOIP_RU_V6_URLS:-"https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/ru/ipv6-aggregated.txt https://www.ipdeny.com/ipv6/ipaddresses/aggregated/ru-aggregated.zone"}
 EXTRA_ADS_URLS=${EXTRA_ADS_URLS:-}     # дополнительные списки в формате AdGuard (||domain^) или по одному домену на строку
@@ -54,6 +57,7 @@ THREAT_MAX_BYTES=${THREAT_MAX_BYTES:-16777216}
 THREAT_MAX_ENTRIES=${THREAT_MAX_ENTRIES:-250000}
 FEED_HELPER=$(dirname "$MOSDNS_LIB")/threat-feeds.py
 THREAT_HELPER=${THREAT_HELPER:-$FEED_HELPER}
+KIT_HELPER=${KIT_HELPER:-$(mosdns_kit_helper)}
 THREAT_INCO_CA=${THREAT_INCO_CA:-$(dirname "$MOSDNS_LIB")/inco-enterprise-ca.pem}
 THREAT_SYSTEM_CA=${THREAT_SYSTEM_CA:-}
 THREAT_CURL_OPTS=${THREAT_CURL_OPTS:-}
@@ -149,6 +153,19 @@ finish_list_metadata() (
     done
     rmdir -- "$staged_cache" || exit 1
   fi
+
+  staged_etag="$metadata/etag-cache"
+  etag_dir="$LISTS_DIR/.etag-cache"
+  if [ -e "$staged_etag" ] || [ -L "$staged_etag" ]; then
+    [ -d "$staged_etag" ] && [ ! -L "$staged_etag" ] || exit 1
+    if mkdir -p -- "$etag_dir"; then
+      for ef in "$staged_etag"/*; do
+        [ -f "$ef" ] || continue
+        mv -fT "$ef" "$etag_dir/${ef##*/}" || rm -f -- "$ef" || true
+      done
+    fi
+    rm -rf -- "$staged_etag" || exit 1
+  fi
   rmdir -- "$metadata"
 )
 
@@ -228,47 +245,53 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 publish_threat_settings || log 'ПРЕДУПРЕЖДЕНИЕ: не удалось записать признаки включения TI-фидов'
 need_cmd curl python3 awk sort cmp mktemp dig
+[ -r "$KIT_HELPER" ] || die "не найден помощник $KIT_HELPER"
+case "$USE_ETAG" in yes|no) ;; *) die "USE_ETAG должен быть yes или no" ;; esac
 case "$BASE_MAX_BYTES" in *[!0-9]*) die "BASE_MAX_BYTES должен быть положительным целым числом" ;; esac
 base_remaining=$(printf '%s\n' "$BASE_MAX_BYTES" | sed 's/^0*//')
 [ "${base_remaining:-0}" -gt 0 ] 2>/dev/null || die "BASE_MAX_BYTES должен быть положительным целым числом"
 METADATA="$WORK/metadata"
-mkdir -p "$METADATA/threat-cache"
+mkdir -p "$METADATA/threat-cache" "$METADATA/etag-cache"
 
-# ---------------------------------------------------------------- awk-скрипты
-# Списки в формате AdGuard/hosts/«один домен на строку» -> domain:...
-# Берутся только простые правила ||example.com^ (без модификаторов и масок); @@-исключения пропускаются.
-cat > "$WORK/adguard.awk" <<'AWK'
-function valid_domain(d,    parts, n, i) {
-  if (d == "" || index(d, ".") == 0 || index(d, "..") > 0) return 0
-  if (d ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 0
-  n = split(d, parts, ".")
-  if (n < 2) return 0
-  for (i = 1; i <= n; i++) {
-    if (parts[i] !~ /^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$/) return 0
-  }
-  return 1
+etag_key() {
+  printf '%s' "$1" | python3 -B -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
-{ sub(/\r$/, "") }
-/^[ \t]*[!#]/ { next }
-/^@@/ { next }
-/^\|\|[A-Za-z0-9._-]+\^$/ {
-  d = tolower(substr($0, 3, length($0) - 3))
-  if (valid_domain(d)) print "domain:" d
-  next
+
+etag_http_status() {
+  python3 -B - "$1" <<'PY'
+import sys
+code = ""
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("HTTP/"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    code = parts[1]
+except OSError:
+    pass
+print(code)
+PY
 }
-/^[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9-]+[ \t]*$/ {
-  gsub(/[ \t]+/, "")
-  d = tolower($0)
-  if (valid_domain(d)) print "domain:" d
-  next
+
+etag_header_value() {
+  python3 -B - "$1" <<'PY'
+import sys
+val = ""
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            s = line.rstrip("\r\n")
+            if line.startswith("HTTP/"):
+                val = ""
+            elif s.lower().startswith("etag:"):
+                val = s[5:].strip()
+except OSError:
+    pass
+if "\n" not in val and "\r" not in val and val:
+    print(val)
+PY
 }
-/^(0\.0\.0\.0|127\.0\.0\.1)[ \t]+[A-Za-z0-9._-]+[ \t]*(#.*)?$/ {
-  d = tolower($2)
-  if (d == "localhost" || d == "localhost.localdomain" || d == "local" || d == "0.0.0.0" || d == "broadcasthost" || d == "ip6-localhost" || d == "ip6-loopback") next
-  if (valid_domain(d)) print "domain:" d
-  next
-}
-AWK
 
 limited_curl() ( # HELPER BUDGET OUT URL [CURL_OPTIONS...]
   helper=$1
@@ -293,43 +316,62 @@ download_size() ( # FILE BUDGET
 )
 
 fetch_base() { # SOURCE URL OUT
+  fb_hdr=
+  fb_key=
+  fb_etag=
+  fb_body_cache=
+  if [ "$USE_ETAG" = yes ]; then
+    fb_key=$(etag_key "$2")
+    fb_hdr=$WORK/hdr-$fb_key
+    fb_etag_file=$LISTS_DIR/.etag-cache/$fb_key.etag
+    fb_body_cache=$LISTS_DIR/.etag-cache/$fb_key.body
+    if [ -f "$fb_etag_file" ] && [ ! -L "$fb_etag_file" ] && [ -f "$fb_body_cache" ] && [ ! -L "$fb_body_cache" ]; then
+      fb_etag=$(cat -- "$fb_etag_file" 2>/dev/null || true)
+    fi
+  fi
   (
     set -f
-    # shellcheck disable=SC2086
-    limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" $CURL_OPTS
+    if [ "$USE_ETAG" = yes ]; then
+      if [ -n "$fb_etag" ]; then
+        # shellcheck disable=SC2086
+        limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" -H "If-None-Match: $fb_etag" -D "$fb_hdr" $CURL_OPTS
+      else
+        # shellcheck disable=SC2086
+        limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" -D "$fb_hdr" $CURL_OPTS
+      fi
+    else
+      # shellcheck disable=SC2086
+      limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" $CURL_OPTS
+    fi
   ) >/dev/null 2>&1 || {
     curl_status=$?
     log "ошибка загрузки $1 (curl $curl_status, остаток бюджета $base_remaining байт)"
     return 1
   }
+  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ] && [ "$(etag_http_status "$fb_hdr")" = 304 ] && [ -n "$fb_body_cache" ] && [ -f "$fb_body_cache" ]; then
+    if ! received=$(download_size "$fb_body_cache" "$base_remaining"); then
+      log "кэшированный ETag для $1 превышает остаток бюджета ($base_remaining байт)"
+      return 1
+    fi
+    cp -f "$fb_body_cache" "$3" || return 1
+    return 0
+  fi
   if ! received=$(download_size "$3" "$base_remaining"); then
     log "превышен остаток бюджета ($base_remaining байт) при загрузке $1"
     return 1
   fi
   base_remaining=$((base_remaining - received))
+  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ]; then
+    new_etag=$(etag_header_value "$fb_hdr")
+    if [ -n "$new_etag" ]; then
+      printf '%s\n' "$new_etag" > "$METADATA/etag-cache/$fb_key.etag" &&
+        cp -f "$3" "$METADATA/etag-cache/$fb_key.body" || true
+    fi
+  fi
 }
 
 normalize_geoip() {
-  python3 - "$1" "$2" <<'PY'
-import ipaddress
-import sys
-
-family = int(sys.argv[1])
-with open(sys.argv[2], encoding="utf-8-sig") as source:
-    for number, line in enumerate(source, start=1):
-        value = line.partition("#")[0].strip()
-        if not value:
-            continue
-        try:
-            if "/" not in value:
-                raise ValueError
-            network = ipaddress.ip_network(value)
-            if network.version != family:
-                raise ValueError
-        except ValueError:
-            raise SystemExit(f"GeoIP: строка {number} не содержит CIDR IPv{family}") from None
-        print(network)
-PY
+  python3 -B -X utf8 "$KIT_HELPER" normalize-geoip "$1" "$2"
 }
 
 fetch_geoip() { # fetch_geoip OUT FAMILY URL...
@@ -350,6 +392,48 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
       log "$mirror вернуло некорректный список"
     fi
     rm -f -- "$raw_geoip" || return 1
+    base_remaining=$available
+  done
+  return 1
+}
+
+fetch_dlc() { # fetch_dlc URL...
+  available=$base_remaining
+  mirror_index=0
+  for u in "$@"; do
+    mirror_index=$((mirror_index + 1))
+    label="domain-list-community"
+    [ "$#" -eq 1 ] || label="domain-list-community, зеркало №$mirror_index"
+    if fetch_base "$label" "$u" "$WORK/dlc.tgz"; then
+      if python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
+        "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt"; then
+        rm -f -- "$WORK/dlc.tgz"
+        return 0
+      fi
+      log "$label вернуло некорректный архив"
+    fi
+    rm -f -- "$WORK/dlc.tgz"
+    base_remaining=$available
+  done
+  return 1
+}
+
+fetch_adguard() { # fetch_adguard URL...
+  available=$base_remaining
+  mirror_index=0
+  for u in "$@"; do
+    mirror_index=$((mirror_index + 1))
+    label="AdGuard DNS filter"
+    [ "$#" -eq 1 ] || label="AdGuard DNS filter, зеркало №$mirror_index"
+    if fetch_base "$label" "$u" "$WORK/adguard.txt"; then
+      if python3 -B -X utf8 "$KIT_HELPER" parse-adguard --out "$WORK/ads-adguard.txt" "$WORK/adguard.txt" &&
+        [ -s "$WORK/ads-adguard.txt" ]; then
+        rm -f -- "$WORK/adguard.txt"
+        return 0
+      fi
+      log "$label вернуло пустой или некорректный список"
+    fi
+    rm -f -- "$WORK/adguard.txt"
     base_remaining=$available
   done
   return 1
@@ -532,39 +616,72 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
 }
 
 # ---------------------------------------------------------------- загрузка
+count() { awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$1"; }
+
+fetch_extra_ads_all() {
+  : > "$WORK/ads-extra.txt"
+  ad_index=0
+  for u in $EXTRA_ADS_URLS; do
+    ad_index=$((ad_index + 1))
+    fetch_base "дополнительного списка №$ad_index" "$u" "$WORK/extra-ad.txt" || return 1
+    python3 -B -X utf8 "$KIT_HELPER" parse-adguard "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt"
+    rm -f -- "$WORK/extra-ad.txt"
+  done
+}
+
+base_failed=0
 info "загрузка domain-list-community"
-fetch_base domain-list-community "$DLC_URL" "$WORK/dlc.tgz" || exit 1
-python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
-  "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt" \
-  || die "не удалось обработать архив domain-list-community"
-rm -f -- "$WORK/dlc.tgz"
-
-info "загрузка AdGuard DNS filter"
-fetch_base "AdGuard DNS filter" "$ADGUARD_URL" "$WORK/adguard.txt" || exit 1
-awk -f "$WORK/adguard.awk" "$WORK/adguard.txt" > "$WORK/ads-adguard.txt"
-rm -f -- "$WORK/adguard.txt"
-: > "$WORK/ads-extra.txt"
-ad_index=0
-for u in $EXTRA_ADS_URLS; do
-  ad_index=$((ad_index + 1))
-  fetch_base "дополнительного списка №$ad_index" "$u" "$WORK/extra-ad.txt" || exit 1
-  awk -f "$WORK/adguard.awk" "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt"
-  rm -f -- "$WORK/extra-ad.txt"
-done
-sort -u "$WORK/ads-dlc.txt" "$WORK/ads-adguard.txt" "$WORK/ads-extra.txt" > "$WORK/ads-domains.txt"
-
-info "загрузка geoip RU"
 # shellcheck disable=SC2086
-fetch_geoip "$WORK/geoip4.txt" 4 $GEOIP_RU_V4_URLS || die "не удалось получить IPv4-диапазоны RU"
-# shellcheck disable=SC2086
-fetch_geoip "$WORK/geoip6.txt" 6 $GEOIP_RU_V6_URLS || die "не удалось получить IPv6-диапазоны RU"
-sort -u "$WORK/geoip4.txt" "$WORK/geoip6.txt" > "$WORK/geoip-ru.txt"
+if ! fetch_dlc $DLC_URLS; then
+  base_failed=1
+fi
+if [ "$base_failed" -eq 0 ]; then
+  info "загрузка AdGuard DNS filter"
+  # shellcheck disable=SC2086
+  if ! fetch_adguard $ADGUARD_URLS || ! fetch_extra_ads_all; then
+    base_failed=1
+  else
+    sort -u "$WORK/ads-dlc.txt" "$WORK/ads-adguard.txt" "$WORK/ads-extra.txt" > "$WORK/ads-domains.txt"
+  fi
+fi
+if [ "$base_failed" -eq 0 ]; then
+  info "загрузка geoip RU"
+  # shellcheck disable=SC2086
+  if ! fetch_geoip "$WORK/geoip4.txt" 4 $GEOIP_RU_V4_URLS ||
+    ! fetch_geoip "$WORK/geoip6.txt" 6 $GEOIP_RU_V6_URLS; then
+    base_failed=1
+  else
+    sort -u "$WORK/geoip4.txt" "$WORK/geoip6.txt" > "$WORK/geoip-ru.txt"
+  fi
+fi
+
+if [ "$base_failed" -eq 1 ]; then
+  ti_configured=0
+  set -f
+  # shellcheck disable=SC2086
+  set -- $THREAT_DOMAIN_URLS $THREAT_IP_URLS
+  set +f
+  [ "$#" -gt 0 ] && ti_configured=1
+  if [ "$ti_configured" -eq 1 ] &&
+    [ -f "$LISTS_DIR/ru-domains.txt" ] && [ -f "$LISTS_DIR/ads-domains.txt" ] && [ -f "$LISTS_DIR/geoip-ru.txt" ] &&
+    [ "$(count "$LISTS_DIR/ru-domains.txt")" -ge "$MIN_RU_DOMAINS" ] &&
+    [ "$(count "$LISTS_DIR/ads-domains.txt")" -ge "$MIN_ADS_DOMAINS" ] &&
+    [ "$(count "$LISTS_DIR/geoip-ru.txt")" -ge "$MIN_GEOIP_RANGES" ]; then
+    log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить базовые списки; сохраняются действующие базовые списки и выполняется обновление TI-фидов"
+    cp "$LISTS_DIR/ru-domains.txt" "$WORK/ru-domains.txt"
+    cp "$LISTS_DIR/ads-domains.txt" "$WORK/ads-domains.txt"
+    cp "$LISTS_DIR/geoip-ru.txt" "$WORK/geoip-ru.txt"
+    rm -rf -- "$METADATA/etag-cache"
+    mkdir -p "$METADATA/etag-cache"
+  else
+    die "не удалось получить базовые списки"
+  fi
+fi
 
 update_threat_layer threat-domains domains "$THREAT_DOMAIN_URLS" "$WORK/threat-domains.txt"
 update_threat_layer threat-ips ips "$THREAT_IP_URLS" "$WORK/threat-ips.txt"
 
 # ---------------------------------------------------------------- проверка размеров
-count() { awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$1"; }
 n_ru=$(count "$WORK/ru-domains.txt")
 n_ads=$(count "$WORK/ads-domains.txt")
 n_geo=$(count "$WORK/geoip-ru.txt")
@@ -582,6 +699,9 @@ for f in $mosdns_list_names; do
   fi
 done
 if [ "$changed" -eq 0 ] && [ "$force" -eq 0 ]; then
+  if [ "$base_failed" -eq 1 ]; then
+    die "ошибка обновления базовых списков (TI-фиды без изменений)"
+  fi
   stage_base_lists_updated "$METADATA"
   mkdir "$WORK/unchanged"
   mv -fT "$METADATA" "$WORK/unchanged/metadata"
@@ -628,8 +748,13 @@ if [ "$restart" -eq 1 ]; then
   wait_for_config_dns 10 || die "сервис не подтвердил готовность после обновления"
   info "сервис отвечает"
 fi
-stage_base_lists_updated "$PENDING/metadata"
+if [ "$base_failed" -eq 0 ]; then
+  stage_base_lists_updated "$PENDING/metadata"
+fi
 mv -fT "$PENDING" "$PREV_PENDING"
 publishing=0
 finish_previous_lists || die "не удалось завершить запись .prev, прежние файлы в $PREV_PENDING"
+if [ "$base_failed" -eq 1 ]; then
+  die "ошибка обновления базовых списков (TI-фиды обновлены)"
+fi
 info "готово: списки обновлены"

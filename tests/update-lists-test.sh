@@ -34,6 +34,8 @@ has_k=0
 has_cacert=0
 max_redirs=
 max_filesize=
+dump_hdr=
+if_none_match=
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
@@ -41,6 +43,12 @@ while [ $# -gt 0 ]; do
     --cacert) has_cacert=1; [ -s "$2" ] || exit 4; shift 2 ;;
     --max-redirs) max_redirs=$2; shift 2 ;;
     --max-filesize) max_filesize=$2; shift 2 ;;
+    -D) dump_hdr=$2; shift 2 ;;
+    -H)
+      case "$2" in
+        If-None-Match:\ *) if_none_match=${2#If-None-Match: } ;;
+      esac
+      shift 2 ;;
     --proto|--proto-redir|--retry-delay|--connect-timeout|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
@@ -78,6 +86,17 @@ case "$url" in
   *)
     if [ -n "${BASE_CURL_TRACE:-}" ]; then
       printf '%s\n' "$max_filesize" > "$BASE_CURL_TRACE/${url##*/}"
+    fi
+    if [ "${BASE_FAIL_DLC:-0}" = 1 ] && [ "$url" = "$DLC_URL" ]; then
+      exit 22
+    fi
+    if [ -n "$dump_hdr" ]; then
+      if [ -n "${ETAG_WANT:-}" ] && [ "$if_none_match" = "$ETAG_WANT" ]; then
+        printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$ETAG_WANT" > "$dump_hdr"
+        : > "$out"
+        exit 0
+      fi
+      printf 'HTTP/1.1 200 OK\r\nETag: "%s"\r\n\r\n' "${ETAG_NEW:-v1}" > "$dump_hdr"
     fi
     dd if="$url" of="$out" bs=1024 2>/dev/null
     ;;
@@ -718,5 +737,42 @@ grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 THREAT_MAX_BYTES=$first_bytes TI_SKIP_CURL_LOG=1 TI_CURL_FAIL=1 \
   threat_updater 'https://fixture/ti-bound-first.txt https://fixture/ti-bound-empty.txt'
 grep -Fxq 'domain:first-bound.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+
+# W3-2: зеркала DLC_URLS / ADGUARD_URLS, исключения @@ и $important, ETag 304 и автономность TI при сбое базы.
+# shellcheck disable=SC2016
+printf 'tracker-exc.example\r\n||exc-ad.example^\r\n@@||exc-ad.example^\r\n||imp-ad.example^\r\n@@||imp-ad.example^\r\n||imp-ad.example^$important\r\n' > "$WORK/adguard-rules"
+DLC_URLS="https://mirror-fixture.invalid/dlc.tgz $WORK/dlc.tgz" \
+  ADGUARD_URLS="https://mirror-fixture.invalid/adguard.txt $WORK/adguard-rules" \
+  USE_ETAG=yes ETAG_NEW=tag1 \
+  updater
+grep -Fxq 'domain:imp-ad.example' "$MOSDNS_DIR/lists/ads-domains.txt" \
+  || { printf 'модификатор important не сработал поверх @@||\n' >&2; exit 1; }
+if grep -Fxq 'domain:exc-ad.example' "$MOSDNS_DIR/lists/ads-domains.txt"; then
+  printf 'правило @@|| не исключило домен\n' >&2
+  exit 1
+fi
+[ -d "$MOSDNS_DIR/lists/.etag-cache" ] || { printf 'не создан каталог .etag-cache\n' >&2; exit 1; }
+
+# Повторный запуск с USE_ETAG=yes получает 304 (0 байт на DLC и AdGuard) и переиспользует кэш
+ADGUARD_URLS="$WORK/adguard-rules" USE_ETAG=yes ETAG_WANT='"tag1"' \
+  updater
+
+# Сбой базового списка (DLC) при настроенном TI-фиде обновляет TI, не сбрасывая .last-update и возвращая ошибку
+printf 'ti-during-outage.example\n' > "$WORK/ti-outage.txt"
+rm -f -- "$MOSDNS_DIR/lists/.last-update"
+printf '2026-01-01\n' > "$MOSDNS_DIR/lists/.last-update"
+cp "$MOSDNS_DIR/lists/.last-update" "$WORK/last-update-before"
+if BASE_FAIL_DLC=1 THREAT_DOMAIN_URLS='https://fixture/ti-outage.txt' \
+  THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+  THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+  THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+  THREAT_CURL_OPTS='-fsS' updater > "$WORK/outage.log" 2>&1; then
+  printf 'сбой базы при живом TI-фиде должен завершаться ненулевым кодом\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:ti-during-outage.example' "$MOSDNS_DIR/lists/threat-domains.txt" \
+  || { printf 'TI-фид не обновился при сбое базового списка\n' >&2; exit 1; }
+cmp -s "$WORK/last-update-before" "$MOSDNS_DIR/lists/.last-update" \
+  || { printf 'отметка .last-update обновилась при сбое базовых списков\n' >&2; exit 1; }
 
 printf 'Проверка замены и отката списков пройдена.\n'
