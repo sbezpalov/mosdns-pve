@@ -77,7 +77,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 - Перед правкой прочитайте `README.md` (порядок обработки запроса и ограничения) и затронутый скрипт целиком.
 - Проверки из корня репозитория. Все команды синхронизированы с `.github/workflows/checks.yml`:
   ```sh
-  shellcheck -x build-template.sh deploy-clone.sh update-lists.sh lib/*.sh vm/*.sh \
+  shellcheck -x build-template.sh deploy-clone.sh deploy-lxc.sh remote-upgrade.sh update-lists.sh lib/*.sh vm/*.sh \
     vm/openrc-mosdns vm/periodic-mosdns-update-lists tests/*.sh tests/fixtures/*.sh \
     installer/remote/*.sh \
     mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp \
@@ -95,11 +95,13 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
     docker/apply-params.sh docker/entrypoint.sh docker/mosdns-healthcheck.sh \
     docker/mosdns-restart.sh docker/stock-config.sh; do
     sh -n "$script"
+    # В CI (Ubuntu) также выполняется busybox sh -n "$script"
   done
   yamllint -c .yamllint.yaml config.yaml mosdns/conf.d/*.yaml tests/*.yaml tests/fixtures/*.yaml \
     zabbix/templates/*.yaml docker/docker-compose*.yml \
     .github/workflows/*.yml .github/dependabot.yml .github/ISSUE_TEMPLATE/*.yml \
     .pre-commit-config.yaml .yamllint.yaml
+  python3 -B tests/test_mosdns_kit.py
   bash tests/render-user-data-test.sh
   python3 -B tests/test_flatten_dlc.py
   python3 -B tests/test_threat_feeds.py

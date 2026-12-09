@@ -61,6 +61,8 @@ flowchart LR
 ```
 build-template.sh        создать шаблон VM на хосте PVE
 deploy-clone.sh          клонировать шаблон и запустить VM
+deploy-lxc.sh            развернуть LXC-контейнер на хосте PVE (CLI для Linux/PVE)
+remote-upgrade.sh        удалённое rolling-обновление VM/LXC по SSH (CLI для Linux/macOS)
 params.env.example       все параметры (копия -> params.env)
 config.yaml              конфигурация mosdns v5
 mosdns/                  файлы, которые попадают в /etc/mosdns на VM
@@ -74,12 +76,13 @@ mosdns/                  файлы, которые попадают в /etc/mos
   force-block.txt        домены, которые блокируются всегда
   extra-allow.txt, extra-block.txt, extra-ru.txt   ваши добавки к белому, чёрному и RU-спискам
   lan-clients.txt, ptr-nets.txt, private-nets.txt, bogus-ips.txt, local-zones.txt
+  mosdns-release.sha256  единое закрепление версии и SHA-256 бинарников mosdns
   update-lists.conf      переопределения для обновления списков
   lists/                 начальные списки (заполняются при первом запуске)
 update-lists.sh          обновление списков -> /usr/local/sbin/mosdns-update-lists
 cloud-init/user-data.yaml.tpl   шаблон cloud-init
-lib/                     общие функции и генератор user-data (на хосте PVE)
-vm/                      скрипты и службы, ставящиеся на VM (OpenRC, cron, logrotate, mosdns-ctl, mosdns-upgrade)
+lib/                     общие функции, генератор user-data и PVE Firewall (`pve-firewall.sh`)
+vm/                      скрипты и службы (OpenRC, cron, logrotate, mosdns-ctl, mosdns-upgrade, mosdns_kit.py)
 installer/               установщик для Windows (PowerShell 5.1/7) для режимов VM и LXC (см. installer/README.md)
 mcp/                     MCP-сервер на Go для OpenClaw (см. mcp/README.md)
 zabbix/                  Zabbix Agent 2: drop-in, скрипт метрик, шаблон 7.0 (см. zabbix/README.md)
@@ -187,6 +190,8 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
    | `VM_NAMESERVER`, `SEARCH_DOMAIN` | резолвер самой VM и поисковые домены. Cloud-init записывает их в `/etc/resolv.conf` до установки пакетов |
    | `LOCAL_DNS`, `ROUTER_DNS` | DNS провайдера/роутера для RU и (отдельно при желании) резолвер частных PTR-промахов в `forward-router.yaml` |
    | `PTR_NETS` | сети, обратные запросы которых отвечает mosdns |
+   | `ALPINE_ARCH` | архитектура гостя: `x86_64` (по умолчанию) или `aarch64` |
+   | `PVE_FIREWALL`, `PVE_FIREWALL_*_CIDRS` | опциональный профиль `/etc/pve/firewall/<vmid>.fw` (`policy_in: DROP` + порты 53/22/10050/MCP, без 9099; для LXC только `veth`) |
    | `INSTALL_MCP`, `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL` | опциональная установка `mosdns-mcp` при первом запуске (`mosdns-mcp-install`) |
 
    Также заполните `mosdns/hosts-home.txt` (раскомментируйте хабы Aqara и впишите их адреса).
@@ -311,8 +316,8 @@ curl -s http://127.0.0.1:9099/metrics | head
 перезапуск или контрольный запрос завершаются ошибкой. Если процесс был принудительно завершён, OpenRC восстанавливает файлы перед повторным запуском службы. На работающем госте `mosdns-ctl recover` завершает откат сразу. Если перезапуск уже начался, команда также перезапускает службу с прежними файлами и сохраняет снимок до успешной проверки DNS. Для ручных правок сохраняйте копию файлов перед редактированием.
 Команды `aaaa` и `querylog` заменяют управляемый путь целиком. Если это символическая ссылка, файл по ней сохраняется, а откат восстанавливает ссылку.
 
-Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`;
-читает категории v2fly из архива через Python 3 (до 32 МиБ после декомпрессии);
+Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter с поддержкой `@@||domain^` и `$important`), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`. Для `DLC_URLS`, `ADGUARD_URLS` и `GEOIP_RU_*_URLS` можно указать несколько зеркал через пробел, а флаг `USE_ETAG=yes` включает HTTP-кэш `If-None-Match` (`304 Not Modified`). При сбое загрузки базовых списков настроенные TI-фиды продолжают обновляться поверх действующей базы, не сбрасывая отметку свежести `.last-update`.
+Скрипт читает категории v2fly из архива через Python 3 (до 32 МиБ после декомпрессии);
 проверяет, что списки не пустые (пороги в `update-lists.conf`); запускает пробный экземпляр mosdns на копии конфигурации с новыми списками
 (127.0.0.1:15353); только потом подменяет файлы атомарным `rename`, перезапускает службу и делает контрольный запрос.
 `BASE_MAX_BYTES` в `update-lists.conf` ограничивает общий объём принятых загрузок DLC, AdGuard, дополнительных списков и GeoIP до 32 МиБ по умолчанию. Если зеркало GeoIP возвращает слишком большой или некорректный ответ, следующее зеркало получает тот же остаток бюджета. Если обязательный источник не укладывается в лимит, действующие списки сохраняются.

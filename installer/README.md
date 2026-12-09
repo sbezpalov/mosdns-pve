@@ -106,7 +106,7 @@ powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
   -Mode Upgrade -TargetHost 10.10.10.54 -User root -KeyFile $env:USERPROFILE\.ssh\id_ed25519 -KeepConfig
 ```
 
-В режимах `Vm` и `Lxc` параметры `-InstallMcp`, `-McpVersion`, `-McpListen` и `-McpAcl` передают соответствующие настройки `INSTALL_MCP`, `MCP_VERSION`, `MCP_LISTEN` и `MCP_ACL` для установки `mosdns-mcp` при первом запуске. `-WhatIf` делает то же, что `-DryRun`: файлы на узел не копируются.
+В режимах `Vm` и `Lxc` параметры `-InstallMcp`, `-McpVersion`, `-McpListen` и `-McpAcl` передают соответствующие настройки `INSTALL_MCP`, `MCP_VERSION`, `MCP_LISTEN` и `MCP_ACL` для установки `mosdns-mcp` при первом запуске, параметры `-ParamsFile`, `-PveFirewall`, `-PveFirewallDnsCidrs` и `-PveFirewallAdminCidrs` задают профиль файрвола PVE и базовый файл параметров, `-CleanRemoteStaging` удаляет временный каталог на узле PVE после успешного развёртывания, а сам скрипт совместим с `pwsh` 7 на Linux и macOS. Для работы напрямую с хоста PVE или Linux/macOS без PowerShell предусмотрены Bash-обёртки `deploy-lxc.sh`, `deploy-clone.sh --wait-ready` и `remote-upgrade.sh`. `-WhatIf` делает то же, что `-DryRun`: файлы на узел не копируются.
 
 Если шаблон VM с этим VMID уже есть, скрипт спрашивает, пропустить ли сборку. `-Force` пропускает вопрос и использует существующий шаблон. Удалять VM и контейнер скрипт не будет.
 
