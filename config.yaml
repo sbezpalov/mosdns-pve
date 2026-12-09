@@ -5,8 +5,9 @@
 # Порядок обработки запроса (sequence "main"):
 #   1. ACL: отвечаем только клиентам из lan-clients.txt (иначе REFUSED);
 #   2. PTR для локальных сетей (ptr-nets.txt) — локально; промах в зоне из ad-zones.txt — на AD DNS,
-#      прочие частные PTR — на локальные резолверы;
-#   3. локальная зона home.arpa (+ опционально .lan) из hosts-home.txt;
+#      прочие частные PTR — на резолвер роутера (conf.d/forward-router.yaml);
+#   3. локальная зона home.arpa (+ опционально .lan) из local-records.txt, hosts-home.txt и generated/hosts-node.txt,
+#      точечный Split-Horizon из hosts-override.txt;
 #   4. зоны из ad-zones.txt -> напрямую AD DNS (conf.d/forward-ad.yaml), до фильтров блокировки и AAAA;
 #   5. политика AAAA (conf.d/aaaa-policy.yaml);
 #   6. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt и extra-allow.txt;
@@ -32,6 +33,7 @@ api:
 
 include:
   - conf.d/forward-local.yaml
+  - conf.d/forward-router.yaml
   - conf.d/forward-foreign.yaml
   - conf.d/forward-ad.yaml
   - conf.d/aaaa-policy.yaml
@@ -124,6 +126,25 @@ plugins:
     args:
       files:
         - hosts-home.txt
+        - generated/hosts-node.txt
+
+  - tag: hosts_override
+    type: hosts
+    args:
+      files:
+        - hosts-override.txt
+
+  - tag: local_records
+    type: arbitrary
+    args:
+      files:
+        - local-records.txt
+
+  - tag: local_names
+    type: domain_set
+    args:
+      files:
+        - generated/local-names.txt
 
   - tag: ptr_local
     type: arbitrary
@@ -167,7 +188,7 @@ plugins:
   - tag: seq_private_ptr
     type: sequence
     args:
-      - exec: $forward_local
+      - exec: $forward_router
       - matches: "!has_resp"
         exec: reject 3
 
@@ -181,14 +202,17 @@ plugins:
   - tag: seq_local_zone
     type: sequence
     args:
+      - exec: $local_records
+      - matches: has_resp
+        exec: accept
       - exec: $hosts_local
       - matches: has_resp
         exec: accept
-      # имени нет в hosts: для A — NXDOMAIN, для остальных типов (AAAA, HTTPS, ...) — NOERROR без данных,
-      # чтобы не «убить» существующее имя, у которого просто нет записей этого типа
-      - matches: qtype 1
-        exec: reject 3
-      - exec: reject 0
+      # Для известных локальных имён отсутствующий тип записи даёт NOERROR без данных,
+      # для неизвестных имён в локальной зоне — честный NXDOMAIN по RFC 2308.
+      - matches: qname $local_names
+        exec: reject 0
+      - exec: reject 3
 
   # RU-домен: сначала локальный резолвер; «подмена» (частный/нулевой IP) или отсутствие
   # ответа -> запрос уходит во внешний канал.
@@ -318,6 +342,10 @@ plugins:
 
       - matches: qname $local_zones
         exec: goto seq_local_zone
+
+      - exec: $hosts_override
+      - matches: has_resp
+        exec: accept
 
       # AD DNS отвечает напрямую до политики AAAA и списков блокировки,
       # даже если имя раньше кешировалось как публичное.

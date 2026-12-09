@@ -1106,6 +1106,7 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	copyFile("config.yaml", strings.Replace(configFixture, "127.0.0.1:9099", "127.0.0.1:9099", 1))
 	copyFile("local-zones.txt", "home.arpa\n#lan: lan\n")
 	copyFile("hosts-home.txt", "dns.home.arpa  10.10.10.54\n#lan: dns.lan  10.10.10.54\n")
+	copyFile("generated/hosts-node.txt", "dns.home.arpa 10.10.10.54\n#lan: dns.lan 10.10.10.54\n")
 	copyFile("ptr-nets.txt", "10.10.10.0/24\n")
 	copyFile("allow-domains.txt", "#\n")
 	copyFile("force-block.txt", "#\n")
@@ -1116,6 +1117,7 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	copyFile("conf.d/aaaa-policy.yaml", readFile(t, dir, "conf.d/aaaa-policy.pass.yaml"))
 	copyFile("conf.d/forward-local.yaml", localFixture)
 	copyFile("conf.d/forward-ad.yaml", adFixture)
+	copyFile("conf.d/forward-router.yaml", "plugins:\n  - tag: forward_router\n    type: forward\n    args:\n      upstreams:\n        - tag: router_1\n          addr: 10.10.10.1\n")
 
 	secService := &Service{
 		Dir:      dir2,
@@ -1135,5 +1137,29 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(secHosts, "wb.home.arpa") {
 		t.Fatalf("ведомый узел не получил wb.home.arpa:\n%s", secHosts)
+	}
+	secNode := readFile(t, dir2, "generated/hosts-node.txt")
+	if !strings.Contains(secNode, "dns.home.arpa 10.10.10.54") {
+		t.Fatalf("ведомый узел потерял generated/hosts-node.txt:\n%s", secNode)
+	}
+	if !strings.Contains(readFile(t, dir2, "generated/local-names.txt"), "full:wb.home.arpa") {
+		t.Fatal("импорт не обновил generated/local-names.txt")
+	}
+
+	// 8. Wave 2: forward_router + generated/local-names.txt (честный NXDOMAIN на AAAA) в Explain и SetUpstream(router).
+	routerSet := call[ChangeResult](t, ctx, secSession, "mosdns_set_upstream", map[string]any{
+		"group": "router", "action": "add", "tag": "router_2", "addr": "10.10.10.254", "confirm": true,
+	})
+	if !routerSet.Applied || !strings.Contains(readFile(t, dir2, "conf.d/forward-router.yaml"), "10.10.10.254") {
+		t.Fatalf("set_upstream(router): %+v", routerSet)
+	}
+	copyFile("private-nets.txt", "172.16.0.0/12\n")
+	exRouter := call[ExplainView](t, ctx, secSession, "mosdns_explain", map[string]any{"target": "5.20.16.172.in-addr.arpa"})
+	if exRouter.Verdict != "PRIVATE_PTR" || exRouter.Route != "forward_router" {
+		t.Fatalf("explain forward_router: %+v", exRouter)
+	}
+	exUnknownAAAA := call[ExplainView](t, ctx, secSession, "mosdns_explain", map[string]any{"target": "nonexistent.home.arpa", "qtype": "AAAA"})
+	if exUnknownAAAA.Verdict != "LOCAL_NXDOMAIN" || exUnknownAAAA.RCode != "NXDOMAIN" {
+		t.Fatalf("explain AAAA NXDOMAIN с local-names.txt: %+v", exUnknownAAAA)
 	}
 }

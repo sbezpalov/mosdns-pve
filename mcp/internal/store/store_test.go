@@ -428,4 +428,19 @@ func TestWave1StoreIPv6ExtraAllowLANAndADConcurrent(t *testing.T) {
 	if !strings.Contains(string(twoAD), "concurrent: 2") {
 		t.Fatalf("не выставлен concurrent: 2 для 2 ad upstream:\n%s", twoAD)
 	}
+
+	// 5. router upstream & GenerateLocalNames.
+	routerPath, routerTag, err := UpstreamFile("router")
+	if err != nil || routerPath != "conf.d/forward-router.yaml" || routerTag != "forward_router" {
+		t.Fatalf("UpstreamFile(router): %q %q %v", routerPath, routerTag, err)
+	}
+	const oneRouter = "plugins:\n  - tag: forward_router\n    type: forward\n    args:\n      upstreams:\n        - tag: router_1\n          addr: 10.10.10.1\n"
+	twoRouter, err := MutateUpstream([]byte(oneRouter), "router", "add", "router_2", "10.10.10.254", "")
+	if err != nil || !strings.Contains(string(twoRouter), "concurrent: 2") {
+		t.Fatalf("MutateUpstream(router): %v\n%s", err, twoRouter)
+	}
+	localNames := GenerateLocalNames("dns.home.arpa 10.10.10.54\n", "wb.home.arpa 10.10.10.2\n", "_mqtt._tcp.home.arpa. 300 IN TXT \"x\"\nlocal-records-stub.invalid. 300 IN TXT \"stub\"\n")
+	if !strings.Contains(localNames, "full:dns.home.arpa") || !strings.Contains(localNames, "full:wb.home.arpa") || !strings.Contains(localNames, "full:_mqtt._tcp.home.arpa") || strings.Contains(localNames, ".invalid") {
+		t.Fatalf("GenerateLocalNames:\n%s", localNames)
+	}
 }

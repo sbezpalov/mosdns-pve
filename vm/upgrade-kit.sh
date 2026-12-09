@@ -473,6 +473,25 @@ add_plan missing 0644 "$SRC/mosdns/update-lists.conf"        "$MOSDNS_DIR/update
 add_plan missing 0644 "$SRC/mosdns/ad-zones.txt"             "$MOSDNS_DIR/ad-zones.txt" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-ad.yaml"   "$MOSDNS_DIR/conf.d/forward-ad.yaml" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml" etc
+router_seed=$SRC/mosdns/conf.d/forward-router.yaml
+if [ ! -e "$MOSDNS_DIR/conf.d/forward-router.yaml" ] && [ ! -L "$MOSDNS_DIR/conf.d/forward-router.yaml" ] &&
+  [ -r "$MOSDNS_DIR/conf.d/forward-local.yaml" ]; then
+  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); gsub(/[\"\047\r]/, ""); print $1; exit }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
+  if [ -n "$first_local" ]; then
+    router_seed=$WORK/forward-router.yaml
+    cat > "$router_seed" <<YAML
+# Резолвер роутера для частных PTR (перенесено из первого адреса forward-local.yaml при обновлении).
+plugins:
+  - tag: forward_router
+    type: forward
+    args:
+      upstreams:
+        - tag: router_1
+          addr: $first_local
+YAML
+  fi
+fi
+add_plan missing 0644 "$router_seed" "$MOSDNS_DIR/conf.d/forward-router.yaml" etc
 foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 foreign_policy=missing
 # Обновляем только точные копии прежних шаблонов без правок оператора.
@@ -486,7 +505,7 @@ fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
-for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
+for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
   if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
@@ -526,7 +545,7 @@ if [ -x "$MOSDNS_BIN" ]; then
     fi
     idx=$((idx + 1))
   done
-  if [ -r "$WORK/trial-tree/hosts-home.txt" ]; then
+  if [ -r "$WORK/trial-tree/hosts-home.txt" ] || [ -r "$WORK/trial-tree/generated/hosts-node.txt" ]; then
     MOSDNS_DIR="$WORK/trial-tree" MOSDNS_LIB="$SRC/vm/common.sh" \
       sh "$SRC/vm/mosdns-ctl.sh" gen-ptr || die "не удалось собрать PTR для пробного запуска"
   fi
@@ -544,12 +563,14 @@ while [ "$idx" -le "$plan_count" ]; do
   save_snapshot_file "$backup_stage" "$idx" "$dest_file" || die "не удалось создать резервную копию $dest_file"
   idx=$((idx + 1))
 done
-# При первом добавлении hosts-home.txt обновление также публикует производный PTR.
+# При первом добавлении/обновлении hosts-home.txt обновление также публикует производные файлы в generated/.
 backup_count=$plan_count
 if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; then
-  ptr_path=$MOSDNS_DIR/generated/ptr-home.txt
-  backup_count=$((plan_count + 1))
-  save_snapshot_file "$backup_stage" "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
+  for gen_name in ptr-home.txt local-names.txt hosts-node.txt; do
+    gen_path=$MOSDNS_DIR/generated/$gen_name
+    backup_count=$((backup_count + 1))
+    save_snapshot_file "$backup_stage" "$backup_count" "$gen_path" || die "не удалось создать резервную копию $gen_path"
+  done
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
 
@@ -577,7 +598,7 @@ while [ "$idx" -le "$plan_count" ]; do
   idx=$((idx + 1))
 done
 
-if [ -r "$MOSDNS_DIR/hosts-home.txt" ]; then
+if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
   MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_LIB="$MOSDNS_LIB_DIR/common.sh" \
     sh "$MOSDNS_SBIN_DIR/mosdns-ctl" gen-ptr || die "ошибка пересборки PTR после обновления"
 fi

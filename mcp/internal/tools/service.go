@@ -24,6 +24,8 @@ import (
 const (
 	maxBackupVersionsPerFile = 20
 	generatedPTR             = "generated/ptr-home.txt"
+	generatedHostsNode       = "generated/hosts-node.txt"
+	generatedLocalNames      = "generated/local-names.txt"
 )
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
@@ -139,7 +141,29 @@ func (s *Service) ShowHosts(context.Context) (HostView, error) {
 	}, nil
 }
 
-// SetHost меняет соответствие имя→IPv4 и пересобирает текст PTR.
+// hostDerivedChanges собирает generated/ptr-home.txt и generated/local-names.txt по hosts и local-records.txt.
+func (s *Service) hostDerivedChanges(nodeOverride *string, hostsHome string) []runtime.Change {
+	var nodeText string
+	if nodeOverride != nil {
+		nodeText = *nodeOverride
+	} else if raw, err := s.read(generatedHostsNode); err == nil {
+		nodeText = string(raw)
+	}
+	var arbText string
+	if raw, err := s.read("local-records.txt"); err == nil {
+		arbText = string(raw)
+	}
+	combinedHosts := hostsHome
+	if nodeText != "" {
+		combinedHosts = nodeText + "\n" + hostsHome
+	}
+	return []runtime.Change{
+		{Rel: generatedPTR, Data: []byte(store.GeneratePTR(combinedHosts))},
+		{Rel: generatedLocalNames, Data: []byte(store.GenerateLocalNames(nodeText, hostsHome, arbText))},
+	}
+}
+
+// SetHost меняет соответствие имя→IPv4/IPv6 и пересобирает текст PTR и список имён.
 func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, confirm, reload bool) (ChangeResult, error) {
 	if err := validate.OneOf("действие", action, "add", "update", "delete"); err != nil {
 		return ChangeResult{}, err
@@ -169,10 +193,9 @@ func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, 
 		if err != nil {
 			return nil, err
 		}
-		return []runtime.Change{
-			{Rel: "hosts-home.txt", Data: []byte(next)},
-			{Rel: generatedPTR, Data: []byte(store.GeneratePTR(next))},
-		}, nil
+		changes := []runtime.Change{{Rel: "hosts-home.txt", Data: []byte(next)}}
+		changes = append(changes, s.hostDerivedChanges(nil, next)...)
+		return changes, nil
 	})
 }
 
@@ -248,6 +271,18 @@ func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
 		upstreams = append(upstreams, adUp...)
 	case errors.Is(err, os.ErrNotExist):
 		// Файл появится после обновления конфигурации комплекта.
+	default:
+		return RoutesView{}, err
+	}
+	routerCfg, err := s.read("conf.d/forward-router.yaml")
+	switch {
+	case err == nil:
+		routerUp, err := store.ReadUpstreams(routerCfg, map[string]string{"forward_router": "router"})
+		if err != nil {
+			return RoutesView{}, err
+		}
+		upstreams = append(upstreams, routerUp...)
+	case errors.Is(err, os.ErrNotExist):
 	default:
 		return RoutesView{}, err
 	}
@@ -894,10 +929,8 @@ func (s *Service) ApplyBatch(ctx context.Context, spec BatchSpec, dryRun, confir
 					return nil, err
 				}
 			}
-			changes = append(changes,
-				runtime.Change{Rel: "hosts-home.txt", Data: []byte(cur)},
-				runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(cur))},
-			)
+			changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(cur)})
+			changes = append(changes, s.hostDerivedChanges(nil, cur)...)
 		}
 
 		if len(spec.Rules) > 0 {
@@ -1005,8 +1038,16 @@ func (s *Service) SetPolicy(ctx context.Context, aaaa, lan string, dryRun, confi
 			changes = append(changes,
 				runtime.Change{Rel: "local-zones.txt", Data: []byte(nextZones)},
 				runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)},
-				runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(nextHosts))},
 			)
+			var nodePtr *string
+			if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
+				nextNode := store.SwitchLANMarkers(string(nodeRaw), enable)
+				nodePtr = &nextNode
+				changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
+			} else if !errors.Is(nodeErr, os.ErrNotExist) {
+				return nil, nodeErr
+			}
+			changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
 		}
 		return changes, nil
 	})

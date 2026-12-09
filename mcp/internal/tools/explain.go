@@ -108,6 +108,9 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 		if privMatch, ok := s.findIPMatch([]string{"private-nets.txt"}, ptrIP); ok {
 			view.Verdict = "PRIVATE_PTR"
 			view.Route = "forward_local"
+			if info, err := os.Stat(filepath.Join(s.Dir, "conf.d", "forward-router.yaml")); err == nil && !info.IsDir() {
+				view.Route = "forward_router"
+			}
 			view.RCode = "UPSTREAM"
 			view.Matched = &privMatch
 			return view, nil
@@ -137,7 +140,15 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 			view.Notes = append(view.Notes, fmt.Sprintf("Имя есть в %s:%d, но без записи типа %s", hostMatch.File, hostMatch.Line, qt))
 			return view, nil
 		}
-		if qt == "A" {
+		if knownMatch, ok := s.findDomainMatch([]string{"generated/local-names.txt"}, qname); ok {
+			view.Verdict = "LOCAL_NODATA"
+			view.Route = "seq_local_zone"
+			view.RCode = "NOERROR"
+			view.Matched = &knownMatch
+			return view, nil
+		}
+		_, localNamesErr := os.Stat(filepath.Join(s.Dir, "generated", "local-names.txt"))
+		if qt == "A" || localNamesErr == nil {
 			view.Verdict = "LOCAL_NXDOMAIN"
 			view.Route = "seq_local_zone"
 			view.RCode = "NXDOMAIN"

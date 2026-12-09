@@ -37,7 +37,7 @@ start_pre() {
 	MOSDNS_LIB=/usr/local/lib/mosdns/common.sh /usr/local/sbin/mosdns-ctl openrc-prepare || return 1
 	checkpath -d -m 0750 -o mosdns:mosdns /var/lib/mosdns /var/log/mosdns || return 1
 	checkpath -f -m 0640 -o mosdns:mosdns /var/log/mosdns/mosdns.log || return 1
-	if [ ! -s "$mosdns_dir/generated/ptr-home.txt" ]; then
+	if [ ! -s "$mosdns_dir/generated/ptr-home.txt" ] || [ ! -s "$mosdns_dir/generated/local-names.txt" ] || [ ! -e "$mosdns_dir/generated/hosts-node.txt" ]; then
 		/usr/local/sbin/mosdns-ctl gen-ptr || return 1
 	fi
 	if [ ! -e "$mosdns_dir/state" ]; then

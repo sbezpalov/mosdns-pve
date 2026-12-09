@@ -75,6 +75,7 @@ load_params() {
     [SSH_PUBKEY_FILE]=/root/.ssh/CHANGE_ME.pub
     [MOSDNS_VERSION]=latest
     [LOCAL_DNS]="77.88.8.8 77.88.8.1"
+    [ROUTER_DNS]=""
     [PTR_NETS]=10.10.10.0/24
     [BLOCK_AAAA]=no
     [ENABLE_LAN_ZONE]=no
@@ -154,16 +155,8 @@ validate_params() {
   fi
   [[ $MOSDNS_VERSION == latest || $MOSDNS_VERSION =~ ^v5\.[0-9]+\.[0-9]+$ ]] \
     || fail "MOSDNS_VERSION должен быть latest или v5.X.Y"
-  [[ $LOCAL_DNS != *$'\n'* && $LOCAL_DNS != *$'\r'* ]] || fail "LOCAL_DNS должен быть в одной строке"
-  IFS=$' \t' read -r -a local_dns_list <<< "$LOCAL_DNS"
-  n=0
-  for d in "${local_dns_list[@]}"; do
-    [ -n "$d" ] || continue
-    n=$((n + 1))
-    if [[ $d == tcp://* ]]; then d=${d#tcp://}; fi
-    is_ipv4 "$d" || fail "LOCAL_DNS: '$d' — ожидается IPv4-адрес (или tcp://IPv4)"
-  done
-  [ "$n" -ge 1 ] || fail "LOCAL_DNS пуст"
+  validate_local_upstream_list LOCAL_DNS "$LOCAL_DNS" 1
+  validate_local_upstream_list ROUTER_DNS "$ROUTER_DNS" 0
   [[ $PTR_NETS != *$'\n'* && $PTR_NETS != *$'\r'* ]] || fail "PTR_NETS должен быть в одной строке"
   IFS=$' \t' read -r -a ptr_nets_list <<< "$PTR_NETS"
   for d in "${ptr_nets_list[@]}"; do
@@ -205,6 +198,20 @@ is_ipv4_cidr() {
 
 is_vmid() { [[ $1 =~ ^[1-9][0-9]{2,8}$ ]]; }
 
+validate_local_upstream_list() {
+  local name=$1 raw=$2 required=$3 d n=0
+  [[ $raw != *$'\n'* && $raw != *$'\r'* ]] || fail "$name должен быть в одной строке"
+  local -a items
+  IFS=$' \t' read -r -a items <<< "$raw"
+  for d in "${items[@]}"; do
+    [ -n "$d" ] || continue
+    n=$((n + 1))
+    if [[ $d == tcp://* ]]; then d=${d#tcp://}; fi
+    is_ipv4 "$d" || fail "$name: '$d' — ожидается IPv4-адрес (или tcp://IPv4)"
+  done
+  [ "$required" -eq 0 ] || [ "$n" -ge 1 ] || fail "$name пуст"
+}
+
 validate_zabbix_servers() {
   local name=$1 raw=$2 tok
   [ -n "$raw" ] || return 0
@@ -242,7 +249,7 @@ render_vm_user_data() {
   [ "$#" -eq 0 ] || args=(--out "$1")
   VM_HOSTNAME="$VM_HOSTNAME" VM_IP="$VM_IP" GATEWAY="$GATEWAY" SSH_PUBKEY_FILE="$SSH_PUBKEY_FILE" \
     VM_NAMESERVER="$VM_NAMESERVER" SEARCH_DOMAIN="$SEARCH_DOMAIN" \
-    MOSDNS_VERSION="$MOSDNS_VERSION" LOCAL_DNS="$LOCAL_DNS" PTR_NETS="$PTR_NETS" \
+    MOSDNS_VERSION="$MOSDNS_VERSION" LOCAL_DNS="$LOCAL_DNS" ROUTER_DNS="$ROUTER_DNS" PTR_NETS="$PTR_NETS" \
     BLOCK_AAAA="$BLOCK_AAAA" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" HOSTS_FILE="$HOSTS_FILE" \
     INSTALL_ZABBIX_AGENT="$INSTALL_ZABBIX_AGENT" ZABBIX_SERVER="$ZABBIX_SERVER" \
     ZABBIX_SERVER_ACTIVE="$ZABBIX_SERVER_ACTIVE" ZABBIX_HOSTNAME="$ZABBIX_HOSTNAME" \

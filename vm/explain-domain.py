@@ -246,7 +246,8 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
 
         m_priv = find_ip_match(config_dir, ["private-nets.txt"], ptr_ip)
         if m_priv:
-            result.update(verdict="PRIVATE_PTR", route="forward_local", rcode="UPSTREAM", matched=m_priv)
+            route = "forward_router" if (config_dir / "conf.d" / "forward-router.yaml").is_file() else "forward_local"
+            result.update(verdict="PRIVATE_PTR", route=route, rcode="UPSTREAM", matched=m_priv)
             return result
 
     # 2. Local zones

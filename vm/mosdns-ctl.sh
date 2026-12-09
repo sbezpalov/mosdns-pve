@@ -35,36 +35,92 @@ USAGE
 
 gen_ptr() (
   hosts="$MOSDNS_DIR/hosts-home.txt"
+  node_hosts="$MOSDNS_DIR/generated/hosts-node.txt"
+  local_records="$MOSDNS_DIR/local-records.txt"
   out="$MOSDNS_DIR/generated/ptr-home.txt"
+  names_out="$MOSDNS_DIR/generated/local-names.txt"
   [ -r "$hosts" ] || die "нет файла $hosts"
   (umask 022; mkdir -p -- "$MOSDNS_DIR/generated") || die "не удалось создать каталог PTR"
-  tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
-  trap 'rm -f -- "$tmp"' EXIT
-  awk '
-    { sub(/\r$/, "") }
-    /^[ \t]*#/ || NF < 2 { next }
-    {
-      name = $1
-      if (name ~ /^full:/) name = substr(name, 6)
-      else if (name ~ /^(domain|keyword|regexp):/) next
-      sub(/\.$/, "", name)
-      if (name == "") next
-      for (i = 2; i <= NF; i++) {
-        if ($i ~ /^#/) break
-        if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !($i in seen)) {
-          split($i, o, ".")
-          if (o[1] > 255 || o[2] > 255 || o[3] > 255 || o[4] > 255) continue
-          seen[$i] = 1
-          printf "%s.%s.%s.%s.in-addr.arpa. 300 IN PTR %s.\n", o[4], o[3], o[2], o[1], name
-        }
-      }
-    }
-  ' "$hosts" > "$tmp" || die "не удалось собрать PTR"
-  if [ ! -s "$tmp" ]; then
-    # arbitrary не любит пустой файл — оставляем служебную запись
-    echo "invalid.in-addr.arpa. 300 IN PTR invalid." > "$tmp" || die "не удалось записать PTR"
+  if [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; then
+    if ! printf '# Узловые имена экземпляра (создаётся cloud-init или Docker).\n' > "$node_hosts" || ! chmod 0644 "$node_hosts"; then
+      die "не удалось подготовить hosts-node.txt"
+    fi
   fi
-  if ! chmod 0644 "$tmp" || ! mv -fT "$tmp" "$out"; then
+  need_cmd python3
+  tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
+  tmp_names=$(mktemp "$names_out.XXXXXX") || die "не удалось подготовить список локальных имён"
+  trap 'rm -f -- "$tmp" "$tmp_names"' EXIT
+  python3 -B - "$node_hosts" "$hosts" "$local_records" "$tmp" "$tmp_names" <<'PY' || die "не удалось собрать PTR"
+import ipaddress
+import pathlib
+import sys
+
+node_path, hosts_path, arb_path, ptr_out, names_out = [pathlib.Path(p) for p in sys.argv[1:]]
+seen_ips = set()
+seen_names = set()
+ptr_lines = []
+name_lines = []
+
+def add_name(token):
+    if token.startswith(("domain:", "keyword:", "regexp:")):
+        if token not in seen_names:
+            seen_names.add(token)
+            name_lines.append(token)
+        return
+    clean = token.removeprefix("full:").rstrip(".").lower()
+    if not clean or clean.endswith(".invalid"):
+        return
+    rule = "full:" + clean
+    if rule not in seen_names:
+        seen_names.add(rule)
+        name_lines.append(rule)
+
+for src in (node_path, hosts_path):
+    if not src.is_file():
+        continue
+    for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        token = fields[0]
+        add_name(token)
+        if token.startswith(("domain:", "keyword:", "regexp:")):
+            continue
+        ptr_name = token.removeprefix("full:").rstrip(".")
+        if not ptr_name:
+            continue
+        for tok in fields[1:]:
+            try:
+                ip = ipaddress.ip_address(tok)
+            except ValueError:
+                continue
+            key = str(ip)
+            if key in seen_ips:
+                continue
+            seen_ips.add(key)
+            ptr_lines.append(f"{ip.reverse_pointer}. 300 IN PTR {ptr_name}.")
+
+if arb_path.is_file():
+    for raw in arb_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) >= 4:
+            add_name(fields[0])
+
+if not ptr_lines:
+    ptr_lines.append("invalid.in-addr.arpa. 300 IN PTR invalid.")
+if not name_lines:
+    name_lines.append("# empty")
+
+ptr_out.write_text("\n".join(ptr_lines) + "\n", encoding="utf-8")
+names_out.write_text("\n".join(name_lines) + "\n", encoding="utf-8")
+PY
+  if ! chmod 0644 "$tmp" "$tmp_names" || ! mv -fT "$tmp" "$out" || ! mv -fT "$tmp_names" "$names_out"; then
     die "не удалось опубликовать PTR"
   fi
   log "PTR пересобраны: $(wc -l < "$out") записей"
@@ -109,7 +165,11 @@ switch_aaaa() (
 )
 
 switch_lan() {
-  set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt"
+  if [ -f "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
+    set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/hosts-node.txt"
+  else
+    set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt"
+  fi
   log "зона .lan: $1"
 }
 
@@ -370,10 +430,14 @@ case "$cmd" in
     fi ;;
   aaaa)
     case "${1:-}" in block|pass) ;; *) usage ;; esac
-    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt" ;;
   lan)
     case "${1:-}" in on|off) ;; *) usage ;; esac
-    apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    if [ -f "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
+      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/hosts-node.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    else
+      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    fi ;;
   querylog)
     if [ "$confd" = /etc/conf.d/mosdns ] &&
       { [ "$RESTART_CMD" = /usr/local/sbin/mosdns-restart ] || [ -x /usr/local/sbin/docker-entrypoint.sh ]; }; then
@@ -397,7 +461,7 @@ case "$cmd" in
         ;;
       *) usage ;;
     esac
-    apply_switch switch_querylog "$action" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt"
+    apply_switch switch_querylog "$action" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
     if [ -n "$auto_off_mins" ]; then
       self_script=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
       (

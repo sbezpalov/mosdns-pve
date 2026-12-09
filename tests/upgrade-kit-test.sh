@@ -218,6 +218,11 @@ cmp -s "$ROOT/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" 
 [ -f "$MOSDNS_DIR/ad-zones.txt" ] || fail "ad-zones.txt не добавлен"
 [ -f "$MOSDNS_DIR/extra-allow.txt" ] || fail "extra-allow.txt не добавлен"
 [ -f "$MOSDNS_DIR/conf.d/forward-ad.yaml" ] || fail "forward-ad.yaml не добавлен"
+[ -f "$MOSDNS_DIR/conf.d/forward-router.yaml" ] || fail "forward-router.yaml не добавлен"
+[ -f "$MOSDNS_DIR/hosts-override.txt" ] || fail "hosts-override.txt не добавлен"
+[ -f "$MOSDNS_DIR/local-records.txt" ] || fail "local-records.txt не добавлен"
+[ -f "$MOSDNS_DIR/generated/local-names.txt" ] || fail "local-names.txt не сгенерирован"
+[ -f "$MOSDNS_DIR/generated/hosts-node.txt" ] || fail "hosts-node.txt не создан"
 [ -f "$MOSDNS_DIR/lists/threat-domains.txt" ] || fail "threat-domains.txt не добавлен"
 [ -f "$MOSDNS_DIR/lists/threat-ips.txt" ] || fail "threat-ips.txt не добавлен"
 
@@ -530,6 +535,7 @@ for ptr_before in absent existing; do
     cmp -s "$WORK/old-ptr.txt" "$ptr_file" || fail "откат не восстановил прежний ptr-home.txt"
   else
     [ ! -e "$ptr_file" ] || fail "откат не удалил новый ptr-home.txt"
+    [ ! -e "$MOSDNS_DIR/generated/local-names.txt" ] || fail "откат не удалил новый local-names.txt"
   fi
   [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "сервис не был перезапущен после отката PTR"
 done

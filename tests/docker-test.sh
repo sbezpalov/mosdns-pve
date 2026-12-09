@@ -108,6 +108,9 @@ grep -q 'http: "127.0.0.1:9099"' "$cfg/config.yaml" || fail "API не на loopb
 grep -q 'addr: 192.0.2.1' "$cfg/conf.d/forward-local.yaml"
 grep -q 'addr: tcp://192.0.2.2' "$cfg/conf.d/forward-local.yaml"
 grep -q 'concurrent: 2' "$cfg/conf.d/forward-local.yaml"
+grep -q 'addr: 192.0.2.1' "$cfg/conf.d/forward-router.yaml" || fail "forward-router не унаследовал первый LOCAL_DNS"
+grep -q '^dns.home.arpa 10.1.2.53$' "$cfg/generated/hosts-node.txt" || fail "нет dns.home.arpa в hosts-node.txt"
+grep -q '^mosdns.home.arpa 10.1.2.53$' "$cfg/generated/hosts-node.txt" || fail "нет <hostname>.home.arpa в hosts-node.txt"
 grep -q '10.1.2.0/24' "$cfg/ptr-nets.txt"
 grep -q '^dns.home.arpa[[:space:]]*10.1.2.53$' "$cfg/hosts-home.txt" || fail "dns.home.arpa не получил VM_IP"
 grep -q '^gw.home.arpa[[:space:]]*10.1.2.1$' "$cfg/hosts-home.txt" || fail "gw.home.arpa не получил GATEWAY"
@@ -203,8 +206,8 @@ SH
   }
 
   assert_params_restored() {
-    for path in config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt \
-      config/conf.d/forward-local.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied; do
+    for path in config/hosts-home.txt config/generated/hosts-node.txt config/local-zones.txt config/ptr-nets.txt \
+      config/conf.d/forward-local.yaml config/conf.d/forward-router.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied; do
       cmp "$edited/$path" "$transaction/$path"
     done
     [ ! -e "$snapshot" ] || fail "после восстановления остался снимок параметров"
@@ -258,8 +261,8 @@ if ln -s "$edited/config/hosts-home.txt" "$WORK/check-link" 2>/dev/null && [ -L 
     before=$WORK/before
     cp -R "$edited" "$linked"
     mkdir "$refs" "$before"
-    generated=(config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt config/conf.d/forward-local.yaml
-      config/conf.d/aaaa-policy.yaml cache/.params-applied)
+    generated=(config/hosts-home.txt config/generated/hosts-node.txt config/local-zones.txt config/ptr-nets.txt
+      config/conf.d/forward-local.yaml config/conf.d/forward-router.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied)
     for file in "${generated[@]}" config/config.yaml; do
       name=${file##*/}
       mv "$linked/$file" "$refs/$name"

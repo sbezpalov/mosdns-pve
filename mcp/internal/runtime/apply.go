@@ -257,6 +257,8 @@ func Editable() []string {
 	return []string{
 		"config.yaml",
 		"hosts-home.txt",
+		"hosts-override.txt",
+		"local-records.txt",
 		"ptr-nets.txt",
 		"local-zones.txt",
 		"ad-zones.txt",
@@ -266,9 +268,12 @@ func Editable() []string {
 		"extra-block.txt",
 		"extra-ru.txt",
 		"conf.d/forward-local.yaml",
+		"conf.d/forward-router.yaml",
 		"conf.d/forward-foreign.yaml",
 		"conf.d/forward-ad.yaml",
 		"conf.d/aaaa-policy.yaml",
+		"generated/hosts-node.txt",
+		"generated/local-names.txt",
 		"generated/ptr-home.txt",
 	}
 }

@@ -17,6 +17,7 @@ stock_config_pair() (
 legacy_stock_config() {
   # Точные пары файлов из Docker-образов до появления отметки, от новых к старым.
   case "$1" in
+    'e09f5232310617a163e24b295d32b1b883131babe94bff29f92afaa08cfa156c 98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc'|\
     '66b22d36097630807d8ff7cc8e6eb4ccae2728016a848878354c7988ba0ab071 98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc'|\
     'c6b1f504ba174bccd0c8a3a67e69749844fae2c0926ab46871c23ba1c1345f53 98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc'|\
     '857e64381045f58dcd2843d66e6bb782b1601378ab387c753148905070de516a 98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc'|\

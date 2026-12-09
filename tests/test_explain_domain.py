@@ -101,6 +101,28 @@ class ExplainDomainTests(unittest.TestCase):
         self.assertEqual(threat_ok["verdict"], "ROUTE_FOREIGN")
         self.assertTrue(any("extra-allow.txt" in n for n in threat_ok["notes"]))
 
+    def test_wave2_override_records_local_names_and_router(self):
+        (self.dir / "conf.d/forward-router.yaml").write_text(
+            "plugins:\n  - tag: forward_router\n    type: forward\n    args:\n      upstreams:\n        - tag: router_1\n          addr: 10.10.10.1\n",
+            encoding="utf-8",
+        )
+        (self.dir / "hosts-override.txt").write_text("ha.example.ru 10.10.10.3\n", encoding="utf-8")
+        (self.dir / "local-records.txt").write_text('_mqtt._tcp.home.arpa. 300 IN TXT "path=/"\n', encoding="utf-8")
+        (self.dir / "generated/hosts-node.txt").write_text("dns.home.arpa 10.10.10.54\n", encoding="utf-8")
+        (self.dir / "generated/local-names.txt").write_text("full:wb.home.arpa\nfull:dns.home.arpa\n", encoding="utf-8")
+
+        self.assertEqual(MOD.explain(self.dir, "5.20.16.172.in-addr.arpa")["route"], "forward_router")
+        ov = MOD.explain(self.dir, "ha.example.ru")
+        self.assertEqual(ov["verdict"], "SPLIT_HORIZON")
+        self.assertEqual(ov["matched"]["answers"], ["10.10.10.3"])
+        self.assertEqual(MOD.explain(self.dir, "www.example.ru")["verdict"], "ROUTE_FOREIGN")
+
+        txt = MOD.explain(self.dir, "_mqtt._tcp.home.arpa", qtype="TXT")
+        self.assertEqual(txt["verdict"], "LOCAL_RECORD")
+        self.assertEqual(MOD.explain(self.dir, "dns.home.arpa")["matched"]["answers"], ["10.10.10.54"])
+        self.assertEqual(MOD.explain(self.dir, "wb.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NODATA")
+        self.assertEqual(MOD.explain(self.dir, "missing.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NXDOMAIN")
+
     def test_ru_foreign_and_resp_ip_notes(self):
         ru = MOD.explain(self.dir, "mail.ya.ru", resp_ip="10.0.0.1")
         self.assertEqual(ru["verdict"], "ROUTE_RU")

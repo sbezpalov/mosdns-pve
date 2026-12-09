@@ -26,8 +26,10 @@ func UpstreamFile(group string) (relPath, pluginTag string, err error) {
 		return "conf.d/forward-foreign.yaml", "forward_dot", nil
 	case "ad":
 		return "conf.d/forward-ad.yaml", "forward_ad", nil
+	case "router":
+		return "conf.d/forward-router.yaml", "forward_router", nil
 	default:
-		return "", "", fmt.Errorf("группа upstream должна быть local, doh, dot или ad")
+		return "", "", fmt.Errorf("группа upstream должна быть local, doh, dot, ad или router")
 	}
 }
 
@@ -144,7 +146,7 @@ func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clea
 		}
 		list.Content = append(list.Content[:index], list.Content[index+1:]...)
 	}
-	if group == "ad" && argsNode != nil && argsNode.Kind == yaml.MappingNode {
+	if (group == "ad" || group == "router") && argsNode != nil && argsNode.Kind == yaml.MappingNode {
 		if len(list.Content) >= 2 {
 			if err := mapSetInt(argsNode, "concurrent", "2"); err != nil {
 				return nil, err

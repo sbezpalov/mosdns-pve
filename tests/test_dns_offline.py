@@ -230,9 +230,21 @@ class RoutingTest(unittest.TestCase):
         shutil.copytree(ROOT / "mosdns", tree, dirs_exist_ok=True)
         (tree / "generated").mkdir()
         (tree / "state").mkdir()
+        (tree / "generated/hosts-node.txt").write_text(
+            "dns.home.arpa 10.10.10.54\nmosdns-2.home.arpa 10.10.10.54\n", encoding="ascii"
+        )
         (tree / "generated/ptr-home.txt").write_text(
             "2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.\n", encoding="ascii"
         )
+        (tree / "generated/local-names.txt").write_text(
+            "full:wb.home.arpa\nfull:dns.home.arpa\nfull:mosdns-2.home.arpa\nfull:_mqtt._tcp.home.arpa\n",
+            encoding="ascii",
+        )
+        (tree / "hosts-override.txt").write_text("ha.world.test 10.10.10.3\n", encoding="ascii")
+        (tree / "local-records.txt").write_text(
+            '_mqtt._tcp.home.arpa. 300 IN TXT "path=/"\n', encoding="ascii"
+        )
+        (tree / "private-nets.txt").write_text("172.16.0.0/12\n", encoding="ascii")
         (tree / "lan-clients.txt").write_text("127.0.0.1/32\n", encoding="ascii")
         (tree / "lists/ru-domains.txt").write_text("domain:ru.test\n", encoding="ascii")
         (tree / "lists/geoip-ru.txt").write_text("198.18.0.0/15\n", encoding="ascii")
@@ -285,10 +297,13 @@ class RoutingTest(unittest.TestCase):
             "98.10.10.10.in-addr.arpa": "ptr:ad98.ad.test.",
             "1.55.16.172.in-addr.arpa": "ptr:ad55.ad.test.",
         }))
+        router_up = stack.enter_context(upstream({
+            "10.20.16.172.in-addr.arpa": "ptr:router10.local.",
+        }))
         (tree / "ad-zones.txt").write_text(
             "ad.test\n98.10.10.10.in-addr.arpa\n55.16.172.in-addr.arpa\n", encoding="ascii"
         )
-        for name, port in (("local", local), ("ad", ad)):
+        for name, port in (("local", local), ("ad", ad), ("router", router_up)):
             (tree / f"conf.d/forward-{name}.yaml").write_text(
                 f"plugins:\n  - tag: forward_{name}\n    type: forward\n    args:\n"
                 f'      upstreams:\n        - addr: "127.0.0.1:{port}"\n', encoding="ascii"
@@ -322,6 +337,13 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "wb.home.arpa", tcp=True), (0, ["10.10.10.2"]))
         self.assertEqual(query(self.port, "wb.home.arpa", 28), (0, []))
         self.assertEqual(query(self.port, "missing.home.arpa"), (3, []))
+        self.assertEqual(query(self.port, "missing.home.arpa", 28), (3, []))
+        self.assertEqual(query(self.port, "dns.home.arpa"), (0, ["10.10.10.54"]))
+        self.assertEqual(query(self.port, "mosdns-2.home.arpa"), (0, ["10.10.10.54"]))
+        self.assertEqual(query(self.port, "ha.world.test"), (0, ["10.10.10.3"]))
+        self.assertEqual(query(self.port, "world.test"), (0, ["203.0.113.20"]))
+        self.assertEqual(query(self.port, "_mqtt._tcp.home.arpa", 16), (0, [b"\x06path=/"]))
+        self.assertEqual(query(self.port, "10.20.16.172.in-addr.arpa", 12), (0, ["router10.local"]))
         self.assertEqual(query(self.port, "2.10.10.10.in-addr.arpa", 12), (0, ["wb.home.arpa"]))
         self.assertEqual(query(self.port, "99.10.10.10.in-addr.arpa", 12), (3, []))
         with self.restart_fixture() as tree:

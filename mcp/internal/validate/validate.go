@@ -138,7 +138,7 @@ func UpstreamAddr(group, raw string) (string, error) {
 		return "", fmt.Errorf("адрес upstream пустой")
 	}
 	switch group {
-	case "local", "ad":
+	case "local", "ad", "router":
 		return localUpstream(addr)
 	case "doh":
 		u, err := url.Parse(addr)

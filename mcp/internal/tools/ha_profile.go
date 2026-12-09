@@ -258,10 +258,16 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 			}
 		}
 		nextHosts := strings.Join(hLines, "\n") + "\n"
-		changes = append(changes,
-			runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)},
-			runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(nextHosts))},
-		)
+		changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)})
+		var nodePtr *string
+		if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
+			nextNode := store.SwitchLANMarkers(string(nodeRaw), lanActive)
+			nodePtr = &nextNode
+			changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
+		} else if !errors.Is(nodeErr, os.ErrNotExist) {
+			return nil, nodeErr
+		}
+		changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
 
 		// 3. PTR-сети.
 		ptrText := "# Сети для локальных PTR.\n"
@@ -386,6 +392,12 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				changes = append(changes, runtime.Change{
 					Rel:  "conf.d/forward-ad.yaml",
 					Data: []byte(buildForwardDoc("forward_ad", ups, true)),
+				})
+			}
+			if ups := byGroup["router"]; len(ups) > 0 {
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-router.yaml",
+					Data: []byte(buildForwardDoc("forward_router", ups, true)),
 				})
 			}
 		}

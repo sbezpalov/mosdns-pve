@@ -217,15 +217,21 @@ if ctl aaaa bogus 2>/dev/null; then exit 1; fi
 cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
 [ "$(cat "$RESTART_COUNT")" = 3 ]
 
-# CRLF в hosts-home.txt: gen-ptr, lan on и lan off работают корректно
-printf 'wb.home.arpa 10.10.10.2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
+# CRLF в hosts-home.txt и generated/hosts-node.txt: gen-ptr, IPv6 PTR, local-names и lan on/off работают корректно
+printf 'wb.home.arpa 10.10.10.2 fd00::2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
+printf 'dns.home.arpa 10.10.10.54\r\n#lan: dns.lan 10.10.10.54\r\n' > "$MOSDNS_DIR/generated/hosts-node.txt"
 ctl gen-ptr
 grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+grep -Fxq '2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+grep -Fxq 'full:dns.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
+grep -Fxq 'full:wb.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
 ctl lan on
 grep -Fxq 'wb.lan 10.10.10.2 #lan' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq 'dns.lan 10.10.10.54 #lan' "$MOSDNS_DIR/generated/hosts-node.txt"
 grep -Fxq 'lan #lan' "$MOSDNS_DIR/local-zones.txt"
 ctl lan off
 grep -Fxq '#lan: wb.lan 10.10.10.2' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq '#lan: dns.lan 10.10.10.54' "$MOSDNS_DIR/generated/hosts-node.txt"
 grep -Fxq '#lan: lan' "$MOSDNS_DIR/local-zones.txt"
 
 # querylog on / off

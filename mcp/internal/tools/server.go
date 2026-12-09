@@ -31,7 +31,7 @@ func NewServer(service *Service) *mcp.Server {
 	add(server, mcp.Tool{Name: "mosdns_show_routes", Title: "Маршруты и списки", Description: "Показывает локальные резолверы, DoH/DoT и размеры списков. Файлы lists/ не редактируются: их заменяет обновлятор.", Annotations: readOnly()}, service.showRoutes)
 	add(server, mcp.Tool{Name: "mosdns_show_forward_zones", Title: "Зоны условной пересылки", Description: "Показывает суффиксы ad-zones.txt и upstream группы ad, на которые пересылаются эти зоны (например, домен Active Directory).", Annotations: readOnly()}, service.showForwardZones)
 	add(server, mcp.Tool{Name: "mosdns_set_forward_zone", Title: "Изменить зону пересылки", Description: "Добавляет или удаляет суффикс в ad-zones.txt: прямые зоны (corp.example) и обратные (50.16.172.in-addr.arpa). Upstream группы ad правится mosdns_set_upstream.", Annotations: destructive()}, service.setForwardZone, "action", []any{"add", "delete"})
-	add(server, mcp.Tool{Name: "mosdns_set_upstream", Title: "Изменить upstream", Description: "Добавляет, заменяет или удаляет адрес в группе local (резолверы РФ), doh, dot или ad (условная пересылка зон).", Annotations: destructive()}, service.setUpstream, "group", []any{"local", "doh", "dot", "ad"}, "action", []any{"add", "update", "delete"})
+	add(server, mcp.Tool{Name: "mosdns_set_upstream", Title: "Изменить upstream", Description: "Добавляет, заменяет или удаляет адрес в группе local (резолверы РФ), doh, dot, ad (условная пересылка зон) или router (частные PTR).", Annotations: destructive()}, service.setUpstream, "group", []any{"local", "doh", "dot", "ad", "router"}, "action", []any{"add", "update", "delete"})
 	add(server, mcp.Tool{Name: "mosdns_list_rules", Title: "Список доменов", Description: "Возвращает домены одного редактируемого списка: allow, extra_allow, force_block, extra_block или extra_ru.", Annotations: readOnly()}, service.listRules, "list", []any{"allow", "extra_allow", "force_block", "extra_block", "extra_ru"})
 	add(server, mcp.Tool{Name: "mosdns_set_rule", Title: "Изменить домен в списке", Description: "Добавляет или удаляет домен в allow, extra_allow, force_block, extra_block или extra_ru. Списки lists/ этот инструмент не трогает.", Annotations: destructive()}, service.setRule, "list", []any{"allow", "extra_allow", "force_block", "extra_block", "extra_ru"}, "action", []any{"add", "remove"})
 	add(server, mcp.Tool{Name: "mosdns_explain", Title: "Диагностика маршрута домена/IP", Description: "Офлайн-трассировка запроса через цепочку main (локальная зона, PTR, AD, белый и чёрные списки, RU/foreign) без включения querylog и чтения истории клиентов.", Annotations: readOnly()}, service.explain)
@@ -134,7 +134,7 @@ func (s *Service) setForwardZone(ctx context.Context, _ *mcp.CallToolRequest, in
 }
 
 type setUpstreamIn struct {
-	Group         string `json:"group" jsonschema:"local, doh, dot или ad"`
+	Group         string `json:"group" jsonschema:"local, doh, dot, ad или router"`
 	Action        string `json:"action" jsonschema:"add, update или delete"`
 	Tag           string `json:"tag" jsonschema:"тег upstream"`
 	Addr          string `json:"addr,omitempty" jsonschema:"адрес; обязателен для add и update"`

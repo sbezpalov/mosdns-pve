@@ -261,6 +261,10 @@ grep -Fxq "    - 'home.arpa'" "$snippet" || fail "потерян второй SE
 extract /etc/mosdns/conf.d/forward-local.yaml > "$WORK/forward"
 grep -Fq 'addr: 192.0.2.1' "$WORK/forward" || fail "потерян первый DNS из --params"
 grep -Fq 'addr: tcp://192.0.2.2' "$WORK/forward" || fail "потерян второй DNS из --params"
+grep -Fq 'addr: 192.0.2.1' <<< "$(extract /etc/mosdns/conf.d/forward-router.yaml)" \
+  || fail "forward-router.yaml должен по умолчанию брать первый адрес LOCAL_DNS"
+grep -Fq 'Split-Horizon' <<< "$(extract /etc/mosdns/hosts-override.txt)" || fail "нет hosts-override.txt в user-data"
+grep -Fq 'arbitrary' <<< "$(extract /etc/mosdns/local-records.txt)" || fail "нет local-records.txt в user-data"
 grep -Fxq '198.51.100.0/24' <<< "$(extract /etc/mosdns/ptr-nets.txt)" || fail "потеряна PTR-сеть из --params"
 extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" - \
   || fail "потеряна политика AAAA из --params"
@@ -286,8 +290,22 @@ extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-poli
   || fail "флаг --block-aaaa не переопределил --params"
 host_entries=$(extract /etc/mosdns/hosts-home.txt)
 grep -Fxq 'custom.home.arpa 198.51.100.7' <<< "$host_entries" || fail "потерян флаг --hosts-file"
-grep -Eq '^dns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$host_entries" \
-  || fail "свой файл hosts должен получать служебную запись dns.home.arpa"
+if grep -Eq '^dns\.home\.arpa([[:space:]]|$)' <<< "$host_entries"; then
+  fail "свой hosts-home.txt не должен загрязняться dns.home.arpa (она перенесена в hosts-node.txt)"
+fi
+node_entries=$(extract /etc/mosdns/generated/hosts-node.txt)
+grep -Eq '^dns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$node_entries" \
+  || fail "в generated/hosts-node.txt нет dns.home.arpa"
+grep -Eq '^mosdns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$node_entries" \
+  || fail "в generated/hosts-node.txt нет <VM_HOSTNAME>.home.arpa"
+
+cat > "$WORK/router-params.env" <<'PARAMS'
+LOCAL_DNS="192.0.2.1 192.0.2.2"
+ROUTER_DNS="192.0.2.254"
+PARAMS
+"$ROOT/deploy-clone.sh" --params "$WORK/router-params.env" --vmid 153 --ssh-key-file "$WORK/key.pub"
+grep -Fq 'addr: 192.0.2.254' <<< "$(extract /etc/mosdns/conf.d/forward-router.yaml)" \
+  || fail "ROUTER_DNS не подставлен в forward-router.yaml"
 
 printf '  full:DNS.HOME.ARPA. 192.0.2.99 2001:db8::53 # DNS\r\n' > "$WORK/custom-dns-hosts"
 deploy --hosts-file "$WORK/custom-dns-hosts" --ip 192.0.2.53

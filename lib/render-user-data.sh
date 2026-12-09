@@ -68,17 +68,29 @@ awk -v ip="$VM_IP" '
     next
   }
   { print }
-  END { if (!found) print "dns.home.arpa " ip }
 ' "$hosts_src" > "$STAGE/hosts-home.txt"
 cp "$ROOT/mosdns/local-zones.txt" "$STAGE/local-zones.txt"
 sed -i 's/\r$//' "$STAGE/local-zones.txt"
-# IP самой VM и шлюза — в служебных записях dns/gw
+# Идентичность самого экземпляра всегда задаётся в generated/hosts-node.txt, чтобы hosts-home.txt можно было
+# синхронизировать между Primary и Secondary без перезаписи имени/IP узла.
+{
+  echo "# Узловые имена экземпляра $VM_HOSTNAME ($VM_IP). Перегенерируется render-user-data.sh."
+  echo "dns.home.arpa $VM_IP"
+  if [ "$VM_HOSTNAME" != dns ]; then
+    echo "$VM_HOSTNAME.home.arpa $VM_IP"
+  fi
+  echo "#lan: dns.lan $VM_IP"
+  if [ "$VM_HOSTNAME" != dns ]; then
+    echo "#lan: $VM_HOSTNAME.lan $VM_IP"
+  fi
+} > "$STAGE/hosts-node.txt"
+# IP самой VM (если запись присутствует) и шлюза — в служебных записях dns/gw
 sed -i -E \
   -e "s/^((#lan: )?dns\.lan[[:space:]]+)[0-9.]+/\1$VM_IP/" \
   -e "s/^((#lan: )?gw\.(home\.arpa|lan)[[:space:]]+)[0-9.]+/\1$GATEWAY/" \
   "$STAGE/hosts-home.txt"
 if [ "$ENABLE_LAN_ZONE" = yes ]; then
-  sed -i -E 's/^#lan: (.*)$/\1 #lan/' "$STAGE/hosts-home.txt" "$STAGE/local-zones.txt"
+  sed -i -E 's/^#lan: (.*)$/\1 #lan/' "$STAGE/hosts-home.txt" "$STAGE/hosts-node.txt" "$STAGE/local-zones.txt"
 fi
 
 IFS=$' \t' read -r -a ptr_nets_list <<< "$PTR_NETS"
@@ -111,6 +123,34 @@ IFS=$' \t' read -r -a local_dns_list <<< "$LOCAL_DNS"
   done
 } > "$STAGE/forward-local.yaml"
 
+router_dns_src=${ROUTER_DNS:-}
+if [ -z "$router_dns_src" ]; then
+  router_dns_src=${local_dns_list[0]}
+fi
+IFS=$' \t' read -r -a router_dns_list <<< "$router_dns_src"
+{
+  echo "# Резолвер роутера для частных PTR (RFC 1918), сгенерировано из ROUTER_DNS / первого LOCAL_DNS."
+  echo "plugins:"
+  echo "  - tag: forward_router"
+  echo "    type: forward"
+  echo "    args:"
+  n_r=0
+  for d in "${router_dns_list[@]}"; do
+    [ -n "$d" ] && n_r=$((n_r + 1))
+  done
+  if [ "$n_r" -ge 2 ]; then
+    echo "      concurrent: 2"
+  fi
+  echo "      upstreams:"
+  i=0
+  for d in "${router_dns_list[@]}"; do
+    [ -n "$d" ] || continue
+    i=$((i + 1))
+    echo "        - tag: router_$i"
+    echo "          addr: $d"
+  done
+} > "$STAGE/forward-router.yaml"
+
 if [ "$BLOCK_AAAA" = yes ]; then
   cp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$STAGE/aaaa-policy.yaml"
 else
@@ -135,15 +175,17 @@ add_file() { # add_file ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
 
 add_file "$ROOT/config.yaml" /etc/mosdns/config.yaml 0644
 add_file "$STAGE/forward-local.yaml" /etc/mosdns/conf.d/forward-local.yaml 0644
+add_file "$STAGE/forward-router.yaml" /etc/mosdns/conf.d/forward-router.yaml 0644
 add_file "$ROOT/mosdns/conf.d/forward-foreign.yaml" /etc/mosdns/conf.d/forward-foreign.yaml 0644
 add_file "$ROOT/mosdns/conf.d/forward-ad.yaml" /etc/mosdns/conf.d/forward-ad.yaml 0644
 add_file "$STAGE/aaaa-policy.yaml" /etc/mosdns/conf.d/aaaa-policy.yaml 0644
 add_file "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" /etc/mosdns/conf.d/aaaa-policy.pass.yaml 0644
 add_file "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" /etc/mosdns/conf.d/aaaa-policy.block.yaml 0644
 add_file "$STAGE/hosts-home.txt" /etc/mosdns/hosts-home.txt 0644
+add_file "$STAGE/hosts-node.txt" /etc/mosdns/generated/hosts-node.txt 0644
 add_file "$STAGE/local-zones.txt" /etc/mosdns/local-zones.txt 0644
 add_file "$STAGE/ptr-nets.txt" /etc/mosdns/ptr-nets.txt 0644
-for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block lan-clients private-nets ad-zones; do
+for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-override lan-clients local-records private-nets ad-zones; do
   add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
 done
 add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644
