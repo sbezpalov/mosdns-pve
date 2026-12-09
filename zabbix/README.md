@@ -3,7 +3,7 @@
 Агент стоит на той же машине, где работает mosdns v5.3.4: гостевая VM или LXC (либо хост Docker для метрик контейнера).
 Сервер Zabbix забирает данные у агента по порту `10050`. К API `127.0.0.1:9099` сервер не подключается:
 этот порт без авторизации и остаётся на loopback ([ADR 0001](../docs/adr/0001-mcp-api-auth-and-tls.md)).
-В варианте Docker порт `9099` слушает только loopback **внутри** контейнера (в обоих режимах — `macvlan` и `bridge`), поэтому с хоста Docker без доступа в сетевое пространство контейнера `mosdns-metrics.sh` не дойдёт до `/metrics`, а в `macvlan` на хосте отсутствуют и слушатели `53/udp` / `53/tcp`. Для мониторинга Docker-хоста используйте только элементы `Docker:*` (или запускайте сбор `/metrics` из пространства имён контейнера).
+В варианте Docker порт `9099` слушает только loopback **внутри** контейнера (в обоих режимах — `macvlan` и `bridge`), поэтому с хоста Docker без доступа в сетевое пространство контейнера `mosdns-metrics.sh` не дойдёт до `/metrics`, а в `macvlan` на хосте отсутствуют и слушатели `53/udp` / `53/tcp`. Для мониторинга Docker-контейнера используйте встроенный sidecar-overlay [`docker/docker-compose.zabbix.yml`](../docker/docker-compose.zabbix.yml) и [`docker/zabbix-agent2-sidecar.conf`](../docker/zabbix-agent2-sidecar.conf) (`./docker/mosdns-docker.sh up --with-zabbix`, `network_mode: "service:mosdns"`, без публикации `9099` и без `docker.sock`), либо с самого Docker-хоста используйте только элементы `Docker:*`.
 
 ## Что мониторится
 

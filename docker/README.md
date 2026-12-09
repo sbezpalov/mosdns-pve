@@ -40,7 +40,8 @@ cp params.env.example params.env
 | `DOCKER_IP_RANGE` | Диапазон адресов macvlan. Пусто — только `VM_IP/32` |
 | `DOCKER_NETWORK` | `macvlan` (по умолчанию) или `bridge` |
 | `DOCKER_PUBLISH_IP` | В режиме bridge — IPv4-адрес хоста для публикации порта 53. Пустое значение означает `127.0.0.1` |
-| `LOCAL_DNS`, `PTR_NETS`, `BLOCK_AAAA`, `ENABLE_LAN_ZONE` | Те же файлы, что собирает `lib/render-user-data.sh` для VM |
+| `VM_HOSTNAME` | Имя узла для узловой записи `generated/hosts-node.txt` |
+| `LOCAL_DNS`, `ROUTER_DNS`, `PTR_NETS`, `BLOCK_AAAA`, `ENABLE_LAN_ZONE` | Те же файлы, что собирает `lib/render-user-data.sh` для VM (`forward-local`, `forward-router`, `ptr-nets`, политика AAAA, зона `.lan`) |
 | `HOSTS_FILE` | Путь на хосте к своему `hosts-home.txt`. Учитывается командой `render`, первым `up` и `up --force` |
 | `VM_NAMESERVER` | DNS самого контейнера (скачивание списков). Не адрес, который слушает mosdns |
 | `MOSDNS_APPLY_PARAMS` | `once` — подставить параметры, пока в томе кеша нет отметки; `always` — подставлять при каждом старте; `never` — не трогать уже лежащие файлы |
@@ -60,9 +61,10 @@ cp params.env.example params.env
 ```sh
 ./docker/mosdns-docker.sh config    # показать итоговый compose, ничего не создавая
 ./docker/mosdns-docker.sh up        # собрать образ и запустить
+./docker/mosdns-docker.sh --with-zabbix up  # запустить вместе с sidecar-контейнером Zabbix Agent 2
 ```
 
-Для `config` достаточно клиента Docker с плагином Compose. Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск. `--params FILE` задаёт файл параметров.
+Для `config` достаточно клиента Docker с плагином Compose. Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск, `--with-zabbix` подключает overlay `docker/docker-compose.zabbix.yml` (`docker/zabbix-agent2-sidecar.conf`) в том же сетевом пространстве (`network_mode: "service:mosdns"`), без публикации порта `9099` и без монтирования `docker.sock`. `--params FILE` задаёт файл параметров. Параметры `ZABBIX_SERVER`, `ZABBIX_SERVER_ACTIVE` и `ZABBIX_HOSTNAME` читаются из `params.env`.
 Предварительная проверка Docker Engine или Compose ждёт до восьми секунд. При тайм-ауте обёртка сообщает, какой компонент не ответил. Команда `up` проверяет движок до подготовки томов и запроса на применение параметров.
 
 ### bridge
@@ -88,7 +90,7 @@ docker compose --project-directory docker -f docker/docker-compose.bridge.yml up
 
 | Каталог | В контейнере | Что хранит |
 |---|---|---|
-| `docker/data/config` | `/etc/mosdns` | `config.yaml`, `conf.d/`, hosts, правила. Списки этого каталога скрыты соседним монтированием |
+| `docker/data/config` | `/etc/mosdns` | `config.yaml`, `conf.d/`, `hosts-home.txt`, `hosts-override.txt`, `local-records.txt`, `generated/` (`hosts-node.txt`, `local-names.txt`), правила. Списки этого каталога скрыты соседним монтированием |
 | `docker/data/lists` | `/etc/mosdns/lists` | `ru-domains.txt`, `ads-domains.txt`, `geoip-ru.txt` и каталог `.prev` после обновления |
 | `docker/data/cache` | `/var/lib/mosdns` | `public-cache.dump`. Ссылка `/etc/mosdns/state` указывает сюда |
 
@@ -184,5 +186,5 @@ docker inspect --format '{{.State.Health.Status}}' mosdns-pve
 ## Чего этот вариант не делает
 
 - Не создаёт VM, не вызывает `qm` и не меняет установщик LXC.
-- Не ставит Zabbix. Если агент стоит на хосте Docker, сокет агента и шаблон остаются как в `zabbix/README.md`; порт 9099 слушает loopback **внутри** контейнера в обоих режимах (`macvlan` и `bridge`), поэтому с хоста напрямую недоступен и метрики можно забрать только из сетевого пространства контейнера.
+- Не ставит Zabbix на хост Proxmox или DockerEngine. Для Docker доступен опциональный sidecar-контейнер `./docker/mosdns-docker.sh --with-zabbix up` (`docker/docker-compose.zabbix.yml`), который читает `127.0.0.1:9099` и сокет/файлы через `network_mode: "service:mosdns"` и read-only монтирования, не открывая порт `9099` и не монтируя `docker.sock`. При ручном мониторинге с хоста порт `9099` остаётся только на loopback контейнера (подробности в [`zabbix/README.md`](../zabbix/README.md)).
 - Не заменяет файрвол. ACL `lan-clients.txt` по-прежнему не повод открывать порт 53 в интернет.

@@ -39,9 +39,9 @@ flowchart LR
 Порядок обработки запроса в `config.yaml`:
 
 1. ACL по `lan-clients.txt` (чужим клиентам — `REFUSED`).
-2. PTR: адреса из `ptr-nets.txt` отвечаются локально; при промахе в зоне из `ad-zones.txt` запрос уходит AD DNS (при его недоступности возвращается `SERVFAIL`);
-   прочие частные сети уходят локальным резолверам.
-3. Локальная зона: неизвестное имя A — `NXDOMAIN`, прочие типы записей для известного имени — пустой `NOERROR`.
+2. PTR: адреса из `ptr-nets.txt` отвечаются локально (IPv4 `.in-addr.arpa.` и IPv6 `.ip6.arpa.`); при промахе в зоне из `ad-zones.txt` запрос уходит AD DNS (при его недоступности возвращается `SERVFAIL`);
+   прочие частные сети уходят на `conf.d/forward-router.yaml` (`ROUTER_DNS`; по умолчанию совпадает с `LOCAL_DNS`).
+3. Локальная зона и Split-Horizon: `hosts-override.txt` обрабатывается в `main` до блокировки; в локальной зоне читаются `hosts-home.txt`, узловой `generated/hosts-node.txt` и произвольные записи `local-records.txt`, а `generated/local-names.txt` обеспечивает честный `NXDOMAIN` для неизвестных имён (включая `AAAA`/`HTTPS`) и пустой `NOERROR` для прочих типов записей известного имени.
 4. Зоны из `ad-zones.txt` (например, домен Active Directory и его обратные зоны) пересылаются напрямую на AD DNS
    из `conf.d/forward-ad.yaml` до политики AAAA и списков блокировки. Пустой список выключает пересылку. Наружу эти имена не уходят.
 5. Политика AAAA (по флагу `BLOCK_AAAA`).
@@ -64,8 +64,11 @@ deploy-clone.sh          клонировать шаблон и запустит
 params.env.example       все параметры (копия -> params.env)
 config.yaml              конфигурация mosdns v5
 mosdns/                  файлы, которые попадают в /etc/mosdns на VM
-  conf.d/                forward-local, forward-foreign, forward-ad (условная пересылка), политика AAAA
-  hosts-home.txt         локальные имена (wb, ha, ...)
+  conf.d/                forward-local, forward-router (PTR роутера), forward-foreign, forward-ad, политика AAAA
+  hosts-home.txt         общие локальные имена (wb, ha, ...)
+  hosts-override.txt     локальные переопределения доменов (Split-Horizon) до блокировки
+  local-records.txt      произвольные локальные DNS-записи (TXT/SRV/MX/CNAME и др.)
+  generated/             hosts-node.txt (dns.home.arpa/dns.lan узла), local-names.txt и PTR
   ad-zones.txt           зоны условной пересылки на AD DNS (пусто = выключено)
   allow-domains.txt      белый список (Aqara, Xiaomi, Tuya, Apple, WB, NTP)
   force-block.txt        домены, которые блокируются всегда
@@ -182,8 +185,9 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
    | `VMID` | свободный номер для шаблона (по умолчанию 9053) |
    | `VM_IP`, `VM_CIDR`, `GATEWAY` | адрес, маска и шлюз VM (по умолчанию `10.10.10.53/24`, `10.10.10.1`) |
    | `VM_NAMESERVER`, `SEARCH_DOMAIN` | резолвер самой VM и поисковые домены. Cloud-init записывает их в `/etc/resolv.conf` до установки пакетов |
-   | `LOCAL_DNS` | DNS вашего провайдера и/или `77.88.8.8 77.88.8.1` — локальные резолверы для российских доменов |
+   | `LOCAL_DNS`, `ROUTER_DNS` | DNS провайдера/роутера для RU и (отдельно при желании) резолвер частных PTR-промахов в `forward-router.yaml` |
    | `PTR_NETS` | сети, обратные запросы которых отвечает mosdns |
+   | `INSTALL_MCP`, `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL` | опциональная установка `mosdns-mcp` при первом запуске (`mosdns-mcp-install`) |
 
    Также заполните `mosdns/hosts-home.txt` (раскомментируйте хабы Aqara и впишите их адреса).
    Укажите разрешённые клиентские подсети в `mosdns/lan-clients.txt`. Начальный список включает стандартные частные
@@ -237,7 +241,7 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
 - option 15 (domain name) / search domain: `home.arpa`.
 
 Запасной DNS в option 6 лучше не добавлять, пока не поднят второй mosdns: клиенты будут обращаться к нему вперемешку с основным, и
-блокировки/локальные имена станут работать нестабильно. Если нужна отказоустойчивость — разверните вторую VM (`--vmid 154 --ip 10.10.10.54`) и укажите оба адреса.
+блокировки/локальные имена станут работать нестабильно. Если нужна отказоустойчивость — разверните вторую VM (`--vmid 154 --ip 10.10.10.54`) и укажите оба адреса. Собственное имя и адрес узла (`dns.home.arpa`/`dns.lan`) хранятся в `/etc/mosdns/generated/hosts-node.txt`, поэтому общий `hosts-home.txt` синхронизируется между узлами пары HA без конфликта их адресов, а обновлять пару можно одним запуском `Install-MosdnsPve.ps1 -Mode Upgrade -TargetHost ...` (ведомый узел -> основной).
 
 **Home Assistant и Wiren Board можно оставить на прямых адресах.** Интеграции и MQTT продолжают ходить по IP
 (`10.10.10.2:1883`); DNS-имена `wb.home.arpa`, `ha.home.arpa` нужны людям, дашбордам и скриптам. Даже при остановке mosdns
@@ -272,7 +276,7 @@ nslookup wb.home.arpa 10.10.10.53
 ```
 
 Имя в PTR-ответе — первое имя для IP из `hosts-home.txt` (для `10.10.10.3` это `ha.home.arpa`).
-При создании VM или LXC генератор записывает адрес гостя в `dns.home.arpa`, в том числе при использовании своего `hosts-home.txt`. Установщик Windows проверяет эту запись и внешний домен по UDP и TCP до включения автозапуска. После обновления он проверяет обычные UDP- и TCP-слушатели из конфигурации гостя и её файлов `include`. Если в плагине `hosts_local` задана точная запись `dns.home.arpa` с IPv4, проверка требует соответствующий набор A-записей от слушателей с `entry: main`. Другие цепочки проверяются запросом к `probe.home.arpa`.
+При создании VM или LXC генератор записывает адрес гостя в `dns.home.arpa` в `/etc/mosdns/generated/hosts-node.txt` (оставляя `hosts-home.txt` общим для пары HA). Установщик Windows проверяет эту запись и внешний домен по UDP и TCP до включения автозапуска. После обновления он проверяет обычные UDP- и TCP-слушатели из конфигурации гостя и её файлов `include`. Если в плагине `hosts_local` задана точная запись `dns.home.arpa` с IPv4, проверка требует соответствующий набор A-записей от слушателей с `entry: main`. Другие цепочки проверяются запросом к `probe.home.arpa`.
 
 На самой VM:
 
@@ -298,9 +302,10 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
 | Сбросить кеш | `mosdns-ctl flush` (`cache_main` и `cache_servfail`) |
 | Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists` со случайным для узла сдвигом `MOSDNS_CRON_JITTER_SEC`, журнал `logread \| grep mosdns-update-lists`) |
-| Добавить свой allow/block/RU | `/etc/mosdns/extra-allow.txt`, `/etc/mosdns/extra-block.txt`, `/etc/mosdns/extra-ru.txt`, затем `mosdns-ctl reload` |
+| Добавить свой allow/block/RU или Split-Horizon | `/etc/mosdns/extra-allow.txt`, `extra-block.txt`, `extra-ru.txt`, `hosts-override.txt`, `local-records.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |
-| Сменить локальные резолверы | `/etc/mosdns/conf.d/forward-local.yaml`, затем `mosdns-ctl reload` |
+| Сменить локальные или PTR-резолверы | `/etc/mosdns/conf.d/forward-local.yaml` или `forward-router.yaml`, затем `mosdns-ctl reload` |
+| Поставить или обновить MCP-сервер | `mosdns-mcp-install` (или `INSTALL_MCP=yes` в `params.env`, либо `mosdns-upgrade --with-mcp`) |
 
 Команды `aaaa`, `lan` и `querylog` восстанавливают затронутые файлы, если проверка конфигурации,
 перезапуск или контрольный запрос завершаются ошибкой. Если процесс был принудительно завершён, OpenRC восстанавливает файлы перед повторным запуском службы. На работающем госте `mosdns-ctl recover` завершает откат сразу. Если перезапуск уже начался, команда также перезапускает службу с прежними файлами и сохраняет снимок до успешной проверки DNS. Для ручных правок сохраняйте копию файлов перед редактированием.
