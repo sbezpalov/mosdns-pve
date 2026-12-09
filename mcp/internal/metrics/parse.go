@@ -30,17 +30,20 @@ type Upstream struct {
 
 // Summary — сжатый снимок, который отдаёт инструмент статистики.
 type Summary struct {
-	Queries        float64    `json:"queries"`
-	QueryErrors    float64    `json:"query_errors"`
-	CacheQueries   float64    `json:"cache_queries"`
-	CacheHits      float64    `json:"cache_hits"`
-	CacheLazyHits  float64    `json:"cache_lazy_hits"`
-	CacheSize      float64    `json:"cache_size"`
-	CacheHitRatio  float64    `json:"cache_hit_ratio"`
-	Upstreams      []Upstream `json:"upstreams"`
-	MainLatencyMs  float64    `json:"main_latency_ms"`
-	MainLatencyN   float64    `json:"main_latency_samples"`
-	PresentMetrics int        `json:"present_metrics"`
+	Queries              float64    `json:"queries"`
+	QueryErrors          float64    `json:"query_errors"`
+	CacheQueries         float64    `json:"cache_queries"`
+	CacheHits            float64    `json:"cache_hits"`
+	CacheLazyHits        float64    `json:"cache_lazy_hits"`
+	CacheSize            float64    `json:"cache_size"`
+	CacheHitRatio        float64    `json:"cache_hit_ratio"`
+	ServfailCacheQueries float64    `json:"servfail_cache_queries,omitempty"`
+	ServfailCacheHits    float64    `json:"servfail_cache_hits,omitempty"`
+	ServfailCacheSize    float64    `json:"servfail_cache_size,omitempty"`
+	Upstreams            []Upstream `json:"upstreams"`
+	MainLatencyMs        float64    `json:"main_latency_ms"`
+	MainLatencyN         float64    `json:"main_latency_samples"`
+	PresentMetrics       int        `json:"present_metrics"`
 }
 
 // Parse читает формат Prometheus text exposition (ряды и комментарии #).
@@ -225,10 +228,14 @@ func Summarize(samples []Sample) Summary {
 		case "mosdns_cache_query_total":
 			if cacheTag(sample) {
 				sum.CacheQueries += sample.Value
+			} else if sample.Labels["tag"] == "cache_servfail" {
+				sum.ServfailCacheQueries += sample.Value
 			}
 		case "mosdns_cache_hit_total":
 			if cacheTag(sample) {
 				sum.CacheHits += sample.Value
+			} else if sample.Labels["tag"] == "cache_servfail" {
+				sum.ServfailCacheHits += sample.Value
 			}
 		case "mosdns_cache_lazy_hit_total":
 			if cacheTag(sample) {
@@ -238,6 +245,8 @@ func Summarize(samples []Sample) Summary {
 			if cacheTag(sample) {
 				sum.CacheSize = sample.Value
 				cacheSizeFound = true
+			} else if sample.Labels["tag"] == "cache_servfail" {
+				sum.ServfailCacheSize = sample.Value
 			}
 		case "mosdns_forward_query_total":
 			key := upstreamKey(sample)

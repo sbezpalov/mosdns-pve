@@ -95,7 +95,8 @@ jobs:
             mkdir -p "$pkg/openrc" "$pkg/scripts"
             (
               cd "$root/mcp"
-              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' \
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+                -ldflags="-s -w -X github.com/sbezpalov/mosdns-pve/mcp/internal/tools.Version=${ver}" \
                 -o "$pkg/mosdns-mcp" ./cmd/mosdns-mcp
             )
             cp LICENSE mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"

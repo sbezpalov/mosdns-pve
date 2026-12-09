@@ -36,13 +36,16 @@ func main() {
 
 func run(logger *slog.Logger) error {
 	switch {
+	case len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version"):
+		fmt.Printf("mosdns-mcp %s\n", tools.Version)
+		return nil
 	case len(os.Args) == 2 && os.Args[1] == "fingerprint":
 		return fmt.Errorf("использование: mosdns-mcp fingerprint <файл-сертификата.pem>")
 	case len(os.Args) >= 2 && os.Args[1] == "fingerprint":
 		return fingerprint(os.Args[2:])
 	case len(os.Args) == 1 || (len(os.Args) == 2 && os.Args[1] == "serve"):
 	default:
-		return fmt.Errorf("использование: mosdns-mcp [serve] | mosdns-mcp fingerprint <файл-сертификата.pem>")
+		return fmt.Errorf("использование: mosdns-mcp [serve] | mosdns-mcp fingerprint <файл-сертификата.pem> | mosdns-mcp version")
 	}
 	cfg, err := config.FromEnv(os.Getenv)
 	if err != nil {
@@ -89,6 +92,7 @@ func run(logger *slog.Logger) error {
 		API:             &mosdnsapi.Client{BaseURL: cfg.APIURL, ReadyFor: 10 * time.Second},
 		Check:           command,
 		Reloader:        command,
+		Recoverer:       command.Recover,
 		ServiceStatus:   command.Status,
 	}
 	server := tools.NewServer(service)

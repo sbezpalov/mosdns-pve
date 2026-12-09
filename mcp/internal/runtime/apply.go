@@ -261,6 +261,7 @@ func Editable() []string {
 		"local-zones.txt",
 		"ad-zones.txt",
 		"allow-domains.txt",
+		"extra-allow.txt",
 		"force-block.txt",
 		"extra-block.txt",
 		"extra-ru.txt",

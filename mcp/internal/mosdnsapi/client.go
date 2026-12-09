@@ -134,3 +134,43 @@ func (c *Client) Ready(ctx context.Context) error {
 	}
 	return fmt.Errorf("API mosdns не подтвердил /metrics: %w", last)
 }
+
+// FlushCache сбрасывает cache_main (обязательно) и cache_servfail (по возможности) на loopback API.
+func (c *Client) FlushCache(ctx context.Context) error {
+	if c == nil || c.BaseURL == "" {
+		return fmt.Errorf("адрес API mosdns не задан")
+	}
+	base, err := ParseBase(c.BaseURL)
+	if err != nil {
+		return err
+	}
+	if err := c.getOK(ctx, base+"/plugins/cache_main/flush", false); err != nil {
+		return err
+	}
+	_ = c.getOK(ctx, base+"/plugins/cache_servfail/flush", true)
+	return nil
+}
+
+func (c *Client) getOK(ctx context.Context, target string, allowNotFound bool) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	client := c.HTTP
+	if client == nil {
+		client = defaultMetricsClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", target, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusNotFound && allowNotFound {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s вернул %s", target, resp.Status)
+	}
+	return nil
+}

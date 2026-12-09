@@ -69,6 +69,28 @@ func IPv4(raw string) (string, error) {
 	return v4.String(), nil
 }
 
+// IPAddr проверяет IPv4 или IPv6 адрес для записи hosts и PTR.
+func IPAddr(raw string) (string, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.Contains(trimmed, "%") {
+		return "", false, fmt.Errorf("адрес %q не должен содержать зону интерфейса", raw)
+	}
+	ip := net.ParseIP(trimmed)
+	if ip == nil {
+		return "", false, fmt.Errorf("нужен адрес IPv4 или IPv6, получено %q", raw)
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4.Equal(net.IPv4zero) || v4.Equal(net.IPv4bcast) {
+			return "", false, fmt.Errorf("адрес %s для записи hosts не подходит", v4)
+		}
+		return v4.String(), false, nil
+	}
+	if ip.Equal(net.IPv6unspecified) {
+		return "", false, fmt.Errorf("адрес %s для записи hosts не подходит", ip)
+	}
+	return ip.String(), true, nil
+}
+
 // CIDRv4 проверяет сеть для ptr-nets.txt.
 func CIDRv4(raw string) (string, error) {
 	_, network, err := net.ParseCIDR(strings.TrimSpace(raw))

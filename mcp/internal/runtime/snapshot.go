@@ -135,8 +135,17 @@ func RestoreLastGood(dir string) (bool, error) {
 
 // LastGoodBackups проверяет снимок и возвращает пути копий, не меняя файлы конфигурации.
 func LastGoodBackups(dir string) (map[string]string, error) {
+	return LastGoodBackupsAt(dir, false)
+}
+
+// LastGoodBackupsAt проверяет текущий (previous=false) или предыдущий (previous=true) снимок.
+func LastGoodBackupsAt(dir string, previous bool) (map[string]string, error) {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
-	for _, name := range []string{lastGoodName, lastGoodName + ".previous", "last-good", "last-good.previous"} {
+	names := []string{lastGoodName, lastGoodName + ".previous", "last-good", "last-good.previous"}
+	if previous {
+		names = []string{lastGoodName + ".previous", "last-good.previous"}
+	}
+	for _, name := range names {
 		snapshot := filepath.Join(backupRoot, name)
 		info, err := os.Lstat(snapshot)
 		if os.IsNotExist(err) {

@@ -10,11 +10,11 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
-const version = "0.2.0"
+var Version = "0.2.0"
 
 // NewServer регистрирует инструменты. Проверка JSON Schema выполняется SDK до обработчика.
 func NewServer(service *Service) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "mosdns-mcp", Version: version}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "mosdns-mcp", Version: Version}, &mcp.ServerOptions{
 		Instructions: "Сервер правит файлы mosdns на этой машине и читает API 127.0.0.1:9099. " +
 			"API mosdns без авторизации и не меняет конфигурацию. " +
 			"Инструменты записи требуют confirm=true; dry_run=true показывает план и ничего не пишет. " +
@@ -32,8 +32,16 @@ func NewServer(service *Service) *mcp.Server {
 	add(server, mcp.Tool{Name: "mosdns_show_forward_zones", Title: "Зоны условной пересылки", Description: "Показывает суффиксы ad-zones.txt и upstream группы ad, на которые пересылаются эти зоны (например, домен Active Directory).", Annotations: readOnly()}, service.showForwardZones)
 	add(server, mcp.Tool{Name: "mosdns_set_forward_zone", Title: "Изменить зону пересылки", Description: "Добавляет или удаляет суффикс в ad-zones.txt: прямые зоны (corp.example) и обратные (50.16.172.in-addr.arpa). Upstream группы ad правится mosdns_set_upstream.", Annotations: destructive()}, service.setForwardZone, "action", []any{"add", "delete"})
 	add(server, mcp.Tool{Name: "mosdns_set_upstream", Title: "Изменить upstream", Description: "Добавляет, заменяет или удаляет адрес в группе local (резолверы РФ), doh, dot или ad (условная пересылка зон).", Annotations: destructive()}, service.setUpstream, "group", []any{"local", "doh", "dot", "ad"}, "action", []any{"add", "update", "delete"})
-	add(server, mcp.Tool{Name: "mosdns_list_rules", Title: "Список доменов", Description: "Возвращает домены одного редактируемого списка: allow, force_block, extra_block или extra_ru.", Annotations: readOnly()}, service.listRules, "list", []any{"allow", "force_block", "extra_block", "extra_ru"})
-	add(server, mcp.Tool{Name: "mosdns_set_rule", Title: "Изменить домен в списке", Description: "Добавляет или удаляет домен в allow, force_block, extra_block или extra_ru. Списки lists/ этот инструмент не трогает.", Annotations: destructive()}, service.setRule, "list", []any{"allow", "force_block", "extra_block", "extra_ru"}, "action", []any{"add", "remove"})
+	add(server, mcp.Tool{Name: "mosdns_list_rules", Title: "Список доменов", Description: "Возвращает домены одного редактируемого списка: allow, extra_allow, force_block, extra_block или extra_ru.", Annotations: readOnly()}, service.listRules, "list", []any{"allow", "extra_allow", "force_block", "extra_block", "extra_ru"})
+	add(server, mcp.Tool{Name: "mosdns_set_rule", Title: "Изменить домен в списке", Description: "Добавляет или удаляет домен в allow, extra_allow, force_block, extra_block или extra_ru. Списки lists/ этот инструмент не трогает.", Annotations: destructive()}, service.setRule, "list", []any{"allow", "extra_allow", "force_block", "extra_block", "extra_ru"}, "action", []any{"add", "remove"})
+	add(server, mcp.Tool{Name: "mosdns_explain", Title: "Диагностика маршрута домена/IP", Description: "Офлайн-трассировка запроса через цепочку main (локальная зона, PTR, AD, белый и чёрные списки, RU/foreign) без включения querylog и чтения истории клиентов.", Annotations: readOnly()}, service.explain)
+	add(server, mcp.Tool{Name: "mosdns_flush_cache", Title: "Сбросить кеш DNS", Description: "Сбрасывает cache_main и cache_servfail через loopback API 127.0.0.1:9099 без перезапуска службы.", Annotations: destructive()}, service.flushCache)
+	add(server, mcp.Tool{Name: "mosdns_rollback", Title: "Откат к рабочему снимку", Description: "Сверяет или восстанавливает конфигурацию из снимка last-good.v1 (или previous) через check и опциональный reload.", Annotations: destructive()}, service.rollback)
+	add(server, mcp.Tool{Name: "mosdns_recover", Title: "Завершить прерванный откат", Description: "Запускает mosdns-ctl recover для восстановления конфигурации после прерванной транзакции.", Annotations: destructive()}, service.recover)
+	add(server, mcp.Tool{Name: "mosdns_apply_batch", Title: "Пакетное изменение конфигурации", Description: "Атомарно применяет пакет правок hosts, rules, ptr_nets и forward_zones за один check и один reload.", Annotations: destructive()}, service.applyBatch)
+	add(server, mcp.Tool{Name: "mosdns_set_policy", Title: "Политика AAAA и зоны .lan", Description: "Переключает политику AAAA (block/pass) и/или зону .lan (on/off) с проверкой и пересборкой PTR.", Annotations: destructive()}, service.setPolicy, "aaaa", []any{"", "block", "pass"}, "lan", []any{"", "on", "off"})
+	add(server, mcp.Tool{Name: "mosdns_export_profile", Title: "Экспорт профиля HA", Description: "Выгружает общий переносимый профиль правил, хостов и маршрутов (без dns.home.arpa и listen/api.http) с SHA-256 отпечатком для сверки и синхронизации пары узлов.", Annotations: readOnly()}, service.exportProfile)
+	add(server, mcp.Tool{Name: "mosdns_import_profile", Title: "Импорт профиля HA", Description: "Применяет экспортированный профиль на узел, сохраняя его собственные dns.home.arpa, dns.lan и listen/api.http, за одну атомарную транзакцию.", Annotations: destructive()}, service.importProfile)
 	add(server, mcp.Tool{Name: "mosdns_reload", Title: "Перезагрузить mosdns", Description: "Запускает mosdns-ctl check, затем mosdns-ctl reload (OpenRC restart) и проверяет GET /metrics. При ошибке возвращает файлы из копии и повторяет reload.", Annotations: destructive()}, service.reload)
 	return server
 }
@@ -61,7 +69,7 @@ func (s *Service) showHosts(ctx context.Context, _ *mcp.CallToolRequest, _ struc
 type setHostIn struct {
 	Action  string `json:"action" jsonschema:"add, update или delete"`
 	Name    string `json:"name" jsonschema:"полное имя, например wb.home.arpa"`
-	IP      string `json:"ip,omitempty" jsonschema:"IPv4; обязателен для add и update"`
+	IP      string `json:"ip,omitempty" jsonschema:"IPv4 или IPv6; обязателен для add и update"`
 	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"показать план и не записывать файлы"`
 	Confirm bool   `json:"confirm,omitempty" jsonschema:"явное подтверждение записи"`
 	Reload  bool   `json:"reload,omitempty" jsonschema:"после успешной проверки перезагрузить службу"`
@@ -172,6 +180,97 @@ type reloadIn struct {
 
 func (s *Service) reload(ctx context.Context, _ *mcp.CallToolRequest, in reloadIn) (*mcp.CallToolResult, ChangeResult, error) {
 	out, err := s.Reload(ctx, in.DryRun, in.Confirm)
+	return nil, out, err
+}
+
+type explainIn struct {
+	Target string `json:"target" jsonschema:"доменное имя или IP-адрес (для PTR)"`
+	QType  string `json:"qtype,omitempty" jsonschema:"необязательный тип запроса: A, AAAA, PTR, SRV, TXT, HTTPS"`
+	RespIP string `json:"resp_ip,omitempty" jsonschema:"необязательный IP ответа для проверки geoip-ru/bogus-ips/threat-ips"`
+}
+
+func (s *Service) explain(ctx context.Context, _ *mcp.CallToolRequest, in explainIn) (*mcp.CallToolResult, ExplainView, error) {
+	out, err := s.Explain(ctx, in.Target, in.QType, in.RespIP)
+	return nil, out, err
+}
+
+type flushCacheIn struct {
+	Confirm bool `json:"confirm,omitempty" jsonschema:"явное подтверждение сброса кеша"`
+}
+
+func (s *Service) flushCache(ctx context.Context, _ *mcp.CallToolRequest, in flushCacheIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.FlushCache(ctx, in.Confirm)
+	return nil, out, err
+}
+
+type rollbackIn struct {
+	Previous bool `json:"previous,omitempty" jsonschema:"откатить к last-good.v1.previous вместо текущего last-good.v1"`
+	DryRun   bool `json:"dry_run,omitempty" jsonschema:"показать план и не записывать файлы"`
+	Confirm  bool `json:"confirm,omitempty" jsonschema:"явное подтверждение отката"`
+	Reload   bool `json:"reload,omitempty" jsonschema:"после успешной проверки перезагрузить службу"`
+}
+
+func (s *Service) rollback(ctx context.Context, _ *mcp.CallToolRequest, in rollbackIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.Rollback(ctx, in.Previous, in.DryRun, in.Confirm, in.Reload)
+	return nil, out, err
+}
+
+type recoverIn struct {
+	Confirm bool `json:"confirm,omitempty" jsonschema:"явное подтверждение восстановления"`
+}
+
+func (s *Service) recover(ctx context.Context, _ *mcp.CallToolRequest, in recoverIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.Recover(ctx, in.Confirm)
+	return nil, out, err
+}
+
+type applyBatchIn struct {
+	Hosts        []BatchHostItem        `json:"hosts,omitempty" jsonschema:"список изменений локальных имён"`
+	Rules        []BatchRuleItem        `json:"rules,omitempty" jsonschema:"список изменений доменов в allow/extra_allow/force_block/extra_block/extra_ru"`
+	PTRNets      []BatchPTRNetItem      `json:"ptr_nets,omitempty" jsonschema:"список изменений ptr-nets.txt"`
+	ForwardZones []BatchForwardZoneItem `json:"forward_zones,omitempty" jsonschema:"список изменений ad-zones.txt"`
+	DryRun       bool                   `json:"dry_run,omitempty" jsonschema:"показать план и не записывать файлы"`
+	Confirm      bool                   `json:"confirm,omitempty" jsonschema:"явное подтверждение записи"`
+	Reload       bool                   `json:"reload,omitempty" jsonschema:"после успешной проверки перезагрузить службу"`
+}
+
+func (s *Service) applyBatch(ctx context.Context, _ *mcp.CallToolRequest, in applyBatchIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.ApplyBatch(ctx, BatchSpec{
+		Hosts:        in.Hosts,
+		Rules:        in.Rules,
+		PTRNets:      in.PTRNets,
+		ForwardZones: in.ForwardZones,
+	}, in.DryRun, in.Confirm, in.Reload)
+	return nil, out, err
+}
+
+type setPolicyIn struct {
+	AAAA    string `json:"aaaa,omitempty" jsonschema:"политика AAAA: block или pass (пусто = не менять)"`
+	LAN     string `json:"lan,omitempty" jsonschema:"зона .lan: on или off (пусто = не менять)"`
+	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"показать план и не записывать файлы"`
+	Confirm bool   `json:"confirm,omitempty" jsonschema:"явное подтверждение записи"`
+	Reload  bool   `json:"reload,omitempty" jsonschema:"после успешной проверки перезагрузить службу"`
+}
+
+func (s *Service) setPolicy(ctx context.Context, _ *mcp.CallToolRequest, in setPolicyIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.SetPolicy(ctx, in.AAAA, in.LAN, in.DryRun, in.Confirm, in.Reload)
+	return nil, out, err
+}
+
+func (s *Service) exportProfile(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, HAProfile, error) {
+	out, err := s.ExportProfile(ctx)
+	return nil, out, err
+}
+
+type importProfileIn struct {
+	Profile HAProfile `json:"profile" jsonschema:"профиль, полученный из mosdns_export_profile"`
+	DryRun  bool      `json:"dry_run,omitempty" jsonschema:"показать план и не записывать файлы"`
+	Confirm bool      `json:"confirm,omitempty" jsonschema:"явное подтверждение записи"`
+	Reload  bool      `json:"reload,omitempty" jsonschema:"после успешной проверки перезагрузить службу"`
+}
+
+func (s *Service) importProfile(ctx context.Context, _ *mcp.CallToolRequest, in importProfileIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.ImportProfile(ctx, in.Profile, in.DryRun, in.Confirm, in.Reload)
 	return nil, out, err
 }
 

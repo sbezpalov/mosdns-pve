@@ -373,3 +373,59 @@ func TestAtomicOperationsRejectDirectories(t *testing.T) {
 		t.Fatal("CopyAtomic принял каталог")
 	}
 }
+
+func TestWave1StoreIPv6ExtraAllowLANAndADConcurrent(t *testing.T) {
+	// 1. Сохранение IPv6 при обновлении IPv4 и генерация .ip6.arpa PTR.
+	hosts := "cam.home.arpa 10.10.10.30 fd00::30 # camera\n"
+	parsed := ParseHosts(hosts)
+	if len(parsed) != 1 || len(parsed[0].IPs) != 1 || len(parsed[0].IPv6s) != 1 || parsed[0].IPv6s[0] != "fd00::30" {
+		t.Fatalf("ParseHosts ipv6: %+v", parsed)
+	}
+	updated, err := MutateHosts(hosts, "update", "cam.home.arpa", "10.10.10.31", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(updated, "10.10.10.31") || !strings.Contains(updated, "fd00::30") {
+		t.Fatalf("IPv6 потерян при update IPv4:\n%s", updated)
+	}
+	ptrOut := GeneratePTR(updated)
+	if !strings.Contains(ptrOut, "31.10.10.10.in-addr.arpa. 300 IN PTR cam.home.arpa.") {
+		t.Fatalf("нет IPv4 PTR:\n%s", ptrOut)
+	}
+	if !strings.Contains(ptrOut, "0.3.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR cam.home.arpa.") {
+		t.Fatalf("нет IPv6 PTR:\n%s", ptrOut)
+	}
+
+	// 2. extra_allow rule path.
+	rel, err := RulePath(RuleExtraAllow)
+	if err != nil || rel != "extra-allow.txt" {
+		t.Fatalf("RulePath(extra_allow): %q %v", rel, err)
+	}
+
+	// 3. SwitchLANMarkers.
+	lanOff := SwitchLANMarkers("home.arpa\nwb.lan 10.10.10.2 #lan\n#lan: ha.lan 10.10.10.3\n", false)
+	if !strings.Contains(lanOff, "#lan: wb.lan 10.10.10.2") {
+		t.Fatalf("SwitchLANMarkers(false):\n%s", lanOff)
+	}
+	lanOn := SwitchLANMarkers(lanOff, true)
+	if strings.Contains(lanOn, "#lan:") || !strings.Contains(lanOn, "wb.lan 10.10.10.2 #lan") || !strings.Contains(lanOn, "ha.lan 10.10.10.3 #lan") {
+		t.Fatalf("SwitchLANMarkers(true):\n%s", lanOn)
+	}
+
+	// 4. forward_ad concurrent: 2 при >= 2 upstream.
+	const oneAD = `plugins:
+  - tag: forward_ad
+    type: forward
+    args:
+      upstreams:
+        - tag: ad_1
+          addr: 172.16.50.1
+`
+	twoAD, err := MutateUpstream([]byte(oneAD), "ad", "add", "ad_2", "172.16.50.2", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(twoAD), "concurrent: 2") {
+		t.Fatalf("не выставлен concurrent: 2 для 2 ad upstream:\n%s", twoAD)
+	}
+}
