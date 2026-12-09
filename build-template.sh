@@ -39,7 +39,6 @@ load_params
 validate_params
 [[ $ALPINE_BRANCH == latest-stable || $ALPINE_BRANCH =~ ^v[0-9]+\.[0-9]+$ ]] \
   || fail "ALPINE_BRANCH должен быть latest-stable или vX.Y"
-[ "$ALPINE_ARCH" = x86_64 ] || fail "для шаблона PVE поддерживается ALPINE_ARCH=x86_64"
 [[ $DISK_SIZE =~ ^[1-9][0-9]*[KMGT]$ ]] || fail "DISK_SIZE должен быть размером в формате 2G"
 [ -n "$WORKDIR" ] || fail "WORKDIR должен указывать каталог кэша"
 if [[ $WORKDIR != /* ]]; then
@@ -135,7 +134,9 @@ else
 fi
 
 # ---------------------------------------------------------------- создание VM
-NET0="virtio,bridge=$BRIDGE,firewall=0"
+fw_flag=0
+[ "$PVE_FIREWALL" = yes ] && fw_flag=1
+NET0="virtio,bridge=$BRIDGE,firewall=$fw_flag"
 [ -z "$VLAN_TAG" ] || NET0="$NET0,tag=$VLAN_TAG"
 
 msg "создание VM $VMID ($TEMPLATE_NAME)"

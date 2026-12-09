@@ -45,11 +45,17 @@ param(
   [string[]]$TargetHost,
   [string]$KitArchive,
   [string]$KitSha256,
+  [string]$ParamsFile,
+  [ValidateSet('', 'yes', 'no')]
+  [string]$PveFirewall,
+  [string]$PveFirewallDnsCidrs,
+  [string]$PveFirewallAdminCidrs,
   [switch]$KeepConfig,
   [switch]$WithZabbix,
   [switch]$WithMcp,
   [switch]$NoRestart,
   [switch]$RemoteDryRun,
+  [switch]$CleanRemoteStaging,
   [switch]$Force,
   [switch]$DryRun
 )
@@ -237,35 +243,49 @@ function Read-ExampleDefault {
     MCP_VERSION          = 'latest'
     MCP_LISTEN           = '127.0.0.1:8765'
     MCP_ACL              = '127.0.0.1/32,::1/128'
+    PVE_FIREWALL         = 'no'
+    PVE_FIREWALL_DNS_CIDRS   = ''
+    PVE_FIREWALL_ADMIN_CIDRS = ''
+    PVE_FIREWALL_ZABBIX_CIDRS = ''
+    PVE_FIREWALL_MCP_CIDRS   = ''
   }
-  $path = Join-Path $script:RepoRoot 'params.env.example'
-  if (-not (Test-Path -LiteralPath $path)) { return $fallback }
+  $sources = New-Object System.Collections.Generic.List[string]
+  $examplePath = Join-Path $script:RepoRoot 'params.env.example'
+  if (Test-Path -LiteralPath $examplePath) { [void]$sources.Add($examplePath) }
+  if (-not [string]::IsNullOrWhiteSpace($ParamsFile)) {
+    if (-not (Test-Path -LiteralPath $ParamsFile -PathType Leaf)) {
+      throw "Файл параметров не найден: $ParamsFile"
+    }
+    [void]$sources.Add($ParamsFile)
+  }
   $utf8 = New-Object System.Text.UTF8Encoding $false
-  foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
-    $line = $raw.Trim()
-    if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
-    $eq = $line.IndexOf('=')
-    if ($eq -lt 1) { continue }
-    $key = $line.Substring(0, $eq).Trim()
-    if (-not $fallback.ContainsKey($key)) { continue }
-    $value = $line.Substring($eq + 1).Trim()
-    if ($value.Length -eq 0 -or $value.StartsWith('#')) {
-      $fallback[$key] = ''
-      continue
+  foreach ($path in $sources) {
+    foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
+      $line = $raw.Trim()
+      if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+      $eq = $line.IndexOf('=')
+      if ($eq -lt 1) { continue }
+      $key = $line.Substring(0, $eq).Trim()
+      if (-not $fallback.ContainsKey($key)) { continue }
+      $value = $line.Substring($eq + 1).Trim()
+      if ($value.Length -eq 0 -or $value.StartsWith('#')) {
+        $fallback[$key] = ''
+        continue
+      }
+      if ($value.StartsWith("'")) {
+        $end = $value.IndexOf("'", 1)
+        if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+        continue
+      }
+      if ($value.StartsWith('"')) {
+        $end = $value.IndexOf('"', 1)
+        if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+        continue
+      }
+      $hash = $value.IndexOf(' #')
+      if ($hash -ge 0) { $value = $value.Substring(0, $hash).Trim() }
+      $fallback[$key] = $value
     }
-    if ($value.StartsWith("'")) {
-      $end = $value.IndexOf("'", 1)
-      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
-      continue
-    }
-    if ($value.StartsWith('"')) {
-      $end = $value.IndexOf('"', 1)
-      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
-      continue
-    }
-    $hash = $value.IndexOf(' #')
-    if ($hash -ge 0) { $value = $value.Substring(0, $hash).Trim() }
-    $fallback[$key] = $value
   }
   return $fallback
 }
@@ -636,6 +656,34 @@ function Resolve-InstallerSetting {
     if ($trimmedAcl -in @('0.0.0.0/0', '::/0')) { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
     if ($trimmedAcl -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') { throw "MCP_ACL: недопустимый элемент $trimmedAcl." }
   }
+  $pveFirewall = if ($script:Bound.ContainsKey('PveFirewall') -and -not [string]::IsNullOrWhiteSpace($PveFirewall)) { $PveFirewall } else { [string]$defaults['PVE_FIREWALL'] }
+  if ([string]::IsNullOrWhiteSpace($pveFirewall)) { $pveFirewall = 'no' }
+  if ($pveFirewall -notin @('yes', 'no')) { throw 'PVE_FIREWALL должен быть yes или no.' }
+  $pveFirewallDnsCidrs = if ($script:Bound.ContainsKey('PveFirewallDnsCidrs')) { $PveFirewallDnsCidrs.Trim() } else { [string]$defaults['PVE_FIREWALL_DNS_CIDRS'] }
+  $pveFirewallAdminCidrs = if ($script:Bound.ContainsKey('PveFirewallAdminCidrs')) { $PveFirewallAdminCidrs.Trim() } else { [string]$defaults['PVE_FIREWALL_ADMIN_CIDRS'] }
+  $pveFirewallZabbixCidrs = [string]$defaults['PVE_FIREWALL_ZABBIX_CIDRS']
+  $pveFirewallMcpCidrs = [string]$defaults['PVE_FIREWALL_MCP_CIDRS']
+  foreach ($fwPair in @(
+      @('PVE_FIREWALL_DNS_CIDRS', $pveFirewallDnsCidrs),
+      @('PVE_FIREWALL_ADMIN_CIDRS', $pveFirewallAdminCidrs),
+      @('PVE_FIREWALL_ZABBIX_CIDRS', $pveFirewallZabbixCidrs),
+      @('PVE_FIREWALL_MCP_CIDRS', $pveFirewallMcpCidrs)
+    )) {
+    $fwName = $fwPair[0]; $fwVal = $fwPair[1]
+    if ([string]::IsNullOrWhiteSpace($fwVal)) { continue }
+    Assert-SafeToken -Name $fwName -Value $fwVal
+    if ($fwVal -match '#') { throw "$fwName не должен содержать #." }
+    foreach ($item in (($fwVal -replace ',', ' ') -split '\s+')) {
+      if ([string]::IsNullOrWhiteSpace($item)) { continue }
+      if ($item -in @('0.0.0.0/0', '::/0')) { throw "${fwName}: $item открывает доступ всем узлам." }
+      if (-not ((Test-IPv4Cidr $item) -or (Test-IPv4Address $item))) {
+        throw "$fwName содержит недопустимый IPv4/CIDR: $item"
+      }
+    }
+  }
+  if ($pveFirewall -eq 'yes' -and [string]::IsNullOrWhiteSpace($pveFirewallDnsCidrs) -and [string]::IsNullOrWhiteSpace($ptrNetsValue)) {
+    throw 'Для -PveFirewall yes укажите -PveFirewallDnsCidrs или -PtrNets.'
+  }
   $script:Cfg = @{
     Mode          = $modeValue
     PveHost       = $hostValue
@@ -681,6 +729,12 @@ function Resolve-InstallerSetting {
     McpVersion         = $mcpVersion
     McpListen          = $mcpListen
     McpAcl             = $mcpAcl
+    PveFirewall           = $pveFirewall
+    PveFirewallDnsCidrs   = $pveFirewallDnsCidrs
+    PveFirewallAdminCidrs = $pveFirewallAdminCidrs
+    PveFirewallZabbixCidrs = $pveFirewallZabbixCidrs
+    PveFirewallMcpCidrs   = $pveFirewallMcpCidrs
+    CleanRemoteStaging    = [bool]$CleanRemoteStaging
   }
   if ($script:Cfg['Hostname'] -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
     throw 'VM_HOSTNAME в params.env.example недопустим.'
@@ -872,8 +926,10 @@ function Get-OpenSshToolPath {
   # Штатный OpenSSH Windows парсит командную строку предсказуемо. MSYS-сборка из Git
   # (попадает в PATH раньше System32) ломает сложные кавычки в удалённой команде
   # («unterminated quoted string»), поэтому System32 предпочтителен.
-  $winTool = Join-Path $env:SystemRoot "System32\OpenSSH\$Name.exe"
-  if (Test-Path -LiteralPath $winTool -PathType Leaf) { return $winTool }
+  if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+    $winTool = Join-Path $env:SystemRoot "System32\OpenSSH\$Name.exe"
+    if (Test-Path -LiteralPath $winTool -PathType Leaf) { return $winTool }
+  }
   return (Get-Command $Name -ErrorAction Stop).Source
 }
 
@@ -1247,7 +1303,12 @@ function Write-ParamsFile {
     (Format-EnvLine 'INSTALL_MCP' $cfg['InstallMcp']),
     (Format-EnvLine 'MCP_VERSION' $cfg['McpVersion']),
     (Format-EnvLine 'MCP_LISTEN' $cfg['McpListen']),
-    (Format-EnvLine 'MCP_ACL' $cfg['McpAcl'])
+    (Format-EnvLine 'MCP_ACL' $cfg['McpAcl']),
+    (Format-EnvLine 'PVE_FIREWALL' $cfg['PveFirewall']),
+    (Format-EnvLine 'PVE_FIREWALL_DNS_CIDRS' $cfg['PveFirewallDnsCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_ADMIN_CIDRS' $cfg['PveFirewallAdminCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_ZABBIX_CIDRS' $cfg['PveFirewallZabbixCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_MCP_CIDRS' $cfg['PveFirewallMcpCidrs'])
   )
   $utf8 = New-Object System.Text.UTF8Encoding $false
   $text = ($lines -join "`n") + "`n"
@@ -1624,6 +1685,7 @@ function Invoke-LxcProvision {
     BRIDGE           = $cfg['Bridge']
     VLAN_TAG         = $cfg['Vlan']
     PARENT_NIC       = $cfg['ParentNic']
+    ALPINE_ARCH      = $cfg['AlpineArch']
     VM_IP            = $cfg['Ip']
     VM_CIDR          = $cfg['Cidr']
     GATEWAY          = $cfg['Gateway']
@@ -1639,9 +1701,21 @@ function Invoke-LxcProvision {
     ZABBIX_SERVER        = $cfg['ZabbixServer']
     ZABBIX_SERVER_ACTIVE = $cfg['ZabbixServerActive']
     ZABBIX_HOSTNAME      = $cfg['ZabbixHostname']
+    INSTALL_MCP          = $cfg['InstallMcp']
     MCP_VERSION          = $cfg['McpVersion']
     MCP_LISTEN           = $cfg['McpListen']
     MCP_ACL              = $cfg['McpAcl']
+    PTR_NETS             = $cfg['PtrNets']
+    LOCAL_DNS            = $cfg['LocalDns']
+    ROUTER_DNS           = $cfg['RouterDns']
+    BLOCK_AAAA           = $cfg['BlockAaaa']
+    ENABLE_LAN_ZONE      = $cfg['EnableLan']
+    HOSTS_FILE           = $cfg['HostsFile']
+    PVE_FIREWALL             = $cfg['PveFirewall']
+    PVE_FIREWALL_DNS_CIDRS   = $cfg['PveFirewallDnsCidrs']
+    PVE_FIREWALL_ADMIN_CIDRS = $cfg['PveFirewallAdminCidrs']
+    PVE_FIREWALL_ZABBIX_CIDRS = $cfg['PveFirewallZabbixCidrs']
+    PVE_FIREWALL_MCP_CIDRS   = $cfg['PveFirewallMcpCidrs']
   }
   Write-InstallerLine 'Запуск LXC: шаблон Alpine, pct create, установка mosdns. Это может занять несколько минут.'
   $raw = Invoke-NodeCommand -Body ($exports + "`nbash ./remote/lxc-deploy.sh") -WorkingDirectory $script:RemoteFinal -TimeoutSec 2400 -Live
@@ -2041,7 +2115,15 @@ function Invoke-Install {
     Invoke-NodeCommand -Body "pct set '$($cfg['Vmid'])' --onboot 1" | Out-Null
     Add-Check -Name 'Автозапуск LXC' -Value 'включён' -Status 'OK'
   }
-  Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
+  if ($cfg.ContainsKey('CleanRemoteStaging') -and $cfg['CleanRemoteStaging']) {
+    if ($script:RemoteFinal -match '^/root/mosdns-pve-install-[0-9]{14}-[0-9a-f]{32}$') {
+      Invoke-NodeCommand -Body "rm -rf -- '$($script:RemoteFinal)'" -TimeoutSec 15 -AllowFail | Out-Null
+      Add-Check -Name 'Временные файлы PVE' -Value 'очищены (-CleanRemoteStaging)' -Status 'OK'
+    }
+  }
+  else {
+    Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
+  }
 }
 
 $failed = $false

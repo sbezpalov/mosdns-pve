@@ -27,10 +27,18 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "tar exited with status $LASTEXITCODE" }
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 
+  $paramsFile = Join-Path $fixture 'custom.params.env'
+  Set-Content -LiteralPath $paramsFile -Value @(
+    'PVE_FIREWALL=yes',
+    'PVE_FIREWALL_DNS_CIDRS="10.20.0.0/24"',
+    'PVE_FIREWALL_ADMIN_CIDRS="10.20.0.10/32"',
+    'VM_HOSTNAME=mosdns-edge'
+  ) -Encoding Ascii
+
   $cases = @(
     @{ Mode = 'Vm'; PveHost = '10.0.0.2'; TemplateVmid = 9053; Vmid = 153; VmPublicKey = $publicKey },
     @{ Mode = 'Vm'; PveHost = '10.0.0.2'; TemplateVmid = 9053; Vmid = 153; VmPublicKey = $publicKey; InstallMcp = 'yes'; McpVersion = 'v0.2.0'; McpListen = '10.10.10.53:8765'; McpAcl = '10.10.10.0/24' },
-    @{ Mode = 'Lxc'; PveHost = '10.0.0.2'; Vmid = 154; VmPublicKey = $publicKey; Vlan = 10 },
+    @{ Mode = 'Lxc'; PveHost = '10.0.0.2'; Vmid = 154; VmPublicKey = $publicKey; Vlan = 10; ParamsFile = $paramsFile; PveFirewall = 'yes'; CleanRemoteStaging = $true },
     @{ Mode = 'Upgrade'; TargetHost = '10.10.10.53' },
     @{ Mode = 'Upgrade'; TargetHost = @('10.10.10.54', '10.10.10.53'); User = 'root'; KeepConfig = $true; WithZabbix = $true; WithMcp = $true; NoRestart = $true },
     @{ Mode = 'Upgrade'; TargetHost = '10.10.10.53'; KitArchive = $archive; KitSha256 = $hash }
@@ -46,6 +54,10 @@ try {
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on mismatched -KitSha256' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '0.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 0.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '0.0.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 0.0.0.0/0' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -ParamsFile (Join-Path $fixture 'missing.params.env')
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on missing -ParamsFile' }
 
   & {
     foreach ($name in @('Initialize-Transport', 'ConvertTo-CommandLine', 'Invoke-OpenSshProcess')) {

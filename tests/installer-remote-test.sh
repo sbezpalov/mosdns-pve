@@ -199,7 +199,7 @@ SH
 # --- lxc-deploy.sh: тип хранилища для корневого тома ---------------------------
 lxc_kit=$WORK/lxc-kit
 mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
-cp "$ROOT/lib/pve-storage.sh" "$ROOT/lib/pve-guest.sh" "$lxc_kit/lib/"
+cp "$ROOT/lib/pve-storage.sh" "$ROOT/lib/pve-guest.sh" "$ROOT/lib/pve-firewall.sh" "$lxc_kit/lib/"
 touch "$lxc_kit/vm-admin.pub"
 cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
 #!/bin/bash
@@ -312,7 +312,7 @@ lxc_storage_plan() (
           cached-large) awk 'BEGIN { for (i=0; i<5000; i++) printf "local:vztmpl/archive-%d.tar.xz 3.00MB\n", i }' ;;
           list-error) printf 'mock PVE: storage went offline\n' >&2; return 41 ;;
         esac ;;
-      "download local $lxc_alpine_template") printf 'download %s\n' "$3" >> "$lxc_template_calls" ;;
+      "download local $lxc_alpine_template"|download\ local\ alpine-*) printf 'download %s\n' "$3" >> "$lxc_template_calls" ;;
       *) return 99 ;;
     esac
   }
@@ -334,6 +334,8 @@ lxc_storage_plan() (
     VM_IP=192.0.2.53 VM_CIDR=24 GATEWAY=192.0.2.1 VM_HOSTNAME=mosdns \
     VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN="${MOCK_SEARCH_DOMAIN-home.arpa}" SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
+    ALPINE_ARCH="${MOCK_ALPINE_ARCH-}" PVE_FIREWALL="${MOCK_PVE_FIREWALL-no}" \
+    PVE_FIREWALL_DIR="${MOCK_PVE_FIREWALL_DIR-}" PVE_FIREWALL_DNS_CIDRS="${MOCK_PVE_FW_DNS-}" \
     bash "$lxc_script"
 )
 
@@ -1121,5 +1123,24 @@ chmod +x "$verify_bin/curl" "$verify_bin/rc-service"
 verify_fail=$(verify_guest)
 printf '%s\n' "$verify_fail" | grep -Fxq 'api=fail' || fail "guest-verify не сообщил api=fail"
 printf '%s\n' "$verify_fail" | grep -Fxq 'service=stopped' || fail "guest-verify не сообщил service=stopped"
+
+# W3-3: LXC aarch64, PVE_FIREWALL veth/macvlan конфликт и remote-upgrade.sh --dry-run
+if MOCK_PVE_FIREWALL=yes lxc_storage_plan ct-only 2 macvlan 2>/dev/null; then
+  fail "lxc-deploy допустил PVE_FIREWALL=yes в режиме macvlan"
+fi
+fw_lxc_dir=$WORK/lxc-fw
+lxc_out=$(MOCK_PVE_FIREWALL=yes MOCK_PVE_FIREWALL_DIR="$fw_lxc_dir" MOCK_PVE_FW_DNS="192.0.2.0/24" lxc_storage_plan ct-only 2 veth 2>&1) \
+  || fail "lxc-deploy отверг PVE_FIREWALL=yes в режиме veth: $lxc_out"
+grep -Fq 'firewall=1' "$lxc_kit/pct-create" || fail "lxc-deploy не включил firewall=1 в --net0"
+grep -Fxq 'policy_in: DROP' "$fw_lxc_dir/153.fw" || fail "lxc-deploy не записал $fw_lxc_dir/153.fw"
+
+lxc_arm_out=$(MOCK_ALPINE_ARCH=aarch64 lxc_storage_plan ct-only 1 veth catalog-fallback 2>&1) || true
+grep -Fq 'alpine-99.9-default_20261201_arm64.tar.xz' "$lxc_kit/template-catalog-fallback.calls" \
+  || fail "lxc-deploy для ALPINE_ARCH=aarch64 не выбрал arm64-шаблон: $lxc_arm_out"
+
+remote_dry=$(bash "$ROOT/remote-upgrade.sh" --host 10.10.10.54,10.10.10.53 --with-mcp --dry-run 2>&1) \
+  || fail "remote-upgrade --dry-run завершился ошибкой: $remote_dry"
+printf '%s\n' "$remote_dry" | grep -Fq '10.10.10.54 10.10.10.53' || fail "remote-upgrade --dry-run потерял список узлов"
+printf '%s\n' "$remote_dry" | grep -Fq 'with_mcp=1' || fail "remote-upgrade --dry-run потерял флаг --with-mcp"
 
 printf 'Проверка installer/remote пройдена.\n'

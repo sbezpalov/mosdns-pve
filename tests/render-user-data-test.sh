@@ -465,4 +465,42 @@ fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
   python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$mcp_snippet"
 fi
+
+# W3-3: aarch64 шаблон, профиль PVE Firewall и deploy-lxc.sh --dry-run
+cat > "$WORK/fw-params.env" <<'PARAMS'
+ALPINE_ARCH=aarch64
+PVE_FIREWALL=yes
+PVE_FIREWALL_DNS_CIDRS="10.10.10.0/24 192.168.10.0/24"
+PVE_FIREWALL_ADMIN_CIDRS="10.10.10.10/32"
+INSTALL_ZABBIX_AGENT=yes
+ZABBIX_SERVER=10.10.10.250
+INSTALL_MCP=yes
+MCP_LISTEN=10.10.10.53:8765
+MCP_ACL=10.10.10.15/32
+PARAMS
+: > "$MOCK_PVE_CALLS"
+"$ROOT/build-template.sh" --dry-run --params "$WORK/fw-params.env" --vmid 9054 --ssh-key-file "$WORK/key.pub" > "$WORK/tpl-arm64.log" 2>&1
+grep -Fq 'firewall=1' "$WORK/tpl-arm64.log" || fail "PVE_FIREWALL=yes не выставил firewall=1 в build-template"
+grep -Fq 'aarch64' "$WORK/tpl-arm64.log" || fail "ALPINE_ARCH=aarch64 не попал в план build-template"
+
+fw_dir=$WORK/pve-fw
+PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-clone.sh" --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" > "$WORK/clone-fw.log" 2>&1
+fw_file="$fw_dir/156.fw"
+[ -f "$fw_file" ] || fail "deploy-clone с PVE_FIREWALL=yes не создал $fw_file"
+grep -Fxq 'policy_in: DROP' "$fw_file" || fail "в $fw_file отсутствует policy_in: DROP"
+grep -Fq -- '-dport 53 -source 10.10.10.0/24' "$fw_file" || fail "нет правила DNS в $fw_file"
+grep -Fq -- '-dport 22 -source 10.10.10.10/32' "$fw_file" || fail "нет правила SSH в $fw_file"
+grep -Fq -- '-dport 10050 -source 10.10.10.250' "$fw_file" || fail "нет правила Zabbix в $fw_file"
+grep -Fq -- '-dport 8765 -source 10.10.10.15/32' "$fw_file" || fail "нет правила MCP в $fw_file"
+if grep -Fq -- '9099' "$fw_file"; then
+  fail "порт API 9099 не должен открываться в $fw_file"
+fi
+if PVE_FIREWALL=yes PVE_FIREWALL_DNS_CIDRS="0.0.0.0/0" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL принял небезопасный CIDR 0.0.0.0/0"
+fi
+PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --ssh-key-file "$WORK/key.pub" > "$WORK/lxc-dry.log" 2>&1
+grep -Fq '[dry-run] write' "$WORK/lxc-dry.log" || fail "deploy-lxc --dry-run не показал план firewall"
+if "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --parent-nic nic0 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "deploy-lxc разрешил несовместимую пару PVE_FIREWALL=yes + --parent-nic"
+fi
 printf 'Проверка cloud-init пройдена.\n'

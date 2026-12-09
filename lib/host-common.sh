@@ -91,6 +91,11 @@ load_params() {
     [MCP_VERSION]=latest
     [MCP_LISTEN]="127.0.0.1:8765"
     [MCP_ACL]="127.0.0.1/32,::1/128"
+    [PVE_FIREWALL]=no
+    [PVE_FIREWALL_DNS_CIDRS]=""
+    [PVE_FIREWALL_ADMIN_CIDRS]=""
+    [PVE_FIREWALL_ZABBIX_CIDRS]=""
+    [PVE_FIREWALL_MCP_CIDRS]=""
     # Ключи Docker читаются из того же params.env. Скрипты VM их не подставляют в user-data.
     [DOCKER_PARENT]=""
     [DOCKER_SUBNET]=""
@@ -174,6 +179,21 @@ validate_params() {
     [ -n "$d" ] || continue
     is_ipv4_cidr "$d" || fail "PTR_NETS: '$d' — ожидается CIDR IPv4"
   done
+  case "$ALPINE_ARCH" in
+    x86_64|aarch64) ;;
+    *) fail "ALPINE_ARCH должен быть x86_64 или aarch64" ;;
+  esac
+  case "$PVE_FIREWALL" in
+    yes|no) ;;
+    *) fail "PVE_FIREWALL должен быть yes или no" ;;
+  esac
+  validate_fw_cidrs PVE_FIREWALL_DNS_CIDRS "$PVE_FIREWALL_DNS_CIDRS"
+  validate_fw_cidrs PVE_FIREWALL_ADMIN_CIDRS "$PVE_FIREWALL_ADMIN_CIDRS"
+  validate_fw_cidrs PVE_FIREWALL_ZABBIX_CIDRS "$PVE_FIREWALL_ZABBIX_CIDRS"
+  validate_fw_cidrs PVE_FIREWALL_MCP_CIDRS "$PVE_FIREWALL_MCP_CIDRS"
+  if [ "$PVE_FIREWALL" = yes ] && [ -z "${PVE_FIREWALL_DNS_CIDRS:-}" ] && [ -z "${PTR_NETS:-}" ]; then
+    fail "для PVE_FIREWALL=yes задайте PVE_FIREWALL_DNS_CIDRS или PTR_NETS"
+  fi
   case "$DOCKER_NETWORK" in
     macvlan|bridge) ;;
     *) fail "DOCKER_NETWORK должен быть macvlan или bridge" ;;
@@ -238,6 +258,27 @@ validate_zabbix_servers() {
       0.0.0.0/0|::/0) fail "$name: $tok открывает доступ всем узлам" ;;
     esac
     [[ $tok =~ ^[A-Za-z0-9.:_/-]{1,253}$ ]] || fail "$name: недопустимый адрес '$tok'"
+  done
+}
+
+validate_fw_cidrs() {
+  local name=$1 raw=$2 cleaned tok
+  [ -n "$raw" ] || return 0
+  [[ $raw != *$'\n'* && $raw != *$'\r'* && $raw != *'#'* ]] \
+    || fail "$name должен быть в одной строке без #"
+  cleaned=${raw//,/ }
+  local -a items
+  IFS=$' \t' read -r -a items <<< "$cleaned"
+  for tok in "${items[@]}"; do
+    [ -n "$tok" ] || continue
+    case "$tok" in
+      0.0.0.0/0|::/0) fail "$name: $tok открывает доступ всем узлам" ;;
+    esac
+    if [[ $tok == */* ]]; then
+      is_ipv4_cidr "$tok" || fail "$name: '$tok' — ожидается IPv4 или CIDR IPv4"
+    else
+      is_ipv4 "$tok" || fail "$name: '$tok' — ожидается IPv4 или CIDR IPv4"
+    fi
   done
 }
 
@@ -319,7 +360,9 @@ parse_common_flag() {
     --nameserver) VM_NAMESERVER=$2 ;;
     --ssh-key-file) SSH_PUBKEY_FILE=$2 ;;
     --mosdns-version) MOSDNS_VERSION=$2 ;;
+    --alpine-arch) ALPINE_ARCH=$2 ;;
     --local-dns) LOCAL_DNS=$2 ;;
+    --router-dns) ROUTER_DNS=$2 ;;
     --block-aaaa) BLOCK_AAAA=$2 ;;
     --lan-zone) ENABLE_LAN_ZONE=$2 ;;
     --hosts-file) HOSTS_FILE=$2 ;;
@@ -327,6 +370,15 @@ parse_common_flag() {
     --zabbix-server) ZABBIX_SERVER=$2 ;;
     --zabbix-server-active) ZABBIX_SERVER_ACTIVE=$2 ;;
     --zabbix-hostname) ZABBIX_HOSTNAME=$2 ;;
+    --install-mcp) INSTALL_MCP=$2 ;;
+    --mcp-version) MCP_VERSION=$2 ;;
+    --mcp-listen) MCP_LISTEN=$2 ;;
+    --mcp-acl) MCP_ACL=$2 ;;
+    --pve-firewall) PVE_FIREWALL=$2 ;;
+    --pve-firewall-dns-cidrs) PVE_FIREWALL_DNS_CIDRS=$2 ;;
+    --pve-firewall-admin-cidrs) PVE_FIREWALL_ADMIN_CIDRS=$2 ;;
+    --pve-firewall-zabbix-cidrs) PVE_FIREWALL_ZABBIX_CIDRS=$2 ;;
+    --pve-firewall-mcp-cidrs) PVE_FIREWALL_MCP_CIDRS=$2 ;;
     *) return 1 ;;
   esac
 }
