@@ -278,6 +278,14 @@ if [ -f "$work/root/usr/local/sbin/mosdns-zabbix-install" ]; then
   msg "установка Zabbix Agent 2 в контейнер $CTID"
   pct exec "$CTID" -- /usr/local/sbin/mosdns-zabbix-install
 fi
+if [ -f "$work/root/usr/local/sbin/mosdns-mcp-install" ]; then
+  msg "установка mosdns-mcp в контейнер $CTID"
+  pct exec "$CTID" -- sh -c 'command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null'
+  pct exec "$CTID" -- /usr/local/sbin/mosdns-mcp-install \
+    --version "${MCP_VERSION:-latest}" \
+    --listen "${MCP_LISTEN:-127.0.0.1:8765}" \
+    --acl "${MCP_ACL:-127.0.0.1/32,::1/128}"
+fi
 
 printf 'result_net=%s\n' "$net_mode"
 printf 'result_ip=%s\n' "$VM_IP"

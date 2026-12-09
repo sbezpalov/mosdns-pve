@@ -10,6 +10,7 @@ sha256_want=${UPGRADE_SHA256:-}
 dry_run=${UPGRADE_DRY_RUN:-0}
 keep_config=${UPGRADE_KEEP_CONFIG:-0}
 with_zabbix=${UPGRADE_WITH_ZABBIX:-0}
+with_mcp=${UPGRADE_WITH_MCP:-0}
 no_restart=${UPGRADE_NO_RESTART:-0}
 
 die() {
@@ -26,10 +27,10 @@ need_cmd() {
 usage() {
   cat <<'USAGE'
 Использование:
-  guest-upgrade.sh [--archive PATH] [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--no-restart]
+  guest-upgrade.sh [--archive PATH] [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--with-mcp] [--no-restart]
 Переменные окружения:
   UPGRADE_ARCHIVE, UPGRADE_SHA256, UPGRADE_DRY_RUN=0|1, UPGRADE_KEEP_CONFIG=0|1,
-  UPGRADE_WITH_ZABBIX=0|1, UPGRADE_NO_RESTART=0|1
+  UPGRADE_WITH_ZABBIX=0|1, UPGRADE_WITH_MCP=0|1, UPGRADE_NO_RESTART=0|1
 USAGE
 }
 
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry_run=1; shift ;;
     --keep-config) keep_config=1; shift ;;
     --with-zabbix) with_zabbix=1; shift ;;
+    --with-mcp) with_mcp=1; shift ;;
     --no-restart) no_restart=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "неизвестный аргумент: $1" ;;
@@ -167,6 +169,7 @@ set -- --from "$KIT"
 [ "$dry_run" = "1" ] && set -- "$@" --dry-run
 [ "$keep_config" = "1" ] && set -- "$@" --keep-config
 [ "$with_zabbix" = "1" ] && set -- "$@" --with-zabbix
+[ "$with_mcp" = "1" ] && set -- "$@" --with-mcp
 [ "$no_restart" = "1" ] && set -- "$@" --no-restart
 
 MOSDNS_LIB="$KIT/vm/common.sh" sh "$KIT/vm/upgrade-kit.sh" "$@"

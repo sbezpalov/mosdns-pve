@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
@@ -30,6 +31,7 @@ const (
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
 type Service struct {
+	mu              sync.Mutex
 	Dir             string
 	MaintenanceLock string
 	PendingSnapshot string
@@ -37,6 +39,7 @@ type Service struct {
 	Check           runtime.Checker
 	Reloader        runtime.Reloader
 	Recoverer       func(context.Context) (string, error)
+	ListsUpdater    func(ctx context.Context, force, noRestart bool) (string, error)
 	ServiceStatus   func(context.Context) (string, error)
 }
 
@@ -820,6 +823,35 @@ func (s *Service) Recover(ctx context.Context, confirm bool) (ChangeResult, erro
 		msg = "восстановление завершено (mosdns-ctl recover)"
 	}
 	return ChangeResult{Applied: true, Reloaded: true, Message: msg}, nil
+}
+
+// UpdateLists запускает обновление списков (ru-domains, ads-domains, geoip-ru, TI-фиды).
+// Обновлятор сам берёт MAINTENANCE_LOCK; MCP удерживает только внутрипроцессный s.mu.
+func (s *Service) UpdateLists(ctx context.Context, force, noRestart, confirm bool) (ChangeResult, error) {
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("обновление списков не выполнено: передайте confirm=true")
+	}
+	if s.ListsUpdater == nil {
+		return ChangeResult{}, fmt.Errorf("обновление списков не настроено")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.PendingSnapshot != "" {
+		if _, err := os.Lstat(s.PendingSnapshot); err == nil {
+			return ChangeResult{}, fmt.Errorf("обнаружен прерванный откат (%s); сначала выполните mosdns_recover", s.PendingSnapshot)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ChangeResult{}, fmt.Errorf("проверка %s: %w", s.PendingSnapshot, err)
+		}
+	}
+	out, err := s.ListsUpdater(ctx, force, noRestart)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	msg := strings.TrimSpace(out)
+	if msg == "" {
+		msg = "списки обновлены"
+	}
+	return ChangeResult{Applied: true, Reloaded: !noRestart, Message: msg}, nil
 }
 
 // Rollback откатывает конфигурацию к подтверждённому снимку last-good.v1 (или previous).

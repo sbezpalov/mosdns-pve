@@ -1162,4 +1162,29 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	if exUnknownAAAA.Verdict != "LOCAL_NXDOMAIN" || exUnknownAAAA.RCode != "NXDOMAIN" {
 		t.Fatalf("explain AAAA NXDOMAIN с local-names.txt: %+v", exUnknownAAAA)
 	}
+
+	// 9. mosdns_update_lists: требует confirm=true, проверяет PendingSnapshot и передаёт флаги.
+	var updForce, updNoRestart bool
+	secService.ListsUpdater = func(_ context.Context, force, noRestart bool) (string, error) {
+		updForce, updNoRestart = force, noRestart
+		return "списки обновлены test", nil
+	}
+	if _, failed := callErr(t, ctx, secSession, "mosdns_update_lists", map[string]any{"force": true}); !failed {
+		t.Fatal("mosdns_update_lists без confirm прошёл")
+	}
+	pendingFile := filepath.Join(dir2, ".mcp-pending-test")
+	if err := os.WriteFile(pendingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secService.PendingSnapshot = pendingFile
+	if _, failed := callErr(t, ctx, secSession, "mosdns_update_lists", map[string]any{"confirm": true}); !failed {
+		t.Fatal("mosdns_update_lists прошёл при активном PendingSnapshot")
+	}
+	_ = os.Remove(pendingFile)
+	updRes := call[ChangeResult](t, ctx, secSession, "mosdns_update_lists", map[string]any{
+		"force": true, "no_restart": true, "confirm": true,
+	})
+	if !updRes.Applied || updRes.Reloaded || !updForce || !updNoRestart {
+		t.Fatalf("mosdns_update_lists: res=%+v force=%v noRestart=%v", updRes, updForce, updNoRestart)
+	}
 }

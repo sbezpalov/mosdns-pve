@@ -87,6 +87,10 @@ load_params() {
     [ZABBIX_SERVER]=""
     [ZABBIX_SERVER_ACTIVE]=""
     [ZABBIX_HOSTNAME]=""
+    [INSTALL_MCP]=no
+    [MCP_VERSION]=latest
+    [MCP_LISTEN]="127.0.0.1:8765"
+    [MCP_ACL]="127.0.0.1/32,::1/128"
     # Ключи Docker читаются из того же params.env. Скрипты VM их не подставляют в user-data.
     [DOCKER_PARENT]=""
     [DOCKER_SUBNET]=""
@@ -145,6 +149,13 @@ validate_params() {
   case "$INSTALL_ZABBIX_AGENT" in yes|no) ;; *) fail "INSTALL_ZABBIX_AGENT должен быть yes или no" ;; esac
   validate_zabbix_servers ZABBIX_SERVER "$ZABBIX_SERVER"
   validate_zabbix_servers ZABBIX_SERVER_ACTIVE "$ZABBIX_SERVER_ACTIVE"
+  case "$INSTALL_MCP" in yes|no) ;; *) fail "INSTALL_MCP должен быть yes или no" ;; esac
+  [[ $MCP_VERSION == latest || $MCP_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] \
+    || fail "MCP_VERSION должен быть latest или vX.Y.Z"
+  [[ -n $MCP_LISTEN && $MCP_LISTEN != *$'\n'* && $MCP_LISTEN != *$'\r'* && $MCP_LISTEN != *[[:space:]]* ]] \
+    || fail "MCP_LISTEN должен быть адресом или путём сокета без пробелов"
+  validate_zabbix_servers MCP_ACL "$MCP_ACL"
+  [ -n "$MCP_ACL" ] || fail "MCP_ACL не должен быть пустым"
   if [ -n "$ZABBIX_HOSTNAME" ]; then
     [[ $ZABBIX_HOSTNAME != *$'\n'* && $ZABBIX_HOSTNAME != *$'\r'* ]] \
       || fail "ZABBIX_HOSTNAME должен быть в одной строке"
@@ -253,6 +264,7 @@ render_vm_user_data() {
     BLOCK_AAAA="$BLOCK_AAAA" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" HOSTS_FILE="$HOSTS_FILE" \
     INSTALL_ZABBIX_AGENT="$INSTALL_ZABBIX_AGENT" ZABBIX_SERVER="$ZABBIX_SERVER" \
     ZABBIX_SERVER_ACTIVE="$ZABBIX_SERVER_ACTIVE" ZABBIX_HOSTNAME="$ZABBIX_HOSTNAME" \
+    INSTALL_MCP="$INSTALL_MCP" MCP_VERSION="$MCP_VERSION" MCP_LISTEN="$MCP_LISTEN" MCP_ACL="$MCP_ACL" \
     "$PVE_KIT_ROOT/lib/render-user-data.sh" --params /dev/null "${args[@]}"
 }
 

@@ -226,6 +226,13 @@ if [ "$INSTALL_ZABBIX_AGENT" = yes ]; then
   add_file "$ROOT/zabbix/libexec/mosdns-metrics.sh" /usr/local/libexec/mosdns-metrics.sh 0755
   add_file "$ROOT/zabbix/install-agent.sh" /usr/local/sbin/mosdns-zabbix-install 0755
 fi
+if [ "$INSTALL_MCP" = yes ]; then
+  add_file "$ROOT/vm/install-mcp.sh" /usr/local/sbin/mosdns-mcp-install 0755
+  add_file "$ROOT/mcp/scripts/gen-self-signed-cert.sh" /usr/local/libexec/mosdns-mcp-gen-cert 0755
+  add_file "$ROOT/mcp/openrc/mosdns-mcp" /etc/init.d/mosdns-mcp 0755
+  add_file "$ROOT/mcp/logrotate-mosdns-mcp" /etc/logrotate.d/mosdns-mcp 0644
+  add_file "$ROOT/mcp/mosdns-mcp.env.example" /usr/local/share/mosdns-mcp/mosdns-mcp.env.example 0644
+fi
 
 # ---- подстановка в шаблон ----------------------------------------------------
 render() {
@@ -236,6 +243,17 @@ render() {
       '@@ZABBIX_RUNCMD@@')
         if [ "$INSTALL_ZABBIX_AGENT" = yes ]; then
           printf '  - [ /usr/local/sbin/mosdns-zabbix-install ]\n'
+        fi
+        ;;
+      '@@MCP_PACKAGES@@')
+        if [ "$INSTALL_MCP" = yes ]; then
+          printf '  - openssl\n'
+        fi
+        ;;
+      '@@MCP_RUNCMD@@')
+        if [ "$INSTALL_MCP" = yes ]; then
+          printf "  - [ /usr/local/sbin/mosdns-mcp-install, --version, '%s', --listen, '%s', --acl, '%s' ]\n" \
+            "$MCP_VERSION" "$MCP_LISTEN" "$MCP_ACL"
         fi
         ;;
       '@@RESOLV_SEARCH_DOMAINS@@')

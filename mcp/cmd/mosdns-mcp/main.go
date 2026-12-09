@@ -93,7 +93,10 @@ func run(logger *slog.Logger) error {
 		Check:           command,
 		Reloader:        command,
 		Recoverer:       command.Recover,
-		ServiceStatus:   command.Status,
+		ListsUpdater: func(ctx context.Context, force, noRestart bool) (string, error) {
+			return command.UpdateLists(ctx, cfg.UpdateListsPath, force, noRestart)
+		},
+		ServiceStatus: command.Status,
 	}
 	server := tools.NewServer(service)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

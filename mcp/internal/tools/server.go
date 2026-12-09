@@ -38,6 +38,7 @@ func NewServer(service *Service) *mcp.Server {
 	add(server, mcp.Tool{Name: "mosdns_flush_cache", Title: "Сбросить кеш DNS", Description: "Сбрасывает cache_main и cache_servfail через loopback API 127.0.0.1:9099 без перезапуска службы.", Annotations: destructive()}, service.flushCache)
 	add(server, mcp.Tool{Name: "mosdns_rollback", Title: "Откат к рабочему снимку", Description: "Сверяет или восстанавливает конфигурацию из снимка last-good.v1 (или previous) через check и опциональный reload.", Annotations: destructive()}, service.rollback)
 	add(server, mcp.Tool{Name: "mosdns_recover", Title: "Завершить прерванный откат", Description: "Запускает mosdns-ctl recover для восстановления конфигурации после прерванной транзакции.", Annotations: destructive()}, service.recover)
+	add(server, mcp.Tool{Name: "mosdns_update_lists", Title: "Обновить списки DNS", Description: "Запускает mosdns-update-lists с пробным запуском и откатом (ru-domains, ads-domains, geoip-ru и настроенные TI-фиды).", Annotations: destructive()}, service.updateLists)
 	add(server, mcp.Tool{Name: "mosdns_apply_batch", Title: "Пакетное изменение конфигурации", Description: "Атомарно применяет пакет правок hosts, rules, ptr_nets и forward_zones за один check и один reload.", Annotations: destructive()}, service.applyBatch)
 	add(server, mcp.Tool{Name: "mosdns_set_policy", Title: "Политика AAAA и зоны .lan", Description: "Переключает политику AAAA (block/pass) и/или зону .lan (on/off) с проверкой и пересборкой PTR.", Annotations: destructive()}, service.setPolicy, "aaaa", []any{"", "block", "pass"}, "lan", []any{"", "on", "off"})
 	add(server, mcp.Tool{Name: "mosdns_export_profile", Title: "Экспорт профиля HA", Description: "Выгружает общий переносимый профиль правил, хостов и маршрутов (без dns.home.arpa и listen/api.http) с SHA-256 отпечатком для сверки и синхронизации пары узлов.", Annotations: readOnly()}, service.exportProfile)
@@ -221,6 +222,17 @@ type recoverIn struct {
 
 func (s *Service) recover(ctx context.Context, _ *mcp.CallToolRequest, in recoverIn) (*mcp.CallToolResult, ChangeResult, error) {
 	out, err := s.Recover(ctx, in.Confirm)
+	return nil, out, err
+}
+
+type updateListsIn struct {
+	Force     bool `json:"force,omitempty" jsonschema:"перезаписать списки даже без изменений (--force)"`
+	NoRestart bool `json:"no_restart,omitempty" jsonschema:"не перезапускать службу после проверки (--no-restart)"`
+	Confirm   bool `json:"confirm,omitempty" jsonschema:"явное подтверждение запуска обновления"`
+}
+
+func (s *Service) updateLists(ctx context.Context, _ *mcp.CallToolRequest, in updateListsIn) (*mcp.CallToolResult, ChangeResult, error) {
+	out, err := s.UpdateLists(ctx, in.Force, in.NoRestart, in.Confirm)
 	return nil, out, err
 }
 

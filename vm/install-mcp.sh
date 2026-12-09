@@ -1,0 +1,335 @@
+#!/bin/sh
+# mosdns-mcp-install — установка/обновление mosdns-mcp из релизов GitHub или локального архива
+# с проверкой SHA-256, генерацией локального токена (0600) и самоподписанного TLS внутри гостя.
+#
+# Использование:
+#   mosdns-mcp-install [--version vX.Y.Z|latest] [--archive PATH] [--sha256 HEX]
+#                      [--listen ADDR] [--acl CIDRS] [--no-start] [--no-tls]
+#
+# Переменные окружения:
+#   MOSDNS_MCP_VERSION  версия (latest или vX.Y.Z; по умолчанию latest)
+#   MOSDNS_MCP_SHA256   ожидаемый SHA-256 архива .tar.gz
+#   REQUIRE_SHA256      1 — требовать SHA-256 (по умолчанию); 0 — разрешить без суммы
+#   MOSDNS_MCP_REPO     репозиторий GitHub (по умолчанию sbezpalov/mosdns-pve)
+#   GITHUB_API          базовый URL API GitHub (по умолчанию https://api.github.com)
+#   MOSDNS_MCP_LISTEN   адрес прослушивания (по умолчанию 127.0.0.1:8765)
+#   MOSDNS_MCP_ACL      список CIDR (по умолчанию 127.0.0.1/32,::1/128)
+set -eu
+umask 077
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+
+log() { printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || date)" "$*" >&2; }
+die() { log "ОШИБКА: $*"; exit 1; }
+
+need_cmd() {
+  for c in "$@"; do
+    command -v "$c" >/dev/null 2>&1 || die "не найдена команда '$c'"
+  done
+}
+
+REPO=${MOSDNS_MCP_REPO:-sbezpalov/mosdns-pve}
+API=${GITHUB_API:-https://api.github.com}
+MCP_BIN=${MOSDNS_MCP_BIN:-/usr/local/bin/mosdns-mcp}
+MCP_ETC_DIR=${MOSDNS_MCP_ETC_DIR:-/etc/mosdns-mcp}
+MCP_CONFD=${MOSDNS_MCP_CONFD:-/etc/conf.d/mosdns-mcp}
+MCP_INIT=${MOSDNS_MCP_INIT:-/etc/init.d/mosdns-mcp}
+MCP_LOGROTATE=${MOSDNS_MCP_LOGROTATE:-/etc/logrotate.d/mosdns-mcp}
+MCP_GEN_CERT=${MOSDNS_MCP_GEN_CERT:-/usr/local/libexec/mosdns-mcp-gen-cert}
+MCP_LOG_DIR=${MOSDNS_MCP_LOG_DIR:-/var/log/mosdns-mcp}
+MCP_LISTEN=${MOSDNS_MCP_LISTEN:-127.0.0.1:8765}
+MCP_ACL=${MOSDNS_MCP_ACL:-127.0.0.1/32,::1/128}
+MCP_CONFIG_DIR=${MOSDNS_MCP_CONFIG_DIR:-/etc/mosdns}
+MCP_CTL=${MOSDNS_MCP_CTL:-/usr/local/sbin/mosdns-ctl}
+
+version=${MOSDNS_MCP_VERSION:-latest}
+archive=${MOSDNS_MCP_ARCHIVE:-}
+sha256_want=${MOSDNS_MCP_SHA256:-}
+start_svc=1
+want_tls=1
+version_arg=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "флагу --version нужно значение"
+      [ "$version_arg" -eq 0 ] || die "укажите версию один раз"
+      version=$2; version_arg=1; shift 2 ;;
+    --archive)
+      [ "$#" -ge 2 ] || die "флагу --archive нужно значение"
+      archive=$2; shift 2 ;;
+    --sha256)
+      [ "$#" -ge 2 ] || die "флагу --sha256 нужно значение"
+      sha256_want=$2; shift 2 ;;
+    --listen)
+      [ "$#" -ge 2 ] || die "флагу --listen нужно значение"
+      MCP_LISTEN=$2; shift 2 ;;
+    --acl)
+      [ "$#" -ge 2 ] || die "флагу --acl нужно значение"
+      MCP_ACL=$2; shift 2 ;;
+    --no-start) start_svc=0; shift ;;
+    --no-tls) want_tls=0; shift ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) die "неизвестный аргумент: $1" ;;
+  esac
+done
+
+case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен быть 0 или 1" ;; esac
+[ "$version" = latest ] || printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$' \
+  || die "версия должна быть latest или vX.Y.Z"
+
+case ",$MCP_ACL," in
+  *,0.0.0.0/0,*|*,::/0,*) die "MOSDNS_MCP_ACL не должен содержать 0.0.0.0/0 или ::/0" ;;
+esac
+if [ -n "$sha256_want" ]; then
+  printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' || die "ожидается SHA-256 из 64 шестнадцатеричных цифр"
+  sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
+fi
+
+need_cmd python3 sha256sum uname mktemp cp mv chmod mkdir
+
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) die "неподдерживаемая архитектура: $(uname -m)" ;;
+esac
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
+cleanup() { rm -rf -- "$work"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+tar_path=
+if [ -n "$archive" ]; then
+  [ -f "$archive" ] && [ ! -L "$archive" ] || die "некорректный архив: $archive"
+  tar_path=$archive
+else
+  need_cmd curl jq
+  download() {
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time "$1" "$2" -o "$3"
+  }
+  rel_json=$work/release.json
+  if [ "$version" = latest ]; then
+    download 60 "$API/repos/$REPO/releases?per_page=30" "$work/releases.json" \
+      || die "не удалось получить список релизов $REPO"
+    jq -e '[.[] | select(.prerelease == false and .draft == false)][0]' \
+      "$work/releases.json" > "$rel_json" || die "в $REPO не найден стабильный релиз"
+  else
+    download 60 "$API/repos/$REPO/releases/tags/$version" "$rel_json" \
+      || die "не удалось получить релиз $version"
+  fi
+  tag=$(jq -er 'select(.prerelease == false and .draft == false) | .tag_name' "$rel_json") \
+    || die "релиз не является стабильным или не содержит tag_name"
+  [ "$version" = latest ] || [ "$version" = "$tag" ] || die "получен релиз $tag вместо $version"
+  ver=${tag#v}
+  asset="mosdns-mcp_${ver}_linux_${arch}.tar.gz"
+  asset_json=$(jq -e --arg a "$asset" '[.assets[] | select(.name == $a)] | select(length == 1) | .[0]' "$rel_json") \
+    || die "релиз $tag должен содержать один файл $asset"
+  url=$(printf '%s\n' "$asset_json" | jq -er '.browser_download_url | select(startswith("https://"))') \
+    || die "релиз $tag не содержит HTTPS-адрес $asset"
+  digest=$(printf '%s\n' "$asset_json" | jq -r '.digest // empty')
+
+  if [ -z "$sha256_want" ] && [ -n "$digest" ]; then
+    case "$digest" in
+      sha256:*) sha256_want=${digest#sha256:} ;;
+      *) die "неподдерживаемый тип digest: $digest" ;;
+    esac
+  fi
+  if [ -z "$sha256_want" ]; then
+    sums_url=$(jq -r '[.assets[] | select(.name == "SHA256SUMS")][0].browser_download_url // empty' "$rel_json")
+    if [ -n "$sums_url" ]; then
+      case "$sums_url" in https://*) ;; *) die "SHA256SUMS не HTTPS" ;; esac
+      download 60 "$sums_url" "$work/SHA256SUMS" || die "не удалось скачать SHA256SUMS"
+      sha256_want=$(awk -v a="$asset" '$2 == a || $2 == ("*" a) || $2 == ("./" a) { print $1; exit }' "$work/SHA256SUMS")
+    fi
+  fi
+  tar_path=$work/$asset
+  download 300 "$url" "$tar_path" || die "не удалось скачать $url"
+fi
+
+if [ -n "$sha256_want" ]; then
+  printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' || die "ожидается SHA-256 из 64 hex символов"
+  sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
+  have=$(sha256sum "$tar_path")
+  have=${have%% *}
+  have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
+  [ "$have" = "$sha256_want" ] || die "SHA-256 не совпадает: ожидалось $sha256_want, получено $have"
+  log "SHA-256 архива mosdns-mcp совпадает ($have)"
+elif [ "${REQUIRE_SHA256:-1}" = 1 ]; then
+  die "SHA-256 не задан и отсутствует в релизе; укажите --sha256 или MOSDNS_MCP_SHA256"
+else
+  log "ПРЕДУПРЕЖДЕНИЕ: установка mosdns-mcp без проверки SHA-256"
+fi
+
+mkdir -p "$work/extract"
+python3 -B -X utf8 - "$tar_path" "$work/extract" <<'PY' || die "ошибка распаковки архива mosdns-mcp"
+from pathlib import Path, PurePosixPath
+import sys
+import tarfile
+
+archive_path = Path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+max_members = 256
+max_bytes = 64 * 1024 * 1024
+
+with tarfile.open(archive_path, "r|gz") as tf:
+    count = 0
+    total = 0
+    while True:
+        member = tf.next()
+        if member is None:
+            break
+        count += 1
+        if count > max_members or not (member.isfile() or member.isdir()):
+            sys.exit(1)
+        name = member.name
+        if not name or "\x00" in name or "\\" in name or name.startswith("/"):
+            sys.exit(1)
+        parts = PurePosixPath(name).parts
+        if (parts and ":" in parts[0]) or any(p == ".." for p in parts) or member.size < 0:
+            sys.exit(1)
+        if total + member.size > max_bytes:
+            sys.exit(1)
+        dest = (root / Path(*parts)).resolve()
+        if dest != root and root not in dest.parents:
+            sys.exit(1)
+        if member.isdir():
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tf.extractfile(member) as src, dest.open("wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        sys.exit(1)
+                    dst.write(chunk)
+PY
+
+pkg_bin=
+pkg_dir=
+if [ -f "$work/extract/mosdns-mcp" ]; then
+  pkg_bin=$work/extract/mosdns-mcp
+  pkg_dir=$work/extract
+else
+  for cand in "$work/extract"/*/mosdns-mcp; do
+    [ -f "$cand" ] || continue
+    [ -z "$pkg_bin" ] || die "в архиве несколько каталогов с mosdns-mcp"
+    pkg_bin=$cand
+    pkg_dir=${cand%/mosdns-mcp}
+  done
+fi
+[ -n "$pkg_bin" ] && [ -f "$pkg_bin" ] || die "в архиве не найден бинарник mosdns-mcp"
+
+chmod 0755 "$pkg_bin"
+ver_out=$("$pkg_bin" version 2>/dev/null || "$pkg_bin" --version 2>/dev/null) || die "бинарник mosdns-mcp не запускается"
+log "проверен бинарник: $(printf '%s' "$ver_out" | head -n 1)"
+
+bin_dir=$(dirname -- "$MCP_BIN")
+(umask 022; mkdir -p -- "$bin_dir" "$MCP_LOG_DIR" "$MCP_ETC_DIR")
+chmod 0750 "$MCP_ETC_DIR" "$MCP_LOG_DIR"
+stage_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.XXXXXX")
+cp -f "$pkg_bin" "$stage_bin" && chmod 0755 "$stage_bin" && mv -fT "$stage_bin" "$MCP_BIN"
+
+install_missing() {
+  im_mode=$1; im_src=$2; im_dst=$3
+  [ -r "$im_src" ] || return 0
+  if [ ! -e "$im_dst" ] && [ ! -L "$im_dst" ]; then
+    (umask 022; mkdir -p -- "$(dirname -- "$im_dst")")
+    im_tmp=$(mktemp "$(dirname -- "$im_dst")/.mosdns-mcp-f.XXXXXX")
+    cp -f "$im_src" "$im_tmp" && chmod "$im_mode" "$im_tmp" && mv -fT "$im_tmp" "$im_dst"
+  fi
+}
+
+[ -r "$MCP_INIT" ] || install_missing 0755 "$pkg_dir/openrc/mosdns-mcp" "$MCP_INIT"
+[ -r "$MCP_LOGROTATE" ] || install_missing 0644 "$pkg_dir/logrotate-mosdns-mcp" "$MCP_LOGROTATE"
+[ -r "$MCP_GEN_CERT" ] || install_missing 0755 "$pkg_dir/scripts/gen-self-signed-cert.sh" "$MCP_GEN_CERT"
+
+token_file=$MCP_ETC_DIR/token
+if [ ! -e "$token_file" ]; then
+  token_tmp=$(mktemp "$MCP_ETC_DIR/.token.XXXXXX")
+  python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(32) + "\n")' > "$token_tmp"
+  chmod 0600 "$token_tmp"
+  mv -fT "$token_tmp" "$token_file"
+  log "сгенерирован локальный токен $token_file (режим 0600)"
+fi
+
+is_non_loopback() {
+  case "$1" in
+    unix://*|/*|127.0.0.1|127.0.0.1:*|localhost|localhost:*|::1|\[::1\]|\[::1\]:*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+cert_file=$MCP_ETC_DIR/tls/cert.pem
+key_file=$MCP_ETC_DIR/tls/key.pem
+use_tls=0
+if [ "$want_tls" -eq 1 ] && is_non_loopback "$MCP_LISTEN"; then
+  tls_dir=$MCP_ETC_DIR/tls
+  (umask 022; mkdir -p -- "$tls_dir")
+  chmod 0755 "$tls_dir"
+  if [ ! -f "$cert_file" ] && [ ! -f "$key_file" ]; then
+    [ -r "$MCP_GEN_CERT" ] || die "нет скрипта генерации сертификата: $MCP_GEN_CERT"
+    need_cmd openssl
+    fqdn=$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf 'mosdns')
+    case "$fqdn" in
+      *.*) ;;
+      *) fqdn="${fqdn}.home.arpa" ;;
+    esac
+    listen_ip=${MCP_LISTEN%:*}
+    listen_ip=${listen_ip#\[}; listen_ip=${listen_ip%\]}
+    if printf '%s\n' "$listen_ip" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && [ "$listen_ip" != "0.0.0.0" ]; then
+      sh "$MCP_GEN_CERT" "$cert_file" "$key_file" "$fqdn" "$listen_ip" >/dev/null
+    else
+      sh "$MCP_GEN_CERT" "$cert_file" "$key_file" "$fqdn" >/dev/null
+    fi
+    chmod 0644 "$cert_file"
+    chmod 0600 "$key_file"
+  fi
+  if [ -f "$cert_file" ]; then
+    use_tls=1
+    fp=$("$MCP_BIN" fingerprint "$cert_file" 2>/dev/null || openssl x509 -in "$cert_file" -noout -fingerprint -sha256)
+    log "TLS сертификат MCP ($cert_file): $fp"
+  fi
+fi
+
+if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
+  (umask 022; mkdir -p -- "$(dirname -- "$MCP_CONFD")")
+  conf_tmp=$(mktemp "$(dirname -- "$MCP_CONFD")/.mosdns-mcp-conf.XXXXXX")
+  {
+    printf '%s\n' "# Сгенерировано mosdns-mcp-install. Секреты хранятся в $MCP_ETC_DIR (0600)."
+    printf '%s\n' "export MOSDNS_MCP_TRANSPORT=http"
+    printf 'export MOSDNS_MCP_LISTEN=%s\n' "$MCP_LISTEN"
+    printf 'export MOSDNS_MCP_ACL=%s\n' "$MCP_ACL"
+    printf 'export MOSDNS_MCP_TOKEN_FILE=%s\n' "$token_file"
+    if [ "$use_tls" -eq 1 ]; then
+      printf 'export MOSDNS_MCP_TLS_CERT=%s\n' "$cert_file"
+      printf 'export MOSDNS_MCP_TLS_KEY=%s\n' "$key_file"
+    fi
+    printf 'export MOSDNS_MCP_CONFIG_DIR=%s\n' "$MCP_CONFIG_DIR"
+    printf 'export MOSDNS_MCP_CTL=%s\n' "$MCP_CTL"
+    printf '%s\n' "export MOSDNS_MCP_API_URL=http://127.0.0.1:9099"
+  } > "$conf_tmp"
+  chmod 0600 "$conf_tmp"
+  mv -fT "$conf_tmp" "$MCP_CONFD"
+  log "создана конфигурация $MCP_CONFD (существующие настройки сохраняются)"
+fi
+
+if [ "$start_svc" -eq 1 ]; then
+  if [ -n "${RC_UPDATE_CMD:-}" ]; then
+    # shellcheck disable=SC2086
+    $RC_UPDATE_CMD
+  elif command -v rc-update >/dev/null 2>&1; then
+    rc-update add mosdns-mcp default >/dev/null
+  fi
+  if [ -n "${RC_SERVICE_CMD:-}" ]; then
+    # shellcheck disable=SC2086
+    $RC_SERVICE_CMD
+  elif command -v rc-service >/dev/null 2>&1; then
+    rc-service mosdns-mcp restart
+  fi
+fi
+log "установка mosdns-mcp завершена -> $MCP_BIN"

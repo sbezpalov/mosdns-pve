@@ -658,4 +658,18 @@ printf 'Server=10.10.10.250\n' > "$ZABBIX_CONFD_DIR/mosdns.conf"
 upgrade --from "$ROOT" --with-zabbix --no-restart
 grep -Fxq 'Server=10.10.10.250' "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix перезаписал настроенный mosdns.conf"
 
+# --with-mcp устанавливает помощники и службу OpenRC, не затрагивая существующий conf.d/mosdns-mcp
+setup_vm
+export MCP_SHARE_DIR="$WORK/vm/usr/local/share/mosdns-mcp"
+rm -f -- "$MOSDNS_SBIN_DIR/mosdns-mcp-install" "$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" "$INIT_DIR/mosdns-mcp" \
+  "$LOGROTATE_DIR/mosdns-mcp" "$MCP_SHARE_DIR/mosdns-mcp.env.example"
+printf '# operator mcp conf\nexport MOSDNS_MCP_TOKEN_FILE=/etc/mosdns-mcp/token\n' > "$CONFD_DIR/mosdns-mcp"
+upgrade --from "$ROOT" --with-mcp --no-restart
+[ -x "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || fail "--with-mcp не установил mosdns-mcp-install"
+[ -x "$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" ] || fail "--with-mcp не установил mosdns-mcp-gen-cert"
+[ -x "$INIT_DIR/mosdns-mcp" ] || fail "--with-mcp не установил OpenRC mosdns-mcp"
+[ -f "$LOGROTATE_DIR/mosdns-mcp" ] || fail "--with-mcp не установил logrotate mosdns-mcp"
+[ -f "$MCP_SHARE_DIR/mosdns-mcp.env.example" ] || fail "--with-mcp не установил mosdns-mcp.env.example"
+grep -Fxq '# operator mcp conf' "$CONFD_DIR/mosdns-mcp" || fail "--with-mcp перезаписал conf.d/mosdns-mcp"
+
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

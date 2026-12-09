@@ -24,6 +24,7 @@ type Config struct {
 	TLSKey          string
 	Dir             string
 	Ctl             string
+	UpdateListsPath string
 	APIURL          string
 	MaintenanceLock string
 }
@@ -35,17 +36,18 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		getenv = os.Getenv
 	}
 	cfg := Config{
-		Transport:  value(getenv, "MOSDNS_MCP_TRANSPORT", "stdio"),
-		Listen:     value(getenv, "MOSDNS_MCP_LISTEN", "127.0.0.1:8765"),
-		ACL:        value(getenv, "MOSDNS_MCP_ACL", "127.0.0.1/32,::1/128"),
-		Token:      getenv("MOSDNS_MCP_TOKEN"),
-		TokenFile:  getenv("MOSDNS_MCP_TOKEN_FILE"),
-		TLSCert:    getenv("MOSDNS_MCP_TLS_CERT"),
-		TLSKey:     getenv("MOSDNS_MCP_TLS_KEY"),
-		Dir:        value(getenv, "MOSDNS_MCP_CONFIG_DIR", "/etc/mosdns"),
-		Ctl:        value(getenv, "MOSDNS_MCP_CTL", "/usr/local/sbin/mosdns-ctl"),
-		APIURL:     value(getenv, "MOSDNS_MCP_API_URL", "http://127.0.0.1:9099"),
-		SocketMode: 0o660,
+		Transport:       value(getenv, "MOSDNS_MCP_TRANSPORT", "stdio"),
+		Listen:          value(getenv, "MOSDNS_MCP_LISTEN", "127.0.0.1:8765"),
+		ACL:             value(getenv, "MOSDNS_MCP_ACL", "127.0.0.1/32,::1/128"),
+		Token:           getenv("MOSDNS_MCP_TOKEN"),
+		TokenFile:       getenv("MOSDNS_MCP_TOKEN_FILE"),
+		TLSCert:         getenv("MOSDNS_MCP_TLS_CERT"),
+		TLSKey:          getenv("MOSDNS_MCP_TLS_KEY"),
+		Dir:             value(getenv, "MOSDNS_MCP_CONFIG_DIR", "/etc/mosdns"),
+		Ctl:             value(getenv, "MOSDNS_MCP_CTL", "/usr/local/sbin/mosdns-ctl"),
+		UpdateListsPath: value(getenv, "MOSDNS_MCP_UPDATE_LISTS", "/usr/local/sbin/mosdns-update-lists"),
+		APIURL:          value(getenv, "MOSDNS_MCP_API_URL", "http://127.0.0.1:9099"),
+		SocketMode:      0o660,
 	}
 	cfg.MaintenanceLock = getenv("MAINTENANCE_LOCK")
 	if cfg.MaintenanceLock == "" && runtime.GOOS == "linux" {

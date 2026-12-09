@@ -444,4 +444,25 @@ fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
   python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$snippet"
 fi
+
+# INSTALL_MCP=yes: пакет openssl, установщик и служба mosdns-mcp, проверка запрещённого MCP_ACL
+cat > "$WORK/mcp-params.env" <<'PARAMS'
+INSTALL_MCP=yes
+MCP_VERSION=v0.2.0
+MCP_LISTEN=10.10.10.53:8765
+MCP_ACL=10.10.10.0/24
+PARAMS
+"$ROOT/deploy-clone.sh" --params "$WORK/mcp-params.env" --vmid 155 --ssh-key-file "$WORK/key.pub"
+mcp_snippet=$MOCK_PVE_SNIPPETS/mosdns-user-data-155.yaml
+grep -Fq -- '  - openssl' "$mcp_snippet" || fail "INSTALL_MCP=yes должен добавлять openssl"
+grep -Fq -- 'path: /usr/local/sbin/mosdns-mcp-install' "$mcp_snippet" || fail "нет mosdns-mcp-install в user-data"
+grep -Fq -- 'path: /etc/init.d/mosdns-mcp' "$mcp_snippet" || fail "нет OpenRC-службы mosdns-mcp в user-data"
+grep -Fq -- "[ /usr/local/sbin/mosdns-mcp-install, --version, 'v0.2.0', --listen, '10.10.10.53:8765', --acl, '10.10.10.0/24' ]" "$mcp_snippet" \
+  || fail "не сгенерирован runcmd для mosdns-mcp-install"
+if MCP_ACL=0.0.0.0/0 "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/mcp-params.env" --vmid 155 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "принят открытый MCP_ACL 0.0.0.0/0"
+fi
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+  python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$mcp_snippet"
+fi
 printf 'Проверка cloud-init пройдена.\n'

@@ -6,7 +6,7 @@
 # экземпляр mosdns, а при сбое перезапуска или проверки DNS откатывает все изменения.
 #
 # Использование:
-#   mosdns-upgrade --from КАТАЛОГ|АРХИВ.tar.gz [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--no-restart]
+#   mosdns-upgrade --from КАТАЛОГ|АРХИВ.tar.gz [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--with-mcp] [--no-restart]
 #
 # Основные параметры:
 #   --from PATH     путь к распакованному каталогу комплекта или архиву .tar.gz/.tgz
@@ -14,6 +14,7 @@
 #   --dry-run       показать план изменений и ничего не менять
 #   --keep-config   не обновлять /etc/mosdns/config.yaml
 #   --with-zabbix   обновить также скрипты Zabbix (иначе — только если уже установлены)
+#   --with-mcp      установить/обновить также помощники и службу OpenRC mosdns-mcp (не трогая конфиг/ключи/токен)
 #   --no-restart    не перезапускать сервис после обновления
 set -eu
 
@@ -33,6 +34,7 @@ sha256_want=
 dry_run=0
 keep_config=0
 with_zabbix=0
+with_mcp=0
 restart=1
 
 while [ $# -gt 0 ]; do
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry_run=1; shift ;;
     --keep-config) keep_config=1; shift ;;
     --with-zabbix) with_zabbix=1; shift ;;
+    --with-mcp) with_mcp=1; shift ;;
     --no-restart) restart=0; shift ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) die "неизвестный аргумент: $1" ;;
@@ -68,6 +71,7 @@ LOGROTATE_DIR=${LOGROTATE_DIR:-/etc/logrotate.d}
 PERIODIC_DIR=${PERIODIC_DIR:-/etc/periodic/daily}
 ZABBIX_LIBEXEC_DIR=${ZABBIX_LIBEXEC_DIR:-/usr/local/libexec}
 ZABBIX_CONFD_DIR=${ZABBIX_CONFD_DIR:-/etc/zabbix/zabbix_agent2.d}
+MCP_SHARE_DIR=${MCP_SHARE_DIR:-/usr/local/share/mosdns-mcp}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 
@@ -457,6 +461,22 @@ if [ "$with_zabbix" -eq 1 ] || [ -e "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] ||
   fi
 fi
 
+# Необязательные хелперы MCP (существующие /etc/conf.d/mosdns-mcp, токен и TLS не перезаписываются)
+if [ "$with_mcp" -eq 1 ] || [ -e "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || [ -e "$INIT_DIR/mosdns-mcp" ]; then
+  for pair in \
+    "0755:$SRC/vm/install-mcp.sh:$MOSDNS_SBIN_DIR/mosdns-mcp-install" \
+    "0755:$SRC/mcp/scripts/gen-self-signed-cert.sh:$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" \
+    "0755:$SRC/mcp/openrc/mosdns-mcp:$INIT_DIR/mosdns-mcp" \
+    "0644:$SRC/mcp/logrotate-mosdns-mcp:$LOGROTATE_DIR/mosdns-mcp" \
+    "0644:$SRC/mcp/mosdns-mcp.env.example:$MCP_SHARE_DIR/mosdns-mcp.env.example"; do
+    m_mode=${pair%%:*}; m_rest=${pair#*:}
+    m_src=${m_rest%%:*}; m_dst=${m_rest#*:}
+    if [ -e "$m_src" ] || [ -L "$m_src" ]; then
+      add_plan always "$m_mode" "$m_src" "$m_dst" sys
+    fi
+  done
+fi
+
 # Шаблоны политик и основная конфигурация /etc/mosdns
 add_plan always 0644 "$SRC/mosdns/conf.d/aaaa-policy.pass.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.pass.yaml" etc
 add_plan always 0644 "$SRC/mosdns/conf.d/aaaa-policy.block.yaml" "$MOSDNS_DIR/conf.d/aaaa-policy.block.yaml" etc
@@ -476,7 +496,7 @@ add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.
 router_seed=$SRC/mosdns/conf.d/forward-router.yaml
 if [ ! -e "$MOSDNS_DIR/conf.d/forward-router.yaml" ] && [ ! -L "$MOSDNS_DIR/conf.d/forward-router.yaml" ] &&
   [ -r "$MOSDNS_DIR/conf.d/forward-local.yaml" ]; then
-  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); gsub(/[\"\047\r]/, ""); print $1; exit }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
+  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); gsub(/[\042\047\r]/, ""); print $1; exit }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
   if [ -n "$first_local" ]; then
     router_seed=$WORK/forward-router.yaml
     cat > "$router_seed" <<YAML

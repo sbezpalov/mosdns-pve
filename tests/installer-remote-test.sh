@@ -702,16 +702,19 @@ printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest:
 
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
 kit_stage=$WORK/kit-src
-mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d"
+mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d" "$kit_stage/mcp/scripts" "$kit_stage/mcp/openrc"
 cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
 cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
 cat "$ROOT/tests/fixtures/mock-trial-mosdns.sh" >> "$kit_stage/vm/common.sh"
 cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
 cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
 cp "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$kit_stage/zabbix/zabbix_agent2.d/"
+cp "$ROOT/mcp/scripts/gen-self-signed-cert.sh" "$kit_stage/mcp/scripts/"
+cp "$ROOT/mcp/openrc/mosdns-mcp" "$kit_stage/mcp/openrc/"
+cp "$ROOT/mcp/logrotate-mosdns-mcp" "$ROOT/mcp/mosdns-mcp.env.example" "$kit_stage/mcp/"
 
 kit_tgz=$WORK/mosdns-pve-kit.tar.gz
-tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix
+tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix mcp
 kit_sha=$(sha256sum "$kit_tgz")
 kit_sha=${kit_sha%% *}
 
@@ -846,10 +849,13 @@ setup_fake_guest
 printf '# my manual config\nhttp: "127.0.0.1:9099"\n' > "$MOSDNS_DIR/config.yaml"
 PATH="$guest_bin:$PATH" MOCK_DIG_BIN="$guest_bin/dig" \
   UPGRADE_ARCHIVE="$kit_tgz" UPGRADE_SHA256="$kit_sha" \
-  UPGRADE_KEEP_CONFIG=1 UPGRADE_NO_RESTART=1 \
+  UPGRADE_KEEP_CONFIG=1 UPGRADE_WITH_MCP=1 UPGRADE_NO_RESTART=1 \
+  MCP_SHARE_DIR="$WORK/g/usr/local/share/mosdns-mcp" \
   sh "$ROOT/installer/remote/guest-upgrade.sh"
 grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade UPGRADE_KEEP_CONFIG=1 затёр config.yaml"
 [ -x "$MOSDNS_SBIN_DIR/mosdns-ctl" ] || fail "guest-upgrade через env не обновил mosdns-ctl"
+[ -x "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || fail "guest-upgrade UPGRADE_WITH_MCP=1 не установил mosdns-mcp-install"
+[ -x "$INIT_DIR/mosdns-mcp" ] || fail "guest-upgrade UPGRADE_WITH_MCP=1 не установил OpenRC mosdns-mcp"
 
 # --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
 verify_bin=$WORK/verify-bin
