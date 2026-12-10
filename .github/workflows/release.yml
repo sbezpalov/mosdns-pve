@@ -56,7 +56,12 @@ jobs:
             build-template.sh deploy-clone.sh deploy-lxc.sh remote-upgrade.sh update-lists.sh \
             config.yaml params.env.example \
             lib cloud-init mosdns vm installer zabbix docker "$pkg/"
+          mkdir -p "$pkg/mcp/scripts" "$pkg/mcp/openrc"
+          for f in mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp mcp/logrotate-mosdns-mcp mcp/mosdns-mcp.env.example; do
+            cp -a "$f" "$pkg/$f"
+          done
           find "$pkg" -depth \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name 'params.env' -o -name '*.token' \) -exec rm -rf -- {} +
+          find "$pkg" -type f -name '*.pem' ! -path "$pkg/vm/inco-enterprise-ca.pem" -delete
 
           source_epoch=$(git log -1 --format=%ct)
           kit_tgz="dist/mosdns-pve_${ver}.tar.gz"
@@ -67,7 +72,7 @@ jobs:
 
           mkdir -p "$smoke/etc/mosdns/conf.d" "$smoke/etc/mosdns/lists" "$smoke/lib" "$smoke/sbin" \
             "$smoke/init" "$smoke/confd" "$smoke/sysctl" "$smoke/logrotate" "$smoke/periodic" \
-            "$smoke/libexec" "$smoke/zabbix_agent2.d"
+            "$smoke/libexec" "$smoke/zabbix_agent2.d" "$smoke/mcp-share"
           cp config.yaml "$smoke/etc/mosdns/config.yaml"
           MOSDNS_LIB="$PWD/vm/common.sh" \
             MOSDNS_DIR="$smoke/etc/mosdns" \
@@ -80,7 +85,8 @@ jobs:
             PERIODIC_DIR="$smoke/periodic" \
             ZABBIX_LIBEXEC_DIR="$smoke/libexec" \
             ZABBIX_CONFD_DIR="$smoke/zabbix_agent2.d" \
-            sh vm/upgrade-kit.sh --from "$kit_tgz" --sha256 "$kit_sha" --dry-run
+            MCP_SHARE_DIR="$smoke/mcp-share" \
+            sh vm/upgrade-kit.sh --from "$kit_tgz" --sha256 "$kit_sha" --with-zabbix --with-mcp --dry-run
 
       - name: Build mosdns-mcp binaries (amd64, arm64)
         run: |
