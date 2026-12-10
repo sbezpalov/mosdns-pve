@@ -1143,4 +1143,45 @@ remote_dry=$(bash "$ROOT/remote-upgrade.sh" --host 10.10.10.54,10.10.10.53 --wit
 printf '%s\n' "$remote_dry" | grep -Fq '10.10.10.54 10.10.10.53' || fail "remote-upgrade --dry-run потерял список узлов"
 printf '%s\n' "$remote_dry" | grep -Fq 'with_mcp=1' || fail "remote-upgrade --dry-run потерял флаг --with-mcp"
 
+# Проверка mock ssh/scp для remote-upgrade.sh: IPv6 скобки в scp, api-check + guest-verify и очистка remote_tmp
+mock_ssh_dir=$WORK/mock-remote-bin
+mkdir -p "$mock_ssh_dir"
+cat > "$mock_ssh_dir/ssh" <<'SH'
+#!/bin/sh
+printf 'SSH_CMD: %s\n' "$*" >> "$MOCK_SSH_LOG"
+case "$*" in
+  *'mktemp -d /tmp/mosdns-pve-upgrade.'*)
+    printf '/tmp/mosdns-pve-upgrade.Test123456\n'
+    ;;
+  *'rm -rf -- "$d"'*)
+    cat >/dev/null
+    ;;
+  *'sh -s'*)
+    stdin_body=$(cat)
+    if printf '%s' "$stdin_body" | grep -Fq 'mosdns_dir='; then
+      printf 'mosdns_dir=yes\nuid=0\ndoas=no\nsudo=no\n'
+    elif printf '%s' "$stdin_body" | grep -Fq 'mosdns_api_ok'; then
+      printf '%s\n' "$stdin_body" > "$MOCK_VERIFY_SCRIPT"
+      printf 'api=ok\ndns_local_status=NOERROR\ndns_tcp_local_status=NOERROR\n'
+    fi
+    ;;
+esac
+SH
+cat > "$mock_ssh_dir/scp" <<'SH'
+#!/bin/sh
+printf 'SCP: %s\n' "$*" >> "$MOCK_SCP_LOG"
+SH
+chmod +x "$mock_ssh_dir/ssh" "$mock_ssh_dir/scp"
+printf 'dummy-key\n' > "$WORK/mock.key"
+MOCK_SSH_LOG="$WORK/mock-ssh.log" MOCK_SCP_LOG="$WORK/mock-scp.log" MOCK_VERIFY_SCRIPT="$WORK/mock-verify-script.sh" \
+  PATH="$mock_ssh_dir:$PATH" bash "$ROOT/remote-upgrade.sh" --host 'fd00::53' --key-file "$WORK/mock.key" > "$WORK/remote-ipv6.log" 2>&1 \
+  || fail "remote-upgrade mock IPv6 завершился ошибкой: $(cat "$WORK/remote-ipv6.log")"
+grep -Fq '[fd00::53]:/tmp/mosdns-pve-upgrade.Test123456/mosdns-pve-kit.tar.gz' "$WORK/mock-scp.log" \
+  || fail "scp в remote-upgrade не экранировал IPv6 адрес скобками"
+grep -Fq 'mosdns_api_ok()' "$WORK/mock-verify-script.sh" \
+  || fail "remote-upgrade не передал api-check.sh перед guest-verify.sh"
+# shellcheck disable=SC2016
+grep -Fq 'rm -rf -- "$d"' "$WORK/mock-ssh.log" \
+  || fail "remote-upgrade не очистил временный каталог на госте"
+
 printf 'Проверка installer/remote пройдена.\n'

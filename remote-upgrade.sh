@@ -98,8 +98,23 @@ compute_sha256() {
 }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-remote-upgrade.XXXXXXXX")
-cleanup() { rm -rf -- "$WORK"; }
+ACTIVE_REMOTE_TARGET=
+ACTIVE_REMOTE_TMP=
+cleanup_remote() {
+  if [ -n "$ACTIVE_REMOTE_TMP" ] && [ -n "$ACTIVE_REMOTE_TARGET" ]; then
+    printf '%s\n' "$ACTIVE_REMOTE_TMP" \
+      | ssh "${ssh_opts[@]}" "${SSH_USER}@${ACTIVE_REMOTE_TARGET}" 'IFS= read -r d && rm -rf -- "$d"' >/dev/null 2>&1 || true
+  fi
+  ACTIVE_REMOTE_TMP=
+  ACTIVE_REMOTE_TARGET=
+}
+cleanup() {
+  cleanup_remote
+  rm -rf -- "$WORK"
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ -n "$ARCHIVE" ]; then
   KIT_TAR="$ARCHIVE"
@@ -123,7 +138,11 @@ else
   tar_entries=(config.yaml update-lists.sh vm mosdns)
   [ ! -d "$STAGE/zabbix" ] || tar_entries+=(zabbix)
   [ ! -d "$STAGE/mcp" ] || tar_entries+=(mcp)
-  tar -czf "$KIT_TAR" -C "$STAGE" "${tar_entries[@]}"
+  tar_fmt=()
+  if tar --help 2>&1 | grep -q -- '--format'; then
+    tar_fmt=(--format=ustar)
+  fi
+  COPYFILE_DISABLE=1 tar "${tar_fmt[@]}" -czf "$KIT_TAR" -C "$STAGE" "${tar_entries[@]}"
   KIT_SHA=$(compute_sha256 "$KIT_TAR")
 fi
 
@@ -167,13 +186,16 @@ run_host_upgrade() {
 
   remote_tmp=$(ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" 'd=$(mktemp -d /tmp/mosdns-pve-upgrade.XXXXXXXXXX) && chmod 700 "$d" && printf "%s\n" "$d"')
   [[ $remote_tmp =~ ^/tmp/mosdns-pve-upgrade\.[A-Za-z0-9._-]+$ ]] || fail "некорректный каталог загрузки: $remote_tmp"
-  cleanup_remote() {
-    [ -z "$remote_tmp" ] || printf '%s\n' "$remote_tmp" | ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" 'IFS= read -r d && rm -rf -- "$d"' >/dev/null 2>&1 || true
-  }
+  ACTIVE_REMOTE_TARGET=$target
+  ACTIVE_REMOTE_TMP=$remote_tmp
   trap cleanup_remote RETURN
 
   msg "копирование архива комплекта на $target (SHA-256: $KIT_SHA)"
-  scp "${scp_opts[@]}" "$KIT_TAR" "${SSH_USER}@${target}:${remote_tmp}/mosdns-pve-kit.tar.gz"
+  local scp_host=$target
+  case "$scp_host" in
+    *:*) [[ $scp_host == \[*\] ]] || scp_host="[$scp_host]" ;;
+  esac
+  scp "${scp_opts[@]}" -- "$KIT_TAR" "${SSH_USER}@${scp_host}:${remote_tmp}/mosdns-pve-kit.tar.gz"
 
   env_exports=(
     "export UPGRADE_ARCHIVE='${remote_tmp}/mosdns-pve-kit.tar.gz'"
@@ -202,11 +224,11 @@ run_host_upgrade() {
     local verify_out
     case "$escalate" in
       'doas -n sh -s')
-        verify_out=$(ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" doas -n sh -s < "$ROOT/installer/remote/guest-verify.sh") ;;
+        verify_out=$(cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" doas -n sh -s) ;;
       'sudo -n sh -s')
-        verify_out=$(ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" sudo -n sh -s < "$ROOT/installer/remote/guest-verify.sh") ;;
+        verify_out=$(cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" sudo -n sh -s) ;;
       *)
-        verify_out=$(ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" sh -s < "$ROOT/installer/remote/guest-verify.sh") ;;
+        verify_out=$(cat "$ROOT/installer/remote/api-check.sh" "$ROOT/installer/remote/guest-verify.sh" | ssh "${ssh_opts[@]}" "${SSH_USER}@${target}" sh -s) ;;
     esac
     printf '%s\n' "$verify_out" | grep -Fxq 'api=ok' || fail "проверка API 127.0.0.1:9099 на $target не прошла"
     printf '%s\n' "$verify_out" | grep -Fxq 'dns_local_status=NOERROR' || fail "проверка DNS UDP на $target не прошла"

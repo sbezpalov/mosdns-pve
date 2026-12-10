@@ -258,15 +258,26 @@ function Read-ExampleDefault {
     }
     [void]$sources.Add($ParamsFile)
   }
+  $knownExtra = @('SSH_PUBKEY_FILE', 'DOCKER_NETWORK', 'DOCKER_PARENT', 'DOCKER_SUBNET', 'DOCKER_IP_RANGE', 'DOCKER_PUBLISH_IP', 'MOSDNS_APPLY_PARAMS', 'UPDATE_LISTS_INTERVAL')
   $utf8 = New-Object System.Text.UTF8Encoding $false
   foreach ($path in $sources) {
+    $isUserParams = ($path -ne $examplePath)
     foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
       $line = $raw.Trim()
       if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+      if ($line -match '^export\s+(.+)$') { $line = $Matches[1].Trim() }
       $eq = $line.IndexOf('=')
-      if ($eq -lt 1) { continue }
+      if ($eq -lt 1) {
+        if ($isUserParams) { throw "Некорректная строка в файле параметров ${path}: $raw" }
+        continue
+      }
       $key = $line.Substring(0, $eq).Trim()
-      if (-not $fallback.ContainsKey($key)) { continue }
+      if (-not $fallback.ContainsKey($key)) {
+        if ($isUserParams -and ($key -notin $knownExtra)) {
+          throw "Неизвестный параметр '$key' в файле параметров $path"
+        }
+        continue
+      }
       $value = $line.Substring($eq + 1).Trim()
       if ($value.Length -eq 0 -or $value.StartsWith('#')) {
         $fallback[$key] = ''
@@ -274,16 +285,25 @@ function Read-ExampleDefault {
       }
       if ($value.StartsWith("'")) {
         $end = $value.IndexOf("'", 1)
-        if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+        if ($end -lt 0) {
+          if ($isUserParams) { throw "Незакрытая кавычка для '$key' в $path" }
+          continue
+        }
+        $fallback[$key] = $value.Substring(1, $end - 1)
         continue
       }
       if ($value.StartsWith('"')) {
         $end = $value.IndexOf('"', 1)
-        if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
+        if ($end -lt 0) {
+          if ($isUserParams) { throw "Незакрытая кавычка для '$key' в $path" }
+          continue
+        }
+        $fallback[$key] = $value.Substring(1, $end - 1)
         continue
       }
-      $hash = $value.IndexOf(' #')
-      if ($hash -ge 0) { $value = $value.Substring(0, $hash).Trim() }
+      if ($value -match '\s+#') {
+        $value = ($value -split '\s+#', 2)[0].Trim()
+      }
       $fallback[$key] = $value
     }
   }
@@ -625,7 +645,7 @@ function Resolve-InstallerSetting {
       Assert-SafeToken -Name $zName -Value $zVal
       if ($zVal -match 'CHANGE_ME|#') { throw "$zName не должен содержать CHANGE_ME или #." }
       foreach ($tok in ($zVal -split ',')) {
-        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -in @('0.0.0.0/0', '::/0') -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
+        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -in @('0.0.0.0/0', '::/0') -or $tok.EndsWith('/0') -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
           throw "$zName содержит недопустимый адрес: $tok"
         }
       }
@@ -646,14 +666,14 @@ function Resolve-InstallerSetting {
   }
   $mcpListen = if ($script:Bound.ContainsKey('McpListen') -and -not [string]::IsNullOrWhiteSpace($McpListen)) { $McpListen.Trim() } else { [string]$defaults['MCP_LISTEN'] }
   Assert-SafeToken -Name 'MCP_LISTEN' -Value $mcpListen
-  if ([string]::IsNullOrWhiteSpace($mcpListen) -or $mcpListen -match '\s') { throw "MCP_LISTEN недопустим: $mcpListen" }
+  if ([string]::IsNullOrWhiteSpace($mcpListen) -or $mcpListen -notmatch '^[A-Za-z0-9._:/\[\]-]+$') { throw "MCP_LISTEN недопустим: $mcpListen" }
   $mcpAcl = if ($script:Bound.ContainsKey('McpAcl') -and -not [string]::IsNullOrWhiteSpace($McpAcl)) { $McpAcl.Trim() } else { [string]$defaults['MCP_ACL'] }
   Assert-SafeToken -Name 'MCP_ACL' -Value $mcpAcl
   if ([string]::IsNullOrWhiteSpace($mcpAcl)) { throw 'MCP_ACL не должен быть пустым.' }
   foreach ($aclItem in ($mcpAcl -split ',')) {
     $trimmedAcl = $aclItem.Trim()
     if ([string]::IsNullOrWhiteSpace($trimmedAcl)) { throw 'MCP_ACL содержит пустой элемент.' }
-    if ($trimmedAcl -in @('0.0.0.0/0', '::/0')) { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
+    if ($trimmedAcl -in @('0.0.0.0/0', '::/0') -or $trimmedAcl.EndsWith('/0')) { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
     if ($trimmedAcl -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') { throw "MCP_ACL: недопустимый элемент $trimmedAcl." }
   }
   $pveFirewall = if ($script:Bound.ContainsKey('PveFirewall') -and -not [string]::IsNullOrWhiteSpace($PveFirewall)) { $PveFirewall } else { [string]$defaults['PVE_FIREWALL'] }
@@ -675,7 +695,7 @@ function Resolve-InstallerSetting {
     if ($fwVal -match '#') { throw "$fwName не должен содержать #." }
     foreach ($item in (($fwVal -replace ',', ' ') -split '\s+')) {
       if ([string]::IsNullOrWhiteSpace($item)) { continue }
-      if ($item -in @('0.0.0.0/0', '::/0')) { throw "${fwName}: $item открывает доступ всем узлам." }
+      if ($item -in @('0.0.0.0/0', '::/0') -or $item.EndsWith('/0')) { throw "${fwName}: $item открывает доступ всем узлам." }
       if (-not ((Test-IPv4Cidr $item) -or (Test-IPv4Address $item))) {
         throw "$fwName содержит недопустимый IPv4/CIDR: $item"
       }
@@ -683,6 +703,9 @@ function Resolve-InstallerSetting {
   }
   if ($pveFirewall -eq 'yes' -and [string]::IsNullOrWhiteSpace($pveFirewallDnsCidrs) -and [string]::IsNullOrWhiteSpace($ptrNetsValue)) {
     throw 'Для -PveFirewall yes укажите -PveFirewallDnsCidrs или -PtrNets.'
+  }
+  if ($modeValue -eq 'Lxc' -and $pveFirewall -eq 'yes' -and -not [string]::IsNullOrWhiteSpace($parentValue)) {
+    throw 'PVE_FIREWALL=yes несовместим с -ParentNic (macvlan не фильтруется PVE Firewall); используйте veth без -ParentNic.'
   }
   $script:Cfg = @{
     Mode          = $modeValue
@@ -1810,13 +1833,20 @@ function New-UpgradeKitArchive {
     $entries += 'mcp'
   }
   $prevEap = $ErrorActionPreference
+  $prevCopyfile = $env:COPYFILE_DISABLE
   Push-Location -LiteralPath $stageDir
   try {
     $ErrorActionPreference = 'Continue'
+    $env:COPYFILE_DISABLE = '1'
     $tarOutput = & $tarSource --format ustar -czf 'mosdns-pve-kit.tar.gz' -C 'kit' @entries 2>&1
     $tarExit = $LASTEXITCODE
   }
   finally {
+    if ($null -eq $prevCopyfile) {
+      Remove-Item Env:\COPYFILE_DISABLE -ErrorAction SilentlyContinue
+    } else {
+      $env:COPYFILE_DISABLE = $prevCopyfile
+    }
     $ErrorActionPreference = $prevEap
     Pop-Location
   }

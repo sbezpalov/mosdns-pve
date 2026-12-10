@@ -36,7 +36,7 @@ DEFER_ONBOOT=0
 HOSTNAME_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --start) START=1; shift ;;
     --wait-ready) WAIT_READY=1; shift ;;
@@ -70,6 +70,9 @@ is_vmid "$TEMPLATE_ID" || fail "VMID шаблона должен быть чис
 if [ "$DRY_RUN" != 1 ]; then
   [ "$(id -u)" -eq 0 ] || fail "запускайте от root на хосте PVE"
   need qm pvesm perl
+  if [ "$START" = 1 ] && [ "$WAIT_READY" = 1 ]; then
+    need dig
+  fi
   # shellcheck source=lib/pve-storage.sh
   source "$ROOT/lib/pve-storage.sh"
   # shellcheck source=lib/pve-guest.sh
@@ -147,10 +150,9 @@ if [ "$START" = 1 ]; then
   if [ "$DRY_RUN" != 1 ]; then
     msg "VM $NEW_VMID запущена; первичная настройка работает внутри VM"
     if [ "$WAIT_READY" = 1 ]; then
-      need dig
       msg "ожидание Guest Agent и DNS на VM $NEW_VMID ($VM_IP)"
       ready=0
-      for _ in $(seq 1 60); do
+      for _ in $(seq 1 150); do
         if qm guest cmd "$NEW_VMID" ping >/dev/null 2>&1 &&
           [ "$(dig +time=2 +tries=1 +short "@$VM_IP" dns.home.arpa 2>/dev/null | head -n 1)" = "$VM_IP" ] &&
           [ "$(dig +tcp +time=2 +tries=1 +short "@$VM_IP" dns.home.arpa 2>/dev/null | head -n 1)" = "$VM_IP" ]; then

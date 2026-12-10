@@ -140,28 +140,41 @@ NET0="virtio,bridge=$BRIDGE,firewall=$fw_flag"
 [ -z "$VLAN_TAG" ] || NET0="$NET0,tag=$VLAN_TAG"
 
 msg "создание VM $VMID ($TEMPLATE_NAME)"
-run qm create "$VMID" \
-  --name "$TEMPLATE_NAME" \
-  --description "mosdns (DNS-маршрутизатор) на Alpine Linux; шаблон собран build-template.sh" \
-  --tags "mosdns;dns" \
-  --ostype l26 \
-  --cpu "$CPU_TYPE" --cores "$CORES" --sockets 1 \
-  --memory "$MEMORY" --balloon 0 \
-  --scsihw virtio-scsi-single \
-  --net0 "$NET0" \
-  --agent enabled=1 \
-  --serial0 socket --vga serial0 \
+create_cmd=(
+  qm create "$VMID"
+  --name "$TEMPLATE_NAME"
+  --description "mosdns (DNS-маршрутизатор) на Alpine Linux; шаблон собран build-template.sh"
+  --tags "mosdns;dns"
+  --ostype l26
+  --cpu "$CPU_TYPE" --cores "$CORES" --sockets 1
+  --memory "$MEMORY" --balloon 0
+  --scsihw virtio-scsi-single
+  --net0 "$NET0"
+  --agent enabled=1
+  --serial0 socket --vga serial0
   --onboot 0
+)
+if [ "$ALPINE_ARCH" = aarch64 ]; then
+  create_cmd+=(--arch aarch64 --bios ovmf)
+fi
+run "${create_cmd[@]}"
 
 msg "импорт диска (virtio) и изменение размера до $DISK_SIZE"
 run qm set "$VMID" --virtio0 "$STORAGE:0,import-from=$IMG,discard=on"
+if [ "$ALPINE_ARCH" = aarch64 ]; then
+  run qm set "$VMID" --efidisk0 "$STORAGE:0,efitype=4m,pre-enrolled-keys=0"
+fi
 
 if [ "$resize" -eq 1 ]; then
   run qm disk resize "$VMID" virtio0 "$DISK_SIZE"
 fi
 
 msg "cloud-init, загрузка, сеть"
-run qm set "$VMID" --ide2 "$STORAGE:cloudinit"
+if [ "$ALPINE_ARCH" = aarch64 ]; then
+  run qm set "$VMID" --scsi1 "$STORAGE:cloudinit"
+else
+  run qm set "$VMID" --ide2 "$STORAGE:cloudinit"
+fi
 run qm set "$VMID" --boot order=virtio0
 if [ "$DRY_RUN" != 1 ]; then publish_vm_user_data; fi
 run qm set "$VMID" --cicustom "user=$SNIPPET_STORAGE:snippets/$SNIPPET_NAME"

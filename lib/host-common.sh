@@ -157,8 +157,8 @@ validate_params() {
   case "$INSTALL_MCP" in yes|no) ;; *) fail "INSTALL_MCP должен быть yes или no" ;; esac
   [[ $MCP_VERSION == latest || $MCP_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] \
     || fail "MCP_VERSION должен быть latest или vX.Y.Z"
-  [[ -n $MCP_LISTEN && $MCP_LISTEN != *$'\n'* && $MCP_LISTEN != *$'\r'* && $MCP_LISTEN != *[[:space:]]* ]] \
-    || fail "MCP_LISTEN должен быть адресом или путём сокета без пробелов"
+  [[ -n $MCP_LISTEN && $MCP_LISTEN =~ ^[]A-Za-z0-9._:/[-]+$ ]] \
+    || fail "MCP_LISTEN содержит недопустимые символы"
   validate_zabbix_servers MCP_ACL "$MCP_ACL"
   [ -n "$MCP_ACL" ] || fail "MCP_ACL не должен быть пустым"
   if [ -n "$ZABBIX_HOSTNAME" ]; then
@@ -255,7 +255,7 @@ validate_zabbix_servers() {
   for tok in "${tokens[@]}"; do
     [ -n "$tok" ] || fail "$name содержит пустой элемент"
     case "$tok" in
-      0.0.0.0/0|::/0) fail "$name: $tok открывает доступ всем узлам" ;;
+      0.0.0.0/0|::/0|*/0) fail "$name: $tok открывает доступ всем узлам" ;;
     esac
     [[ $tok =~ ^[A-Za-z0-9.:_/-]{1,253}$ ]] || fail "$name: недопустимый адрес '$tok'"
   done
@@ -272,7 +272,7 @@ validate_fw_cidrs() {
   for tok in "${items[@]}"; do
     [ -n "$tok" ] || continue
     case "$tok" in
-      0.0.0.0/0|::/0) fail "$name: $tok открывает доступ всем узлам" ;;
+      0.0.0.0/0|::/0|*/0) fail "$name: $tok открывает доступ всем узлам" ;;
     esac
     if [[ $tok == */* ]]; then
       is_ipv4_cidr "$tok" || fail "$name: '$tok' — ожидается IPv4 или CIDR IPv4"

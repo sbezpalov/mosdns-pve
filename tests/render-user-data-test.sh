@@ -482,12 +482,22 @@ PARAMS
 "$ROOT/build-template.sh" --dry-run --params "$WORK/fw-params.env" --vmid 9054 --ssh-key-file "$WORK/key.pub" > "$WORK/tpl-arm64.log" 2>&1
 grep -Fq 'firewall=1' "$WORK/tpl-arm64.log" || fail "PVE_FIREWALL=yes не выставил firewall=1 в build-template"
 grep -Fq 'aarch64' "$WORK/tpl-arm64.log" || fail "ALPINE_ARCH=aarch64 не попал в план build-template"
+grep -Fq -- '--arch aarch64' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --arch aarch64"
+grep -Fq -- '--bios ovmf' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --bios ovmf"
+grep -Fq -- '--efidisk0' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --efidisk0"
+grep -Fq -- '--scsi1' "$WORK/tpl-arm64.log" || fail "для aarch64 cloud-init должен подключаться к --scsi1"
+if grep -Fq -- '--ide2' "$WORK/tpl-arm64.log"; then
+  fail "для aarch64 не должен использоваться --ide2"
+fi
 
 fw_dir=$WORK/pve-fw
 PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-clone.sh" --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" > "$WORK/clone-fw.log" 2>&1
 fw_file="$fw_dir/156.fw"
 [ -f "$fw_file" ] || fail "deploy-clone с PVE_FIREWALL=yes не создал $fw_file"
 grep -Fxq 'policy_in: DROP' "$fw_file" || fail "в $fw_file отсутствует policy_in: DROP"
+grep -Fxq 'ipfilter: 1' "$fw_file" || fail "в $fw_file отсутствует ipfilter: 1"
+grep -Fxq '[IPSET ipfilter-net0]' "$fw_file" || fail "в $fw_file отсутствует [IPSET ipfilter-net0]"
+grep -Fxq '10.10.10.53' "$fw_file" || fail "в $fw_file отсутствует VM_IP в IPSET ipfilter-net0"
 grep -Fq -- '-dport 53 -source 10.10.10.0/24' "$fw_file" || fail "нет правила DNS в $fw_file"
 grep -Fq -- '-dport 22 -source 10.10.10.10/32' "$fw_file" || fail "нет правила SSH в $fw_file"
 grep -Fq -- '-dport 10050 -source 10.10.10.250' "$fw_file" || fail "нет правила Zabbix в $fw_file"
@@ -498,9 +508,39 @@ fi
 if PVE_FIREWALL=yes PVE_FIREWALL_DNS_CIDRS="0.0.0.0/0" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
   fail "PVE_FIREWALL принял небезопасный CIDR 0.0.0.0/0"
 fi
+if PVE_FIREWALL=yes PVE_FIREWALL_DNS_CIDRS="10.0.0.0/0" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL принял небезопасный CIDR 10.0.0.0/0"
+fi
+if MCP_LISTEN="0.0.0.0:09099" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL пропустил MCP_LISTEN=0.0.0.0:09099 (порт API 9099 с ведущим нулём)"
+fi
+fw_wild_out=$(
+  PVE_FIREWALL_DNS_CIDRS="10.10.10.0/24" PVE_FIREWALL_ADMIN_CIDRS="10.10.10.10/32" \
+    INSTALL_MCP=yes MCP_LISTEN=":8765" MCP_ACL="10.10.10.15/32" VM_IP="" \
+    bash -c 'source "$1/lib/pve-firewall.sh"; render_pve_firewall_rules' _ "$ROOT"
+)
+printf '%s\n' "$fw_wild_out" | grep -Fq -- '-dport 8765 -source 10.10.10.15/32' || fail "MCP_LISTEN=:8765 должен считаться внешним портом в PVE Firewall"
+printf '%s\n' "$fw_wild_out" | grep -Fxq 'ipfilter: 0' || fail "при пустом VM_IP ожидается ipfilter: 0"
 PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --ssh-key-file "$WORK/key.pub" > "$WORK/lxc-dry.log" 2>&1
 grep -Fq '[dry-run] write' "$WORK/lxc-dry.log" || fail "deploy-lxc --dry-run не показал план firewall"
 if "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --parent-nic nic0 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
   fail "deploy-lxc разрешил несовместимую пару PVE_FIREWALL=yes + --parent-nic"
 fi
+# Проверка round-trip write_env_kv из deploy-lxc.sh через load_params_file
+roundtrip_out=$(
+  bash -c '
+    set -e
+    eval "$(sed -n "/^write_env_kv()/,/^}/p" "$1/deploy-lxc.sh")"
+    source "$1/lib/host-common.sh"
+    tmp_env=$2/lxc-roundtrip.env
+    {
+      write_env_kv LOCAL_DNS "77.88.8.8 77.88.8.1"
+      write_env_kv ROUTER_DNS ""
+    } > "$tmp_env"
+    unset LOCAL_DNS ROUTER_DNS
+    load_params "$tmp_env"
+    printf "LOCAL=%s|ROUTER=%s\n" "$LOCAL_DNS" "$ROUTER_DNS"
+  ' _ "$ROOT" "$WORK"
+)
+[ "$roundtrip_out" = "LOCAL=77.88.8.8 77.88.8.1|ROUTER=" ] || fail "сломан round-trip write_env_kv -> load_params: $roundtrip_out"
 printf 'Проверка cloud-init пройдена.\n'

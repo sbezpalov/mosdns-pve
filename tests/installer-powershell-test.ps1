@@ -32,7 +32,12 @@ try {
     'PVE_FIREWALL=yes',
     'PVE_FIREWALL_DNS_CIDRS="10.20.0.0/24"',
     'PVE_FIREWALL_ADMIN_CIDRS="10.20.0.10/32"',
-    'VM_HOSTNAME=mosdns-edge'
+    "VM_HOSTNAME=mosdns-edge`t# inline comment after tab"
+  ) -Encoding Ascii
+
+  $badParamsFile = Join-Path $fixture 'bad.params.env'
+  Set-Content -LiteralPath $badParamsFile -Value @(
+    'UNKNOWN_POST_AUDIT_KEY=1'
   ) -Encoding Ascii
 
   $cases = @(
@@ -52,10 +57,20 @@ try {
   if ($hash -eq $badHash) { $badHash = '1' * 64 }
   & $installer -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $archive -KitSha256 $badHash
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on mismatched -KitSha256' }
-  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '0.0.0.0/0'
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '0.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 0.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '10.0.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 10.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen '127.0.0.1:8765;id'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on invalid -McpListen' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '0.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 0.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '192.168.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 192.168.0.0/0' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -PveFirewall yes -ParentNic eth0
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on -Mode Lxc -PveFirewall yes -ParentNic eth0' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -ParamsFile $badParamsFile
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unknown key in -ParamsFile' }
   & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -ParamsFile (Join-Path $fixture 'missing.params.env')
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on missing -ParamsFile' }
 

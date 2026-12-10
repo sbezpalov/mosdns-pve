@@ -94,7 +94,13 @@ printf '%s\n' "$PUBKEY" > "$stage/vm-admin.pub"
 
 write_env_kv() {
   local key=$1 val=$2
-  printf '%s=%q\n' "$key" "$val"
+  [[ $val != *$'\r'* && $val != *$'\n'* && $val != *"'"* ]] \
+    || fail "значение $key содержит недопустимый символ для передачи в LXC"
+  if [[ $val =~ ^[A-Za-z0-9_./:+-]*$ ]]; then
+    printf '%s=%s\n' "$key" "$val"
+  else
+    printf "%s='%s'\n" "$key" "$val"
+  fi
 }
 {
   write_env_kv VM_IP "$VM_IP"

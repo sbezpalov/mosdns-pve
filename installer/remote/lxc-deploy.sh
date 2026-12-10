@@ -151,6 +151,10 @@ is_physical() {
   return 0
 }
 
+if [ "$PVE_FIREWALL" = yes ] && [ -n "${PARENT_NIC:-}" ]; then
+  fail "PVE_FIREWALL=yes несовместим с PARENT_NIC (macvlan не фильтруется PVE Firewall)"
+fi
+
 parent=
 if [ "$PVE_FIREWALL" != yes ]; then
   if [ -n "$PARENT_NIC" ]; then
