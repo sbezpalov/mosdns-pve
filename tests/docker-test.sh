@@ -40,7 +40,8 @@ fi
 command -v yamllint >/dev/null 2>&1 || fail "нет yamllint"
 yamllint -c "$ROOT/.yamllint.yaml" \
   "$ROOT/docker/docker-compose.yml" \
-  "$ROOT/docker/docker-compose.bridge.yml"
+  "$ROOT/docker/docker-compose.bridge.yml" \
+  "$ROOT/docker/docker-compose.zabbix.yml"
 ok "yamllint compose"
 
 # Порт API не упоминается в compose: его нельзя случайно опубликовать.
@@ -539,6 +540,9 @@ PATH="$timeout_bin:$PATH" DOCKER_CALLS="$WORK/sudo-calls" DOCKER_SCENARIO=sudo \
 grep -Fxq 'sudo -n docker info' "$WORK/sudo-calls"
 
 # Проверка Zabbix sidecar overlay (без docker.sock и без публикации порта 9099)
+[ -f "$ROOT/docker/Dockerfile.zabbix" ] || fail "отсутствует docker/Dockerfile.zabbix"
+grep -Fq 'apk add --no-cache curl' "$ROOT/docker/Dockerfile.zabbix" || fail "Dockerfile.zabbix не ставит curl"
+grep -Fq 'local-names.txt' "$ROOT/docker/apply-params.sh" || fail "apply-params.sh не сохраняет generated/local-names.txt"
 python3 - "$ROOT/docker/docker-compose.zabbix.yml" "$ROOT/docker/zabbix-agent2-sidecar.conf" <<'PY'
 import pathlib, sys, yaml
 
@@ -548,10 +552,13 @@ doc = yaml.safe_load(zbx_yaml)
 assert "9099" not in zbx_yaml and "docker.sock" not in zbx_yaml, "sidecar не должен упоминать 9099 или docker.sock"
 svc = doc["services"]["zabbix-agent2"]
 assert svc["network_mode"] == "service:mosdns"
+assert svc["build"]["dockerfile"] == "Dockerfile.zabbix"
+assert "mosdns-pve-zabbix:7.0" in svc["image"]
 assert svc["cap_drop"] == ["ALL"]
-assert svc["read_only"] is True
+assert "read_only" not in svc and "tmpfs" not in svc
 assert "no-new-privileges:true" in svc["security_opt"]
 assert "ports" not in svc
+assert any(v.endswith(":/etc/zabbix/zabbix_agentd.d/mosdns.conf:ro") for v in svc["volumes"])
 for v in svc["volumes"]:
     assert v.endswith(":ro"), f"том sidecar должен быть :ro: {v}"
 for key in ("mosdns.api.up", "mosdns.metrics", "mosdns.metrics.lld", "mosdns.lists", "mosdns.mcp"):

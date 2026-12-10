@@ -11,9 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
 const configFixture = `# API только локально.
@@ -1145,6 +1148,48 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	if !strings.Contains(readFile(t, dir2, "generated/local-names.txt"), "full:wb.home.arpa") {
 		t.Fatal("импорт не обновил generated/local-names.txt")
 	}
+	secForeign := readFile(t, dir2, "conf.d/forward-foreign.yaml")
+	if !strings.Contains(secForeign, "forward_doh") {
+		t.Fatalf("импорт не перенёс DoH в forward-foreign.yaml:\n%s", secForeign)
+	}
+	profDot := prof
+	profDot.Upstreams = append(append([]store.Upstream(nil), prof.Upstreams...), store.Upstream{
+		Group: "dot", Tag: "cf_dot", Addr: "tls://one.one.one.one", DialAddr: "1.1.1.1",
+	})
+	if resDot := call[ChangeResult](t, ctx, secSession, "mosdns_import_profile", map[string]any{
+		"profile": profDot, "confirm": true,
+	}); !resDot.Applied {
+		t.Fatalf("import_profile с DoT: %+v", resDot)
+	}
+	secForeignDot := readFile(t, dir2, "conf.d/forward-foreign.yaml")
+	if !strings.Contains(secForeignDot, "forward_dot") || !strings.Contains(secForeignDot, "enable_pipeline: true") {
+		t.Fatalf("импорт не перенёс DoT с enable_pipeline в forward-foreign.yaml:\n%s", secForeignDot)
+	}
+	badProf := prof
+	badProf.LocalZones = append(append([]store.Zone(nil), prof.LocalZones...), store.Zone{Name: "regexp:bad", Active: true})
+	if _, failed := callErr(t, ctx, secSession, "mosdns_import_profile", map[string]any{"profile": badProf, "confirm": true}); !failed {
+		t.Fatal("import_profile принял зону с ':'")
+	}
+
+	// Пост-аудит: Explain на TXT не подставляет IP из hosts-home и ad-zones для non-PTR; Rollback удаляет новый отсутствовавший файл.
+	exHostTXT := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "wb.home.arpa", "qtype": "TXT"})
+	if exHostTXT.Verdict != "LOCAL_NODATA" || (exHostTXT.Matched != nil && len(exHostTXT.Matched.Answers) > 0) {
+		t.Fatalf("explain host TXT: %+v", exHostTXT)
+	}
+	exNonPTR := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "1.55.16.172.in-addr.arpa", "qtype": "TXT"})
+	if exNonPTR.Verdict == "AD_PTR" {
+		t.Fatalf("explain ad-zones вне ptr-nets не должен срабатывать для TXT: %+v", exNonPTR)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hosts-override.txt"), []byte("override.example 10.10.10.99\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rbDel := call[ChangeResult](t, ctx, session, "mosdns_rollback", map[string]any{"confirm": true})
+	if !rbDel.Applied {
+		t.Fatalf("rollback удаления отсутствовавшего файла: %+v", rbDel)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dir, "hosts-override.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("rollback не удалил hosts-override.txt, отсутствовавший в снимке: %v", statErr)
+	}
 
 	// 8. Wave 2: forward_router + generated/local-names.txt (честный NXDOMAIN на AAAA) в Explain и SetUpstream(router).
 	routerSet := call[ChangeResult](t, ctx, secSession, "mosdns_set_upstream", map[string]any{
@@ -1187,4 +1232,17 @@ func TestWave1ToolsEndToEnd(t *testing.T) {
 	if !updRes.Applied || updRes.Reloaded || !updForce || !updNoRestart {
 		t.Fatalf("mosdns_update_lists: res=%+v force=%v noRestart=%v", updRes, updForce, updNoRestart)
 	}
+
+	// UpdateLists уважает внутрипроцессную блокировку runtime.AcquireInProcessLock.
+	unlock, lockErr := runtime.AcquireInProcessLock(ctx, dir2)
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
+	shortCtx, cancelShort := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancelShort()
+	if _, err := secService.UpdateLists(shortCtx, false, false, true); !errors.Is(err, context.DeadlineExceeded) {
+		unlock()
+		t.Fatalf("UpdateLists должен ждать AcquireInProcessLock: %v", err)
+	}
+	unlock()
 }

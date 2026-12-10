@@ -1103,6 +1103,11 @@ zabbix_export:
               parameters:
                 - $.mcp.cert_days_left
               error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^-?[0-9]+(\.[0-9]+)?$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000205
               expression: '{$MOSDNS.MCP.MONITOR}=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.mcp.cert.days_left)<{$MOSDNS.MCP.CERT.WARN.DAYS}'

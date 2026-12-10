@@ -3,7 +3,10 @@
 # Запуск: ./docker/mosdns-docker.sh up --with-zabbix
 services:
   zabbix-agent2:
-    image: "${ZABBIX_AGENT2_IMAGE:-zabbix/zabbix-agent2:alpine-7.0-latest}"
+    build:
+      context: .
+      dockerfile: Dockerfile.zabbix
+    image: "${ZABBIX_AGENT2_IMAGE:-mosdns-pve-zabbix:7.0}"
     container_name: mosdns-pve-zabbix
     network_mode: "service:mosdns"
     depends_on:
@@ -12,10 +15,6 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m
-      - /var/lib/zabbix:size=16m
     environment:
       ZBX_HOSTNAME: "${ZABBIX_HOSTNAME:-mosdns-docker}"
       ZBX_SERVER_HOST: "${ZABBIX_SERVER:-127.0.0.1}"
@@ -24,7 +23,7 @@ services:
     volumes:
       - "${MOSDNS_LISTS_DIR:-./data/lists}:/etc/mosdns/lists:ro"
       - "../zabbix/libexec/mosdns-metrics.sh:/usr/local/libexec/mosdns-metrics.sh:ro"
-      - "./zabbix-agent2-sidecar.conf:/etc/zabbix/zabbix_agent2.d/mosdns.conf:ro"
+      - "./zabbix-agent2-sidecar.conf:/etc/zabbix/zabbix_agentd.d/mosdns.conf:ro"
     restart: unless-stopped
     logging:
       driver: json-file

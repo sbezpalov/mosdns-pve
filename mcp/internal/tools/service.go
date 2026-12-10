@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
@@ -31,7 +30,6 @@ const (
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
 type Service struct {
-	mu              sync.Mutex
 	Dir             string
 	MaintenanceLock string
 	PendingSnapshot string
@@ -621,9 +619,17 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 		return ChangeResult{}, err
 	}
 	backups := maps.Clone(prepared.Backups)
-	if reload && !slices.Contains(result.Files, generatedPTR) {
-		// mosdns-ctl reload пересоздаёт PTR даже при правке другого файла.
-		reloadBackups, err := runtime.BackupFiles(s.Dir, []string{generatedPTR})
+	var reloadRels []string
+	if reload {
+		for _, genRel := range []string{generatedPTR, generatedLocalNames} {
+			if !slices.Contains(result.Files, genRel) {
+				reloadRels = append(reloadRels, genRel)
+			}
+		}
+	}
+	if len(reloadRels) > 0 {
+		// mosdns-ctl reload пересоздаёт PTR и local-names даже при правке другого файла.
+		reloadBackups, err := runtime.BackupFiles(s.Dir, reloadRels)
 		if err != nil {
 			return ChangeResult{}, err
 		}
@@ -776,6 +782,10 @@ func relsOf(changes []runtime.Change) []string {
 func previewOf(changes []runtime.Change) map[string]string {
 	out := make(map[string]string, len(changes))
 	for _, change := range changes {
+		if change.Delete {
+			out[change.Rel] = "(будет удалён)"
+			continue
+		}
 		out[change.Rel] = string(change.Data)
 	}
 	return out
@@ -814,6 +824,13 @@ func (s *Service) Recover(ctx context.Context, confirm bool) (ChangeResult, erro
 	if recoverFn == nil {
 		return ChangeResult{}, fmt.Errorf("команда recover недоступна")
 	}
+	if s.Dir != "" {
+		unlock, err := runtime.AcquireInProcessLock(ctx, s.Dir)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		defer unlock()
+	}
 	out, err := recoverFn(ctx)
 	if err != nil {
 		return ChangeResult{}, err
@@ -826,7 +843,7 @@ func (s *Service) Recover(ctx context.Context, confirm bool) (ChangeResult, erro
 }
 
 // UpdateLists запускает обновление списков (ru-domains, ads-domains, geoip-ru, TI-фиды).
-// Обновлятор сам берёт MAINTENANCE_LOCK; MCP удерживает только внутрипроцессный s.mu.
+// Обновлятор сам берёт MAINTENANCE_LOCK; MCP удерживает внутрипроцессную блокировку каталога.
 func (s *Service) UpdateLists(ctx context.Context, force, noRestart, confirm bool) (ChangeResult, error) {
 	if !confirm {
 		return ChangeResult{}, fmt.Errorf("обновление списков не выполнено: передайте confirm=true")
@@ -834,8 +851,13 @@ func (s *Service) UpdateLists(ctx context.Context, force, noRestart, confirm boo
 	if s.ListsUpdater == nil {
 		return ChangeResult{}, fmt.Errorf("обновление списков не настроено")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.Dir != "" {
+		unlock, err := runtime.AcquireInProcessLock(ctx, s.Dir)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		defer unlock()
+	}
 	if s.PendingSnapshot != "" {
 		if _, err := os.Lstat(s.PendingSnapshot); err == nil {
 			return ChangeResult{}, fmt.Errorf("обнаружен прерванный откат (%s); сначала выполните mosdns_recover", s.PendingSnapshot)
@@ -870,14 +892,20 @@ func (s *Service) Rollback(ctx context.Context, previous, dryRun, confirm, reloa
 		var changes []runtime.Change
 		for _, rel := range runtime.Editable() {
 			backupPath := backups[rel]
+			curPath := filepath.Join(s.Dir, filepath.FromSlash(rel))
 			if backupPath == "" {
+				if _, statErr := os.Lstat(curPath); statErr == nil {
+					changes = append(changes, runtime.Change{Rel: rel, Delete: true})
+				} else if !errors.Is(statErr, os.ErrNotExist) {
+					return nil, fmt.Errorf("проверка %s: %w", rel, statErr)
+				}
 				continue
 			}
 			snapData, err := os.ReadFile(backupPath)
 			if err != nil {
 				return nil, fmt.Errorf("чтение снимка %s: %w", rel, err)
 			}
-			curData, curErr := os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(rel)))
+			curData, curErr := os.ReadFile(curPath)
 			if curErr == nil && bytes.Equal(curData, snapData) {
 				continue
 			}

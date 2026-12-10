@@ -76,7 +76,7 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 	// 1. Маршрутизация PTR.
 	if hasPTR {
 		if m, ok := s.findIPMatch([]string{"ptr-nets.txt"}, ptrIP); ok {
-			if ptrMatch, ok := s.findArbitraryMatch([]string{generatedPTR}, qname, "PTR"); ok {
+			if ptrMatch, ok := s.findArbitraryMatch([]string{generatedPTR}, qname, qt); ok {
 				view.Verdict = "LOCAL_PTR"
 				view.Route = "ptr_local"
 				view.RCode = "NOERROR"
@@ -98,12 +98,14 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 			view.Notes = append(view.Notes, "Локальной PTR-записи нет в generated/ptr-home.txt")
 			return view, nil
 		}
-		if adMatch, ok := s.findDomainMatch([]string{"ad-zones.txt"}, qname); ok {
-			view.Verdict = "AD_PTR"
-			view.Route = "forward_ad"
-			view.RCode = "UPSTREAM"
-			view.Matched = &adMatch
-			return view, nil
+		if qt == "PTR" {
+			if adMatch, ok := s.findDomainMatch([]string{"ad-zones.txt"}, qname); ok {
+				view.Verdict = "AD_PTR"
+				view.Route = "forward_ad"
+				view.RCode = "UPSTREAM"
+				view.Matched = &adMatch
+				return view, nil
+			}
 		}
 		if privMatch, ok := s.findIPMatch([]string{"private-nets.txt"}, ptrIP); ok {
 			view.Verdict = "PRIVATE_PTR"
@@ -423,8 +425,6 @@ func (s *Service) findHostMatch(rels []string, qname, qtype string) (ExplainMatc
 					if addr.Is6() {
 						answers = append(answers, addr.String())
 					}
-				default:
-					answers = append(answers, addr.String())
 				}
 			}
 			found = ExplainMatch{File: rel, Line: lineno, Rule: fields[0], Answers: answers}

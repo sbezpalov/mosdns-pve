@@ -14,10 +14,11 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
-// Change — новое содержимое файла относительно каталога mosdns.
+// Change — новое содержимое файла или удаление файла относительно каталога mosdns.
 type Change struct {
-	Rel  string
-	Data []byte
+	Rel    string
+	Data   []byte
+	Delete bool
 }
 
 // Checker запускает пробную конфигурацию. В комплекте это mosdns-ctl check.
@@ -101,6 +102,13 @@ func (p *PreparedChanges) Apply(ctx context.Context, check Checker) (map[string]
 			return applied, err
 		}
 		path := p.resolved[i]
+		if change.Delete {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return applied, err
+			}
+			applied[change.Rel] = p.Backups[change.Rel]
+			continue
+		}
 		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
 			return applied, err
 		}

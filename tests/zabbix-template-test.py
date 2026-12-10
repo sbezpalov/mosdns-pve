@@ -372,6 +372,12 @@ def main():
     lld_rule = next(r for r in (template.get("discovery_rules") or []) if r.get("key") == "mosdns.metrics.lld")
     if lld_rule.get("timeout") != "10s":
         fail("mosdns.metrics.lld: правило LLD должно иметь timeout: 10s")
+    cert_steps = items_by_key["mosdns.mcp.cert.days_left"].get("preprocessing") or []
+    if not any(
+        s.get("type") == "REGEX" and s.get("error_handler") == "DISCARD_VALUE"
+        for s in cert_steps
+    ):
+        fail("mosdns.mcp.cert.days_left должен отбрасывать JSON null через REGEX DISCARD_VALUE")
 
     print("ok zabbix template")
 

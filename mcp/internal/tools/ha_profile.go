@@ -171,6 +171,9 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		zLines = append(zLines, "# Локальные зоны mosdns.")
 		seenZone := map[string]bool{}
 		for _, z := range prof.LocalZones {
+			if strings.Contains(z.Name, ":") {
+				return nil, fmt.Errorf("local_zones: модификаторы с ':' не допускаются (%q)", z.Name)
+			}
 			checked, err := validate.Domain(z.Name)
 			if err != nil {
 				return nil, fmt.Errorf("local_zones: %w", err)
@@ -398,6 +401,67 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				changes = append(changes, runtime.Change{
 					Rel:  "conf.d/forward-router.yaml",
 					Data: []byte(buildForwardDoc("forward_router", ups, true)),
+				})
+			}
+			dohUps := byGroup["doh"]
+			dotUps := byGroup["dot"]
+			if len(dohUps) > 0 || len(dotUps) > 0 {
+				if len(dohUps) == 0 || len(dotUps) == 0 {
+					if curForeign, err := s.read("conf.d/forward-foreign.yaml"); err == nil {
+						curUps, _ := store.ReadUpstreams(curForeign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
+						for _, u := range curUps {
+							if u.Group == "doh" && len(byGroup["doh"]) == 0 {
+								dohUps = append(dohUps, u)
+							} else if u.Group == "dot" && len(byGroup["dot"]) == 0 {
+								dotUps = append(dotUps, u)
+							}
+						}
+					}
+				}
+				var fb strings.Builder
+				fb.WriteString("plugins:\n")
+				writeGroup := func(pluginTag string, ups []store.Upstream, enablePipeline bool) {
+					fb.WriteString("  - tag: " + pluginTag + "\n")
+					fb.WriteString("    type: forward\n")
+					fb.WriteString("    args:\n")
+					if len(ups) >= 2 {
+						fb.WriteString("      concurrent: 2\n")
+					}
+					fb.WriteString("      upstreams:\n")
+					for _, u := range ups {
+						fb.WriteString("        - tag: " + u.Tag + "\n")
+						fb.WriteString("          addr: " + u.Addr + "\n")
+						if u.DialAddr != "" {
+							fb.WriteString("          dial_addr: " + u.DialAddr + "\n")
+						}
+						if enablePipeline {
+							fb.WriteString("          enable_pipeline: true\n")
+						}
+					}
+					fb.WriteString("\n")
+				}
+				if len(dohUps) > 0 {
+					writeGroup("forward_doh", dohUps, false)
+				}
+				if len(dotUps) > 0 {
+					writeGroup("forward_dot", dotUps, true)
+				}
+				if len(dohUps) > 0 {
+					fb.WriteString("  - tag: seq_forward_doh\n    type: sequence\n    args:\n      - exec: $forward_doh\n      - matches: \"!rcode 0 3\"\n        exec: drop_resp\n\n")
+				}
+				if len(dotUps) > 0 {
+					fb.WriteString("  - tag: seq_forward_dot\n    type: sequence\n    args:\n      - exec: $forward_dot\n      - matches: \"!rcode 0 3\"\n        exec: drop_resp\n\n")
+				}
+				if len(dohUps) > 0 && len(dotUps) > 0 {
+					fb.WriteString("  - tag: forward_foreign\n    type: fallback\n    args:\n      primary: seq_forward_doh\n      secondary: seq_forward_dot\n      threshold: 1200\n")
+				} else if len(dohUps) > 0 {
+					fb.WriteString("  - tag: forward_foreign\n    type: sequence\n    args:\n      - exec: $seq_forward_doh\n")
+				} else {
+					fb.WriteString("  - tag: forward_foreign\n    type: sequence\n    args:\n      - exec: $seq_forward_dot\n")
+				}
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-foreign.yaml",
+					Data: []byte(fb.String()),
 				})
 			}
 		}

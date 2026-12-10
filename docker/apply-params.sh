@@ -80,6 +80,7 @@ each_params_file() {
   done
   if [ -f "$params_pending/startup" ]; then
     "$action" ptr-home.txt "$DEST/generated/ptr-home.txt" "$config_stage" || return 1
+    "$action" local-names.txt "$DEST/generated/local-names.txt" "$config_stage" || return 1
   fi
   if [ "${record_request:-0}" -eq 1 ] || [ -f "$params_pending/next-request" ]; then
     "$action" .params-request-applied "$STATE/.params-request-applied" "$state_stage" || return 1
