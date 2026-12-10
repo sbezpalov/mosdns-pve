@@ -7,6 +7,18 @@ set -euo pipefail
 input=${1:?}
 dest_root=${2:?}
 manifest=${3:?}
+self_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+kit_helper=
+for cand in "$self_dir/../vm/mosdns_kit.py" "$self_dir/../../vm/mosdns_kit.py"; do
+  if [ -r "$cand" ]; then
+    kit_helper=$cand
+    break
+  fi
+done
+if [ -n "$kit_helper" ] && command -v python3 >/dev/null 2>&1; then
+  exec python3 -B -X utf8 "$kit_helper" decode-user-data "$input" "$dest_root" "$manifest"
+fi
+
 [ -f "$input" ] || { printf 'ОШИБКА: нет user-data: %s\n' "$input" >&2; exit 1; }
 mkdir -p -- "$dest_root"
 : > "$manifest"

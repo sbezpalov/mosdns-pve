@@ -199,7 +199,7 @@ SH
 # --- lxc-deploy.sh: тип хранилища для корневого тома ---------------------------
 lxc_kit=$WORK/lxc-kit
 mkdir -p "$lxc_kit/lib" "$lxc_kit/remote"
-cp "$ROOT/lib/pve-storage.sh" "$ROOT/lib/pve-guest.sh" "$lxc_kit/lib/"
+cp "$ROOT/lib/pve-storage.sh" "$ROOT/lib/pve-guest.sh" "$ROOT/lib/pve-firewall.sh" "$lxc_kit/lib/"
 touch "$lxc_kit/vm-admin.pub"
 cat > "$lxc_kit/lib/render-user-data.sh" <<'SH'
 #!/bin/bash
@@ -312,7 +312,7 @@ lxc_storage_plan() (
           cached-large) awk 'BEGIN { for (i=0; i<5000; i++) printf "local:vztmpl/archive-%d.tar.xz 3.00MB\n", i }' ;;
           list-error) printf 'mock PVE: storage went offline\n' >&2; return 41 ;;
         esac ;;
-      "download local $lxc_alpine_template") printf 'download %s\n' "$3" >> "$lxc_template_calls" ;;
+      "download local $lxc_alpine_template"|download\ local\ alpine-*) printf 'download %s\n' "$3" >> "$lxc_template_calls" ;;
       *) return 99 ;;
     esac
   }
@@ -334,6 +334,8 @@ lxc_storage_plan() (
     VM_IP=192.0.2.53 VM_CIDR=24 GATEWAY=192.0.2.1 VM_HOSTNAME=mosdns \
     VM_NAMESERVER=192.0.2.1 SEARCH_DOMAIN="${MOCK_SEARCH_DOMAIN-home.arpa}" SSH_PUBKEY_FILE="$lxc_kit/vm-admin.pub" \
     MOSDNS_VERSION=v5.3.4 CORES=1 MEMORY=512 DISK_GB=2 \
+    ALPINE_ARCH="${MOCK_ALPINE_ARCH-}" PVE_FIREWALL="${MOCK_PVE_FIREWALL-no}" \
+    PVE_FIREWALL_DIR="${MOCK_PVE_FIREWALL_DIR-}" PVE_FIREWALL_DNS_CIDRS="${MOCK_PVE_FW_DNS-}" \
     bash "$lxc_script"
 )
 
@@ -702,16 +704,19 @@ printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest:
 
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
 kit_stage=$WORK/kit-src
-mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d"
+mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d" "$kit_stage/mcp/scripts" "$kit_stage/mcp/openrc"
 cp "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$kit_stage/"
 cp -R "$ROOT/vm" "$ROOT/mosdns" "$kit_stage/"
 cat "$ROOT/tests/fixtures/mock-trial-mosdns.sh" >> "$kit_stage/vm/common.sh"
 cp "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$kit_stage/zabbix/libexec/"
 cp "$ROOT/zabbix/install-agent.sh" "$kit_stage/zabbix/"
 cp "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$kit_stage/zabbix/zabbix_agent2.d/"
+cp "$ROOT/mcp/scripts/gen-self-signed-cert.sh" "$kit_stage/mcp/scripts/"
+cp "$ROOT/mcp/openrc/mosdns-mcp" "$kit_stage/mcp/openrc/"
+cp "$ROOT/mcp/logrotate-mosdns-mcp" "$ROOT/mcp/mosdns-mcp.env.example" "$kit_stage/mcp/"
 
 kit_tgz=$WORK/mosdns-pve-kit.tar.gz
-tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix
+tar -czf "$kit_tgz" -C "$kit_stage" config.yaml update-lists.sh vm mosdns zabbix mcp
 kit_sha=$(sha256sum "$kit_tgz")
 kit_sha=${kit_sha%% *}
 
@@ -846,10 +851,13 @@ setup_fake_guest
 printf '# my manual config\nhttp: "127.0.0.1:9099"\n' > "$MOSDNS_DIR/config.yaml"
 PATH="$guest_bin:$PATH" MOCK_DIG_BIN="$guest_bin/dig" \
   UPGRADE_ARCHIVE="$kit_tgz" UPGRADE_SHA256="$kit_sha" \
-  UPGRADE_KEEP_CONFIG=1 UPGRADE_NO_RESTART=1 \
+  UPGRADE_KEEP_CONFIG=1 UPGRADE_WITH_MCP=1 UPGRADE_NO_RESTART=1 \
+  MCP_SHARE_DIR="$WORK/g/usr/local/share/mosdns-mcp" \
   sh "$ROOT/installer/remote/guest-upgrade.sh"
 grep -Fxq '# my manual config' "$MOSDNS_DIR/config.yaml" || fail "guest-upgrade UPGRADE_KEEP_CONFIG=1 затёр config.yaml"
 [ -x "$MOSDNS_SBIN_DIR/mosdns-ctl" ] || fail "guest-upgrade через env не обновил mosdns-ctl"
+[ -x "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || fail "guest-upgrade UPGRADE_WITH_MCP=1 не установил mosdns-mcp-install"
+[ -x "$INIT_DIR/mosdns-mcp" ] || fail "guest-upgrade UPGRADE_WITH_MCP=1 не установил OpenRC mosdns-mcp"
 
 # --- guest-verify.sh: проверка службы, loopback API и DNS-запросов ------------
 verify_bin=$WORK/verify-bin
@@ -1115,5 +1123,65 @@ chmod +x "$verify_bin/curl" "$verify_bin/rc-service"
 verify_fail=$(verify_guest)
 printf '%s\n' "$verify_fail" | grep -Fxq 'api=fail' || fail "guest-verify не сообщил api=fail"
 printf '%s\n' "$verify_fail" | grep -Fxq 'service=stopped' || fail "guest-verify не сообщил service=stopped"
+
+# W3-3: LXC aarch64, PVE_FIREWALL veth/macvlan конфликт и remote-upgrade.sh --dry-run
+if MOCK_PVE_FIREWALL=yes lxc_storage_plan ct-only 2 macvlan 2>/dev/null; then
+  fail "lxc-deploy допустил PVE_FIREWALL=yes в режиме macvlan"
+fi
+fw_lxc_dir=$WORK/lxc-fw
+lxc_out=$(MOCK_PVE_FIREWALL=yes MOCK_PVE_FIREWALL_DIR="$fw_lxc_dir" MOCK_PVE_FW_DNS="192.0.2.0/24" lxc_storage_plan ct-only 2 veth 2>&1) \
+  || fail "lxc-deploy отверг PVE_FIREWALL=yes в режиме veth: $lxc_out"
+grep -Fq 'firewall=1' "$lxc_kit/pct-create" || fail "lxc-deploy не включил firewall=1 в --net0"
+grep -Fxq 'policy_in: DROP' "$fw_lxc_dir/153.fw" || fail "lxc-deploy не записал $fw_lxc_dir/153.fw"
+
+lxc_arm_out=$(MOCK_ALPINE_ARCH=aarch64 lxc_storage_plan ct-only 1 veth catalog-fallback 2>&1) || true
+grep -Fq 'alpine-99.9-default_20261201_arm64.tar.xz' "$lxc_kit/template-catalog-fallback.calls" \
+  || fail "lxc-deploy для ALPINE_ARCH=aarch64 не выбрал arm64-шаблон: $lxc_arm_out"
+
+remote_dry=$(bash "$ROOT/remote-upgrade.sh" --host 10.10.10.54,10.10.10.53 --with-mcp --dry-run 2>&1) \
+  || fail "remote-upgrade --dry-run завершился ошибкой: $remote_dry"
+printf '%s\n' "$remote_dry" | grep -Fq '10.10.10.54 10.10.10.53' || fail "remote-upgrade --dry-run потерял список узлов"
+printf '%s\n' "$remote_dry" | grep -Fq 'with_mcp=1' || fail "remote-upgrade --dry-run потерял флаг --with-mcp"
+
+# Проверка mock ssh/scp для remote-upgrade.sh: IPv6 скобки в scp, api-check + guest-verify и очистка remote_tmp
+mock_ssh_dir=$WORK/mock-remote-bin
+mkdir -p "$mock_ssh_dir"
+cat > "$mock_ssh_dir/ssh" <<'SH'
+#!/bin/sh
+printf 'SSH_CMD: %s\n' "$*" >> "$MOCK_SSH_LOG"
+case "$*" in
+  *'mktemp -d /tmp/mosdns-pve-upgrade.'*)
+    printf '/tmp/mosdns-pve-upgrade.Test123456\n'
+    ;;
+  *'rm -rf -- "$d"'*)
+    cat >/dev/null
+    ;;
+  *'sh -s'*)
+    stdin_body=$(cat)
+    if printf '%s' "$stdin_body" | grep -Fq 'mosdns_dir='; then
+      printf 'mosdns_dir=yes\nuid=0\ndoas=no\nsudo=no\n'
+    elif printf '%s' "$stdin_body" | grep -Fq 'mosdns_api_ok'; then
+      printf '%s\n' "$stdin_body" > "$MOCK_VERIFY_SCRIPT"
+      printf 'api=ok\ndns_local_status=NOERROR\ndns_tcp_local_status=NOERROR\n'
+    fi
+    ;;
+esac
+SH
+cat > "$mock_ssh_dir/scp" <<'SH'
+#!/bin/sh
+printf 'SCP: %s\n' "$*" >> "$MOCK_SCP_LOG"
+SH
+chmod +x "$mock_ssh_dir/ssh" "$mock_ssh_dir/scp"
+printf 'dummy-key\n' > "$WORK/mock.key"
+MOCK_SSH_LOG="$WORK/mock-ssh.log" MOCK_SCP_LOG="$WORK/mock-scp.log" MOCK_VERIFY_SCRIPT="$WORK/mock-verify-script.sh" \
+  PATH="$mock_ssh_dir:$PATH" bash "$ROOT/remote-upgrade.sh" --host 'fd00::53' --key-file "$WORK/mock.key" > "$WORK/remote-ipv6.log" 2>&1 \
+  || fail "remote-upgrade mock IPv6 завершился ошибкой: $(cat "$WORK/remote-ipv6.log")"
+grep -Fq '[fd00::53]:/tmp/mosdns-pve-upgrade.Test123456/mosdns-pve-kit.tar.gz' "$WORK/mock-scp.log" \
+  || fail "scp в remote-upgrade не экранировал IPv6 адрес скобками"
+grep -Fq 'mosdns_api_ok()' "$WORK/mock-verify-script.sh" \
+  || fail "remote-upgrade не передал api-check.sh перед guest-verify.sh"
+# shellcheck disable=SC2016
+grep -Fq 'rm -rf -- "$d"' "$WORK/mock-ssh.log" \
+  || fail "remote-upgrade не очистил временный каталог на госте"
 
 printf 'Проверка installer/remote пройдена.\n'

@@ -17,6 +17,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$WORK/bin"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+cp "$ROOT/vm/mosdns_kit.py" "$WORK/mosdns_kit.py"
 export MOSDNS_LIB="$WORK/common.sh"
 export REAL_SLEEP REAL_MV RESTART_COUNT="$WORK/restarts"
 export MOCK_CONFIG_CONV="$ROOT/tests/fixtures/mosdns-config-conv.py" PROBE_LOG="$WORK/probe-log"
@@ -210,12 +211,19 @@ cmp -s "$ROOT/update-lists.sh" "$MOSDNS_SBIN_DIR/mosdns-update-lists" || fail "m
 cmp -s "$ROOT/vm/prepare-cache.py" "$MOSDNS_LIB_DIR/prepare-cache.py" || fail "prepare-cache.py не установлен"
 cmp -s "$ROOT/vm/start-mosdns.py" "$MOSDNS_LIB_DIR/start-mosdns.py" || fail "start-mosdns.py не установлен"
 cmp -s "$ROOT/vm/threat-feeds.py" "$MOSDNS_LIB_DIR/threat-feeds.py" || fail "threat-feeds.py не добавлен"
+cmp -s "$ROOT/vm/explain-domain.py" "$MOSDNS_LIB_DIR/explain-domain.py" || fail "explain-domain.py не добавлен"
 cmp -s "$ROOT/vm/inco-enterprise-ca.pem" "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" || fail "inco-enterprise-ca.pem не добавлен"
 cmp -s "$ROOT/vm/upgrade-kit.sh" "$MOSDNS_SBIN_DIR/mosdns-upgrade" || fail "mosdns-upgrade не установлен"
 cmp -s "$ROOT/zabbix/libexec/mosdns-metrics.sh" "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" || fail "mosdns-metrics.sh не обновлён"
 cmp -s "$ROOT/zabbix/install-agent.sh" "$MOSDNS_SBIN_DIR/mosdns-zabbix-install" || fail "mosdns-zabbix-install не добавлен"
 [ -f "$MOSDNS_DIR/ad-zones.txt" ] || fail "ad-zones.txt не добавлен"
+[ -f "$MOSDNS_DIR/extra-allow.txt" ] || fail "extra-allow.txt не добавлен"
 [ -f "$MOSDNS_DIR/conf.d/forward-ad.yaml" ] || fail "forward-ad.yaml не добавлен"
+[ -f "$MOSDNS_DIR/conf.d/forward-router.yaml" ] || fail "forward-router.yaml не добавлен"
+[ -f "$MOSDNS_DIR/hosts-override.txt" ] || fail "hosts-override.txt не добавлен"
+[ -f "$MOSDNS_DIR/local-records.txt" ] || fail "local-records.txt не добавлен"
+[ -f "$MOSDNS_DIR/generated/local-names.txt" ] || fail "local-names.txt не сгенерирован"
+[ -f "$MOSDNS_DIR/generated/hosts-node.txt" ] || fail "hosts-node.txt не создан"
 [ -f "$MOSDNS_DIR/lists/threat-domains.txt" ] || fail "threat-domains.txt не добавлен"
 [ -f "$MOSDNS_DIR/lists/threat-ips.txt" ] || fail "threat-ips.txt не добавлен"
 
@@ -528,6 +536,7 @@ for ptr_before in absent existing; do
     cmp -s "$WORK/old-ptr.txt" "$ptr_file" || fail "откат не восстановил прежний ptr-home.txt"
   else
     [ ! -e "$ptr_file" ] || fail "откат не удалил новый ptr-home.txt"
+    [ ! -e "$MOSDNS_DIR/generated/local-names.txt" ] || fail "откат не удалил новый local-names.txt"
   fi
   [ "$(cat "$RESTART_COUNT")" = 2 ] || fail "сервис не был перезапущен после отката PTR"
 done
@@ -649,5 +658,55 @@ cmp -s "$ROOT/zabbix/zabbix_agent2.d/mosdns.conf" "$ZABBIX_CONFD_DIR/mosdns.conf
 printf 'Server=10.10.10.250\n' > "$ZABBIX_CONFD_DIR/mosdns.conf"
 upgrade --from "$ROOT" --with-zabbix --no-restart
 grep -Fxq 'Server=10.10.10.250' "$ZABBIX_CONFD_DIR/mosdns.conf" || fail "--with-zabbix перезаписал настроенный mosdns.conf"
+
+# --with-mcp устанавливает помощники и службу OpenRC, не затрагивая существующий conf.d/mosdns-mcp
+setup_vm
+export MCP_SHARE_DIR="$WORK/vm/usr/local/share/mosdns-mcp"
+rm -f -- "$MOSDNS_SBIN_DIR/mosdns-mcp-install" "$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" "$INIT_DIR/mosdns-mcp" \
+  "$LOGROTATE_DIR/mosdns-mcp" "$MCP_SHARE_DIR/mosdns-mcp.env.example"
+printf '# operator mcp conf\nexport MOSDNS_MCP_TOKEN_FILE=/etc/mosdns-mcp/token\n' > "$CONFD_DIR/mosdns-mcp"
+upgrade --from "$ROOT" --with-mcp --no-restart
+[ -x "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || fail "--with-mcp не установил mosdns-mcp-install"
+[ -x "$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" ] || fail "--with-mcp не установил mosdns-mcp-gen-cert"
+[ -x "$INIT_DIR/mosdns-mcp" ] || fail "--with-mcp не установил OpenRC mosdns-mcp"
+[ -f "$LOGROTATE_DIR/mosdns-mcp" ] || fail "--with-mcp не установил logrotate mosdns-mcp"
+[ -f "$MCP_SHARE_DIR/mosdns-mcp.env.example" ] || fail "--with-mcp не установил mosdns-mcp.env.example"
+grep -Fxq '# operator mcp conf' "$CONFD_DIR/mosdns-mcp" || fail "--with-mcp перезаписал conf.d/mosdns-mcp"
+
+# .stock-manifest.sha256: обновляет неизменённый allow-domains.txt и сохраняет отредактированный
+setup_vm
+rm -f -- "$MOSDNS_DIR/allow-domains.txt"
+upgrade --from "$ROOT" --no-restart
+[ -f "$MOSDNS_DIR/.stock-manifest.sha256" ] || fail "upgrade не создал .stock-manifest.sha256"
+cmp -s "$ROOT/mosdns/allow-domains.txt" "$MOSDNS_DIR/allow-domains.txt" || fail "не установлен allow-domains.txt"
+mkdir -p "$WORK/stock-kit"
+cp -R "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$ROOT/vm" "$ROOT/mosdns" "$ROOT/zabbix" "$ROOT/mcp" "$WORK/stock-kit/"
+printf '\ndomain:new-stock-smart.example\n' >> "$WORK/stock-kit/mosdns/allow-domains.txt"
+upgrade --from "$WORK/stock-kit" --no-restart
+grep -Fxq 'domain:new-stock-smart.example' "$MOSDNS_DIR/allow-domains.txt" \
+  || fail ".stock-manifest не обновил неизменённый allow-domains.txt"
+printf '\ndomain:operator-edited.example\n' >> "$MOSDNS_DIR/allow-domains.txt"
+printf '\ndomain:newer-stock-smart.example\n' >> "$WORK/stock-kit/mosdns/allow-domains.txt"
+upgrade --from "$WORK/stock-kit" --no-restart
+grep -Fxq 'domain:operator-edited.example' "$MOSDNS_DIR/allow-domains.txt" \
+  || fail ".stock-manifest перезаписал изменённый оператором allow-domains.txt"
+if grep -Fxq 'domain:newer-stock-smart.example' "$MOSDNS_DIR/allow-domains.txt"; then
+  fail "обновился allow-domains.txt после правки оператора"
+fi
+
+# --keep-config не должен выкидывать неизменённый forward-foreign.yaml из .stock-manifest.sha256
+setup_vm
+upgrade --from "$ROOT" --no-restart
+upgrade --from "$WORK/stock-kit" --keep-config --no-restart
+grep -Fq 'conf.d/forward-foreign.yaml' "$MOSDNS_DIR/.stock-manifest.sha256" \
+  || fail "--keep-config удалил forward-foreign.yaml из .stock-manifest.sha256"
+
+# Комментарий после addr в forward-local.yaml не попадает в сгенерированный forward-router.yaml
+setup_vm
+rm -f -- "$MOSDNS_DIR/conf.d/forward-router.yaml"
+printf 'plugins:\n  - tag: forward_local\n    type: forward\n    args:\n      upstreams:\n        - tag: l1\n          addr: "77.88.8.8" # primary ru\n' > "$MOSDNS_DIR/conf.d/forward-local.yaml"
+upgrade --from "$ROOT" --no-restart
+grep -Fq 'addr: "77.88.8.8"' "$MOSDNS_DIR/conf.d/forward-router.yaml" \
+  || fail "в forward-router.yaml попал комментарий или сломался формат адреса"
 
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

@@ -1,0 +1,32 @@
+# Необязательный sidecar Zabbix Agent 2 для Docker.
+# Делит сетевое пространство контейнера mosdns (loopback-метрики без публикации API и без сокета Docker).
+# Запуск: ./docker/mosdns-docker.sh up --with-zabbix
+services:
+  zabbix-agent2:
+    build:
+      context: .
+      dockerfile: Dockerfile.zabbix
+    image: "${ZABBIX_AGENT2_IMAGE:-mosdns-pve-zabbix:7.0}"
+    container_name: mosdns-pve-zabbix
+    network_mode: "service:mosdns"
+    depends_on:
+      - mosdns
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ZBX_HOSTNAME: "${ZABBIX_HOSTNAME:-mosdns-docker}"
+      ZBX_SERVER_HOST: "${ZABBIX_SERVER:-127.0.0.1}"
+      ZBX_ACTIVESERVERS: "${ZABBIX_SERVER_ACTIVE:-${ZABBIX_SERVER:-127.0.0.1}}"
+      ZBX_TIMEOUT: "8"
+    volumes:
+      - "${MOSDNS_LISTS_DIR:-./data/lists}:/etc/mosdns/lists:ro"
+      - "../zabbix/libexec/mosdns-metrics.sh:/usr/local/libexec/mosdns-metrics.sh:ro"
+      - "./zabbix-agent2-sidecar.conf:/etc/zabbix/zabbix_agentd.d/mosdns.conf:ro"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -22,7 +22,7 @@ RUN apk add --no-cache \
     && adduser -S -D -H -u 10053 -h /var/lib/mosdns -s /sbin/nologin -G mosdns mosdns \
     && mkdir -p /var/lib/mosdns /var/log/mosdns /run/mosdns /etc/mosdns
 
-COPY docker/mosdns-v5.3.4.sha256 /tmp/mosdns.sha256
+COPY mosdns/mosdns-release.sha256 /tmp/mosdns.sha256
 
 # Архитектуру берём из uname внутри стадии: buildx выполняет RUN уже под целевой платформой.
 RUN arch=$(uname -m) \
@@ -31,6 +31,7 @@ RUN arch=$(uname -m) \
          aarch64) asset=mosdns-linux-arm64.zip ;; \
          *) printf 'неподдерживаемая архитектура: %s\n' "$arch" >&2; exit 1 ;; \
        esac \
+    && grep -Fx "# MOSDNS_VERSION=v${MOSDNS_VERSION}" /tmp/mosdns.sha256 >/dev/null \
     && curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 180 \
          -o "/tmp/${asset}" \
          "https://github.com/IrineSistiana/mosdns/releases/download/v${MOSDNS_VERSION}/${asset}" \
@@ -52,10 +53,12 @@ COPY mosdns/*.txt /usr/local/share/mosdns-seed/
 COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
+COPY vm/mosdns_kit.py /usr/local/lib/mosdns/mosdns_kit.py
 COPY installer/remote/api-check.sh /usr/local/lib/mosdns/api-check.sh
 COPY docker/stock-config.sh /usr/local/lib/mosdns/stock-config.sh
 COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py
 COPY vm/start-mosdns.py /usr/local/lib/mosdns/start-mosdns.py
+COPY vm/explain-domain.py /usr/local/lib/mosdns/explain-domain.py
 COPY vm/flatten-dlc.py /usr/local/lib/mosdns/flatten-dlc.py
 COPY vm/threat-feeds.py /usr/local/lib/mosdns/threat-feeds.py
 COPY vm/inco-enterprise-ca.pem /usr/local/lib/mosdns/inco-enterprise-ca.pem

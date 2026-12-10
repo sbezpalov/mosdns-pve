@@ -110,8 +110,7 @@ fi
 cert_dir=$(dirname -- "$cert")
 key_dir=$(dirname -- "$key")
 if [ ! -d "$cert_dir" ]; then
-  mkdir -p -- "$cert_dir"
-  chmod 0700 -- "$cert_dir"
+  (umask 022; mkdir -p -- "$cert_dir")
 fi
 if [ ! -d "$key_dir" ]; then
   mkdir -p -- "$key_dir"

@@ -53,7 +53,7 @@ jobs:
           pkg="$stage/mosdns-pve-$ver"
           mkdir -p "$pkg"
           cp -a LICENSE README.md SECURITY.md CHANGELOG.md .dockerignore \
-            build-template.sh deploy-clone.sh update-lists.sh \
+            build-template.sh deploy-clone.sh deploy-lxc.sh remote-upgrade.sh update-lists.sh \
             config.yaml params.env.example \
             lib cloud-init mosdns vm installer zabbix docker "$pkg/"
           find "$pkg" -depth \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name 'params.env' -o -name '*.token' \) -exec rm -rf -- {} +
@@ -95,7 +95,8 @@ jobs:
             mkdir -p "$pkg/openrc" "$pkg/scripts"
             (
               cd "$root/mcp"
-              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' \
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+                -ldflags="-s -w -X github.com/sbezpalov/mosdns-pve/mcp/internal/tools.Version=${ver}" \
                 -o "$pkg/mosdns-mcp" ./cmd/mosdns-mcp
             )
             cp LICENSE mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"

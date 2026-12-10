@@ -12,10 +12,12 @@ services:
     container_name: mosdns-pve
     environment:
       LOCAL_DNS: "${LOCAL_DNS:-77.88.8.8 77.88.8.1}"
+      ROUTER_DNS: "${ROUTER_DNS:-}"
       PTR_NETS: "${PTR_NETS:-10.10.10.0/24}"
       BLOCK_AAAA: "${BLOCK_AAAA:-no}"
       ENABLE_LAN_ZONE: "${ENABLE_LAN_ZONE:-no}"
       VM_IP: "${VM_IP:-10.10.10.53}"
+      VM_HOSTNAME: "${VM_HOSTNAME:-mosdns}"
       GATEWAY: "${GATEWAY:-10.10.10.1}"
       MOSDNS_APPLY_PARAMS: "${MOSDNS_APPLY_PARAMS:-once}"
       UPDATE_LISTS_INTERVAL: "${UPDATE_LISTS_INTERVAL:-86400}"

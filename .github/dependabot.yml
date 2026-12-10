@@ -17,3 +17,12 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'chore(ci)'
+
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'chore(docker)'

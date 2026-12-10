@@ -3,7 +3,7 @@
 Агент стоит на той же машине, где работает mosdns v5.3.4: гостевая VM или LXC (либо хост Docker для метрик контейнера).
 Сервер Zabbix забирает данные у агента по порту `10050`. К API `127.0.0.1:9099` сервер не подключается:
 этот порт без авторизации и остаётся на loopback ([ADR 0001](../docs/adr/0001-mcp-api-auth-and-tls.md)).
-В варианте Docker порт `9099` слушает только loopback **внутри** контейнера (в обоих режимах — `macvlan` и `bridge`), поэтому с хоста Docker без доступа в сетевое пространство контейнера `mosdns-metrics.sh` не дойдёт до `/metrics`, а в `macvlan` на хосте отсутствуют и слушатели `53/udp` / `53/tcp`. Для мониторинга Docker-хоста используйте только элементы `Docker:*` (или запускайте сбор `/metrics` из пространства имён контейнера).
+В варианте Docker порт `9099` слушает только loopback **внутри** контейнера (в обоих режимах — `macvlan` и `bridge`), поэтому с хоста Docker без доступа в сетевое пространство контейнера `mosdns-metrics.sh` не дойдёт до `/metrics`, а в `macvlan` на хосте отсутствуют и слушатели `53/udp` / `53/tcp`. Для мониторинга Docker-контейнера используйте встроенный sidecar-overlay [`docker/docker-compose.zabbix.yml`](../docker/docker-compose.zabbix.yml) и [`docker/zabbix-agent2-sidecar.conf`](../docker/zabbix-agent2-sidecar.conf) (`./docker/mosdns-docker.sh up --with-zabbix`, `network_mode: "service:mosdns"`, без публикации `9099` и без `docker.sock`), либо с самого Docker-хоста используйте только элементы `Docker:*`.
 
 ## Что мониторится
 
@@ -117,9 +117,7 @@ doas rc-service zabbix-agent2 status
 ### Cloud-init
 
 В `params.env` параметр `INSTALL_ZABBIX_AGENT=yes` (по умолчанию `no`) добавляет в user-data три файла
-и команду `mosdns-zabbix-install` после `mosdns-firstboot`. Установщик на госте выполняет `apk add zabbix-agent2`.
-Пока в `Server` или `ServerActive` остаётся `CHANGE_ME`, службу он не включает: иначе агент будет резолвить плейсхолдер.
-После правки адреса:
+и команду `mosdns-zabbix-install` после `mosdns-firstboot`. Если задать `ZABBIX_SERVER`, `ZABBIX_SERVER_ACTIVE` (и опционально `ZABBIX_HOSTNAME` и PSK-параметры в `params.env`), облачная инициализация сразу подставит их в конфиг вместо `CHANGE_ME`, и служба `zabbix-agent2` запустится автоматически без ручной правки. Иначе до замены `CHANGE_ME` служба не включается. После правки адреса:
 
 ```sh
 doas rc-update add zabbix-agent2 default
@@ -141,7 +139,7 @@ doas rc-service zabbix-agent2 start
 | `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
 | `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
-| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists` |
+| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists`, `mosdns.mcp` |
 
 Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
 
@@ -199,6 +197,8 @@ doas rc-service zabbix-agent2 start
 | `{$MOSDNS.LISTS.INTERVAL}` | `15m` | интервал опроса состояния списков (`mosdns.lists`) |
 | `{$MOSDNS.LISTS.STALE.SEC}` | `259200` | порог устаревания `ru-domains`, `ads-domains`, `geoip-ru`, с (3 суток) |
 | `{$MOSDNS.THREAT.STALE.SEC}` | `172800` | порог устаревания включённых TI-фидов `threat-domains`, `threat-ips`, с (2 суток) |
+| `{$MOSDNS.MCP.MONITOR}` | `0` | `1` включает контроль `mosdns-mcp` (процесс, служба, срок действия TLS-сертификата) |
+| `{$MOSDNS.MCP.CERT.WARN.DAYS}` | `30` | за сколько дней предупреждать об истечении сертификата `mosdns-mcp` |
 
 ## Триггеры
 
@@ -212,6 +212,10 @@ doas rc-service zabbix-agent2 start
 | mosdns: upstream {tag}/{upstream} ошибки выше порога | то же для одной пары меток |
 | mosdns: размер кеша равен нулю | `mosdns_cache_size_current` для `cache_main` равен нулю всё окно |
 | mosdns: высокая задержка ответов | средняя задержка цепочки `main` выше макроса |
+| mosdns: все зарубежные upstream недоступны | рост попаданий в `cache_servfail` (`mosdns_cache_size_current{tag="cache_servfail"}` / частота попаданий) |
+| mosdns: высокая задержка upstream {tag}/{upstream} | средняя задержка конкретного upstream по LLD выше порога |
+| mosdns-mcp: служба/процесс недоступен | при `{$MOSDNS.MCP.MONITOR}=1` `mosdns.mcp` или `proc.num[mosdns-mcp]` сигнализирует остановку |
+| mosdns-mcp: истекает сертификат TLS | при `{$MOSDNS.MCP.MONITOR}=1` до окончания сертификата меньше `{$MOSDNS.MCP.CERT.WARN.DAYS}` дней |
 | mosdns: мало свободной памяти | занятая память выше макроса |
 | mosdns: мало места на корневой ФС | занятость `/` выше макроса |
 | mosdns: мало места на томе кеша | занятость тома `/var/lib/mosdns` выше макроса |

@@ -54,24 +54,27 @@ try {
     Storage = 'local-lvm'; Snippet = 'local'; Bridge = 'vmbr0'; Vlan = ''; CpuType = 'host'
     Cores = '1'; Memory = '512'; DiskSize = '2G'; Ip = '10.10.10.53'; Cidr = '24'
     Gateway = '10.10.10.1'; Hostname = 'mosdns'; Nameserver = '77.88.8.8'; SearchDomain = 'home.arpa'
-    Version = 'latest'; LocalDns = '77.88.8.8 77.88.8.1'; PtrNets = '10.10.10.0/24'
+    Version = 'latest'; LocalDns = '77.88.8.8 77.88.8.1'; RouterDns = '10.10.10.1'; PtrNets = '10.10.10.0/24'
     BlockAaaa = 'no'; EnableLan = 'no'; HostsFile = ''; AlpineBranch = 'latest-stable'
     AlpineArch = 'x86_64'; Workdir = '/var/tmp/mosdns-pve'; InstallZabbix = 'yes'
+    InstallMcp = 'yes'; McpVersion = 'v0.2.0'; McpListen = '10.10.10.53:8765'; McpAcl = '10.10.10.0/24'
   }
   Write-ParamsFile -Destination $paramsOut
   $paramsLines = Get-Content -LiteralPath $paramsOut
-  if ($paramsLines -notcontains 'INSTALL_ZABBIX_AGENT=yes') {
-    throw 'Write-ParamsFile did not emit INSTALL_ZABBIX_AGENT=yes'
+  if ($paramsLines -notcontains 'INSTALL_ZABBIX_AGENT=yes' -or $paramsLines -notcontains 'INSTALL_MCP=yes') {
+    throw 'Write-ParamsFile did not emit INSTALL_ZABBIX_AGENT=yes or INSTALL_MCP=yes'
   }
   $pveRels = @(Get-KitRelativePath)
-  foreach ($zFile in @('zabbix/zabbix_agent2.d/mosdns.conf', 'zabbix/install-agent.sh', 'zabbix/libexec/mosdns-metrics.sh')) {
-    if ($pveRels -notcontains $zFile) {
-      throw "Get-KitRelativePath missing $zFile"
+  foreach ($reqFile in @('zabbix/zabbix_agent2.d/mosdns.conf', 'zabbix/install-agent.sh', 'zabbix/libexec/mosdns-metrics.sh', 'vm/install-mcp.sh', 'mcp/scripts/gen-self-signed-cert.sh', 'mcp/openrc/mosdns-mcp')) {
+    if ($pveRels -notcontains $reqFile) {
+      throw "Get-KitRelativePath missing $reqFile"
     }
   }
   $kitRels = @(Get-UpgradeKitRelativePath)
-  if ($kitRels -notcontains 'zabbix/zabbix_agent2.d/mosdns.conf') {
-    throw 'Get-UpgradeKitRelativePath missing zabbix/zabbix_agent2.d/mosdns.conf'
+  foreach ($uFile in @('zabbix/zabbix_agent2.d/mosdns.conf', 'vm/install-mcp.sh', 'mcp/openrc/mosdns-mcp')) {
+    if ($kitRels -notcontains $uFile) {
+      throw "Get-UpgradeKitRelativePath missing $uFile"
+    }
   }
 
   $script:Cfg = @{ KitArchive = ''; KitSha256 = '' }

@@ -55,6 +55,24 @@ func (c Command) Status(ctx context.Context) (string, error) {
 	return c.output(ctx, c.Dir, 15*time.Second, "status")
 }
 
+// Recover вызывает `mosdns-ctl recover` для завершения прерванного отката.
+func (c Command) Recover(ctx context.Context) (string, error) {
+	return c.output(ctx, c.Dir, 60*time.Second, "recover")
+}
+
+// UpdateLists запускает скрипт обновления списков без удержания MAINTENANCE_LOCK в MCP.
+func (c Command) UpdateLists(ctx context.Context, scriptPath string, force, noRestart bool) (string, error) {
+	var args []string
+	if force {
+		args = append(args, "--force")
+	}
+	if noRestart {
+		args = append(args, "--no-restart")
+	}
+	cmd := Command{Path: scriptPath, Dir: c.Dir}
+	return cmd.output(ctx, c.Dir, 5*time.Minute, args...)
+}
+
 func sanitizedEnv(dir string) []string {
 	src := os.Environ()
 	out := make([]string, 0, len(src)+1)

@@ -11,9 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
 const configFixture = `# API только локально.
@@ -875,4 +878,371 @@ func TestThreatFeedSummariesReadOnly(t *testing.T) {
 	if statusFiles["lists/threat-ips.txt"].Lines != 1 {
 		t.Fatalf("status threat-ips: %+v", statusFiles["lists/threat-ips.txt"])
 	}
+}
+
+func TestWave1ToolsEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("config.yaml", configFixture)
+	write("local-zones.txt", "home.arpa\n#lan: lan\n")
+	write("hosts-home.txt", "dns.home.arpa  10.10.10.53\n#lan: dns.lan  10.10.10.53\nwb.home.arpa  10.10.10.2\n")
+	write("local-records.txt", "# PTR\n")
+	write("private-nets.txt", "10.0.0.0/8\n")
+	write("ptr-nets.txt", "10.10.10.0/24\n")
+	write("allow-domains.txt", "aqara.com\n")
+	write("extra-allow.txt", "unblocked.example\nforced-and-allowed.example\n")
+	write("force-block.txt", "forced-and-allowed.example\n")
+	write("extra-block.txt", "# custom block\n")
+	write("extra-ru.txt", "custom-ru.example\n")
+	write("ad-zones.txt", "corp.example\n")
+	write("bogus-ips.txt", "198.51.100.0/24\n")
+	write("lists/ads-domains.txt", "domain:ads.corp.example\ndomain:unblocked.example\n")
+	write("lists/ru-domains.txt", "domain:ru.example\n")
+	write("lists/geoip-ru.txt", "203.0.113.0/24\n")
+	write("lists/threat-domains.txt", "domain:bad.test\n")
+	write("lists/threat-ips.txt", "203.0.113.55/32\n")
+	write("lists/.last-update", "ok\n")
+	write("lists/.last-update.threat-domains", "ok\n")
+	write("lists/.threat-enabled", "1 0\n")
+	write("conf.d/aaaa-policy.block.yaml", "plugins:\n  - tag: aaaa_policy\n    type: sequence\n    args:\n      - matches:\n          - qtype 28\n        exec: reject 0\n")
+	write("conf.d/aaaa-policy.pass.yaml", "plugins:\n  - tag: aaaa_policy\n    type: sequence\n    args:\n      - exec: return\n")
+	write("conf.d/aaaa-policy.yaml", "plugins:\n  - tag: aaaa_policy\n    type: sequence\n    args:\n      - matches:\n          - qtype 28\n        exec: reject 0\n")
+	write("conf.d/forward-local.yaml", localFixture)
+	write("conf.d/forward-ad.yaml", adFixture)
+	write("conf.d/forward-foreign.yaml", "plugins:\n  - tag: forward_doh\n    type: forward\n    args:\n      upstreams:\n        - tag: cloudflare_doh\n          addr: https://cloudflare-dns.com/dns-query\n")
+	write("update-lists.conf", "THREAT_DOMAIN_URLS='https://example.test/d.txt'\n")
+
+	var flushed []string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics":
+			_, _ = ioWrite(w, "mosdns_cache_query_total{tag=\"cache_main\"} 10\nmosdns_cache_hit_total{tag=\"cache_main\"} 5\nmosdns_cache_query_total{tag=\"cache_servfail\"} 4\nmosdns_cache_hit_total{tag=\"cache_servfail\"} 1\nmosdns_cache_size_current{tag=\"cache_servfail\"} 2\nmosdns_metrics_collector_query_total{name=\"main\"} 20\n")
+		case "/plugins/cache_main/flush", "/plugins/cache_servfail/flush":
+			flushed = append(flushed, r.URL.Path)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(apiSrv.Close)
+
+	checks := 0
+	reloads := 0
+	recovered := 0
+	service := &Service{
+		Dir: dir,
+		API: &mosdnsapi.Client{BaseURL: apiSrv.URL, HTTP: apiSrv.Client()},
+		Check: checkFunc(func(context.Context, string) error {
+			checks++
+			return nil
+		}),
+		Reloader: reloadFunc(func(context.Context) error {
+			reloads++
+			return nil
+		}),
+		Recoverer: func(context.Context) (string, error) {
+			recovered++
+			return "recovered ok", nil
+		},
+		ServiceStatus: func(context.Context) (string, error) {
+			return "mosdns started", nil
+		},
+	}
+	session := startSession(t, service)
+	ctx := context.Background()
+
+	// 1. Status & ShowRoutes читают .last-update* и .threat-enabled + extra_allow.
+	routes := call[RoutesView](t, ctx, session, "mosdns_show_routes", nil)
+	ruleMap := map[string]RuleSummary{}
+	for _, r := range routes.Rules {
+		ruleMap[r.List] = r
+	}
+	if !ruleMap["extra_allow"].Editable || ruleMap["extra_allow"].Count != 2 {
+		t.Fatalf("extra_allow summary: %+v", ruleMap["extra_allow"])
+	}
+	if ruleMap["threat_domains"].Enabled == nil || !*ruleMap["threat_domains"].Enabled || ruleMap["threat_ips"].Enabled == nil || *ruleMap["threat_ips"].Enabled {
+		t.Fatalf("threat enabled flags: td=%+v ti=%+v", ruleMap["threat_domains"], ruleMap["threat_ips"])
+	}
+	status := call[StatusView](t, ctx, session, "mosdns_status", nil)
+	fileMap := map[string]FileInfo{}
+	for _, f := range status.Files {
+		fileMap[f.Name] = f
+	}
+	if fileMap["lists/ads-domains.txt"].Modified == "" || fileMap["lists/threat-domains.txt"].Modified == "" {
+		t.Fatalf("ожидались Modified из .last-update*: %+v", fileMap)
+	}
+
+	// 2. mosdns_apply_batch: dry_run и реальная пакетная правка за 1 check + 1 reload.
+	batchDry := call[ChangeResult](t, ctx, session, "mosdns_apply_batch", map[string]any{
+		"hosts":    []map[string]any{{"action": "add", "name": "ha.home.arpa", "ip": "10.10.10.3"}},
+		"rules":    []map[string]any{{"list": "extra_allow", "action": "add", "domain": "batch.example"}},
+		"ptr_nets": []map[string]any{{"action": "add", "cidr": "192.168.50.0/24"}},
+		"dry_run":  true,
+	})
+	if !batchDry.DryRun || batchDry.Applied {
+		t.Fatalf("batch dry_run: %+v", batchDry)
+	}
+	if strings.Contains(readFile(t, dir, "hosts-home.txt"), "ha.home.arpa") {
+		t.Fatal("dry_run изменил hosts-home.txt")
+	}
+	prevChecks, prevReloads := checks, reloads
+	batchRes := call[ChangeResult](t, ctx, session, "mosdns_apply_batch", map[string]any{
+		"hosts":    []map[string]any{{"action": "add", "name": "ha.home.arpa", "ip": "10.10.10.3"}},
+		"rules":    []map[string]any{{"list": "extra_allow", "action": "add", "domain": "batch.example"}},
+		"ptr_nets": []map[string]any{{"action": "add", "cidr": "192.168.50.0/24"}},
+		"confirm":  true,
+		"reload":   true,
+	})
+	if !batchRes.Applied || !batchRes.Reloaded || checks != prevChecks+1 || reloads != prevReloads+1 {
+		t.Fatalf("apply_batch: res=%+v checks=%d reloads=%d", batchRes, checks-prevChecks, reloads-prevReloads)
+	}
+
+	// 3. mosdns_explain: ключевые ветви маршрутизации.
+	exHost := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "wb.home.arpa"})
+	if exHost.Verdict != "LOCAL_HOST" || exHost.Route != "hosts_local" {
+		t.Fatalf("explain host: %+v", exHost)
+	}
+	exPTR := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "10.10.10.3"})
+	if exPTR.Verdict != "LOCAL_PTR" || exPTR.Route != "ptr_local" {
+		t.Fatalf("explain ptr: %+v", exPTR)
+	}
+	exAD := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "ads.corp.example", "qtype": "AAAA"})
+	if exAD.Verdict != "AD_FORWARD" || exAD.Route != "forward_ad" {
+		t.Fatalf("explain AD priority over ads & AAAA: %+v", exAD)
+	}
+	exAAAA := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "example.com", "qtype": "AAAA"})
+	if exAAAA.Verdict != "AAAA_BLOCKED" {
+		t.Fatalf("explain AAAA_BLOCKED: %+v", exAAAA)
+	}
+	exForce := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "forced-and-allowed.example"})
+	if exForce.Verdict != "BLOCKED_FORCE" {
+		t.Fatalf("explain force overrides extra-allow: %+v", exForce)
+	}
+	exAllow := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "unblocked.example"})
+	if exAllow.Verdict != "ROUTE_FOREIGN" || len(exAllow.Notes) == 0 {
+		t.Fatalf("explain extra-allow unblock: %+v", exAllow)
+	}
+	exRU := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "sub.ru.example", "resp_ip": "198.51.100.10"})
+	if exRU.Verdict != "ROUTE_RU" || len(exRU.Notes) == 0 {
+		t.Fatalf("explain RU + bogus IP: %+v", exRU)
+	}
+	exThreatIP := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "foreign.example", "resp_ip": "203.0.113.55"})
+	if exThreatIP.Verdict != "BLOCKED_THREAT_IP" {
+		t.Fatalf("explain threat IP: %+v", exThreatIP)
+	}
+
+	// 4. mosdns_flush_cache и mosdns_recover.
+	if _, failed := callErr(t, ctx, session, "mosdns_flush_cache", map[string]any{}); !failed {
+		t.Fatal("flush_cache без confirm прошёл")
+	}
+	flushRes := call[ChangeResult](t, ctx, session, "mosdns_flush_cache", map[string]any{"confirm": true})
+	if !flushRes.Applied || len(flushed) != 2 {
+		t.Fatalf("flush_cache: %+v paths=%v", flushRes, flushed)
+	}
+	if _, failed := callErr(t, ctx, session, "mosdns_recover", map[string]any{}); !failed {
+		t.Fatal("recover без confirm прошёл")
+	}
+	recRes := call[ChangeResult](t, ctx, session, "mosdns_recover", map[string]any{"confirm": true})
+	if !recRes.Applied || recovered != 1 {
+		t.Fatalf("recover: %+v recovered=%d", recRes, recovered)
+	}
+
+	// 5. mosdns_set_policy: включает .lan и отключает AAAA block; reload=true ротирует last-good.v1 -> previous.
+	polRes := call[ChangeResult](t, ctx, session, "mosdns_set_policy", map[string]any{
+		"aaaa": "pass", "lan": "on", "confirm": true, "reload": true,
+	})
+	if !polRes.Applied || !polRes.Reloaded || strings.Contains(readFile(t, dir, "conf.d/aaaa-policy.yaml"), "reject 0") {
+		t.Fatalf("set_policy aaaa=pass: %+v", polRes)
+	}
+	if strings.Contains(readFile(t, dir, "local-zones.txt"), "#lan:") || strings.Contains(readFile(t, dir, "hosts-home.txt"), "#lan: dns.lan") {
+		t.Fatalf("set_policy lan=on не активировал .lan")
+	}
+
+	// 6. Неподтверждённая перезагрузкой правка -> mosdns_rollback к last-good.v1, затем previous=true к более раннему снимку.
+	_ = call[ChangeResult](t, ctx, session, "mosdns_set_rule", map[string]any{
+		"list": "extra_allow", "action": "add", "domain": "temp-before-rollback.example", "confirm": true,
+	})
+	rbDry := call[ChangeResult](t, ctx, session, "mosdns_rollback", map[string]any{"dry_run": true})
+	if !rbDry.DryRun || rbDry.Applied {
+		t.Fatalf("rollback dry_run: %+v", rbDry)
+	}
+	rbRes := call[ChangeResult](t, ctx, session, "mosdns_rollback", map[string]any{"confirm": true})
+	if !rbRes.Applied || strings.Contains(readFile(t, dir, "extra-allow.txt"), "temp-before-rollback.example") {
+		t.Fatalf("rollback last-good.v1 не убрал временную правку: %+v", rbRes)
+	}
+	rbPrev := call[ChangeResult](t, ctx, session, "mosdns_rollback", map[string]any{"previous": true, "confirm": true})
+	if !rbPrev.Applied || !strings.Contains(readFile(t, dir, "conf.d/aaaa-policy.yaml"), "reject 0") {
+		t.Fatalf("rollback previous не вернул aaaa=block: %+v", rbPrev)
+	}
+
+	// 7. mosdns_export_profile и mosdns_import_profile на ведомый узел.
+	prof := call[HAProfile](t, ctx, session, "mosdns_export_profile", nil)
+	if prof.SchemaVersion != 1 || prof.Fingerprint == "" {
+		t.Fatalf("export_profile: %+v", prof)
+	}
+	for _, h := range prof.Hosts {
+		if h.Name == "dns.home.arpa" || h.Name == "dns.lan" {
+			t.Fatalf("профиль утёк self-хост узла: %+v", h)
+		}
+	}
+
+	dir2 := t.TempDir()
+	copyFile := func(rel, body string) {
+		p := filepath.Join(dir2, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyFile("config.yaml", strings.Replace(configFixture, "127.0.0.1:9099", "127.0.0.1:9099", 1))
+	copyFile("local-zones.txt", "home.arpa\n#lan: lan\n")
+	copyFile("hosts-home.txt", "dns.home.arpa  10.10.10.54\n#lan: dns.lan  10.10.10.54\n")
+	copyFile("generated/hosts-node.txt", "dns.home.arpa 10.10.10.54\n#lan: dns.lan 10.10.10.54\n")
+	copyFile("ptr-nets.txt", "10.10.10.0/24\n")
+	copyFile("allow-domains.txt", "#\n")
+	copyFile("force-block.txt", "#\n")
+	copyFile("extra-block.txt", "#\n")
+	copyFile("extra-ru.txt", "#\n")
+	copyFile("conf.d/aaaa-policy.block.yaml", readFile(t, dir, "conf.d/aaaa-policy.block.yaml"))
+	copyFile("conf.d/aaaa-policy.pass.yaml", readFile(t, dir, "conf.d/aaaa-policy.pass.yaml"))
+	copyFile("conf.d/aaaa-policy.yaml", readFile(t, dir, "conf.d/aaaa-policy.pass.yaml"))
+	copyFile("conf.d/forward-local.yaml", localFixture)
+	copyFile("conf.d/forward-ad.yaml", adFixture)
+	copyFile("conf.d/forward-router.yaml", "plugins:\n  - tag: forward_router\n    type: forward\n    args:\n      upstreams:\n        - tag: router_1\n          addr: 10.10.10.1\n")
+
+	secService := &Service{
+		Dir:      dir2,
+		Check:    checkFunc(func(context.Context, string) error { return nil }),
+		Reloader: reloadFunc(func(context.Context) error { return nil }),
+	}
+	secSession := startSession(t, secService)
+	impRes := call[ChangeResult](t, ctx, secSession, "mosdns_import_profile", map[string]any{
+		"profile": prof, "confirm": true,
+	})
+	if !impRes.Applied {
+		t.Fatalf("import_profile: %+v", impRes)
+	}
+	secHosts := readFile(t, dir2, "hosts-home.txt")
+	if !strings.Contains(secHosts, "dns.home.arpa  10.10.10.54") || strings.Contains(secHosts, "10.10.10.53") {
+		t.Fatalf("ведомый узел потерял собственный dns.home.arpa:\n%s", secHosts)
+	}
+	if !strings.Contains(secHosts, "wb.home.arpa") {
+		t.Fatalf("ведомый узел не получил wb.home.arpa:\n%s", secHosts)
+	}
+	secNode := readFile(t, dir2, "generated/hosts-node.txt")
+	if !strings.Contains(secNode, "dns.home.arpa 10.10.10.54") {
+		t.Fatalf("ведомый узел потерял generated/hosts-node.txt:\n%s", secNode)
+	}
+	if !strings.Contains(readFile(t, dir2, "generated/local-names.txt"), "full:wb.home.arpa") {
+		t.Fatal("импорт не обновил generated/local-names.txt")
+	}
+	secForeign := readFile(t, dir2, "conf.d/forward-foreign.yaml")
+	if !strings.Contains(secForeign, "forward_doh") {
+		t.Fatalf("импорт не перенёс DoH в forward-foreign.yaml:\n%s", secForeign)
+	}
+	profDot := prof
+	profDot.Upstreams = append(append([]store.Upstream(nil), prof.Upstreams...), store.Upstream{
+		Group: "dot", Tag: "cf_dot", Addr: "tls://one.one.one.one", DialAddr: "1.1.1.1",
+	})
+	if resDot := call[ChangeResult](t, ctx, secSession, "mosdns_import_profile", map[string]any{
+		"profile": profDot, "confirm": true,
+	}); !resDot.Applied {
+		t.Fatalf("import_profile с DoT: %+v", resDot)
+	}
+	secForeignDot := readFile(t, dir2, "conf.d/forward-foreign.yaml")
+	if !strings.Contains(secForeignDot, "forward_dot") || !strings.Contains(secForeignDot, "enable_pipeline: true") {
+		t.Fatalf("импорт не перенёс DoT с enable_pipeline в forward-foreign.yaml:\n%s", secForeignDot)
+	}
+	badProf := prof
+	badProf.LocalZones = append(append([]store.Zone(nil), prof.LocalZones...), store.Zone{Name: "regexp:bad", Active: true})
+	if _, failed := callErr(t, ctx, secSession, "mosdns_import_profile", map[string]any{"profile": badProf, "confirm": true}); !failed {
+		t.Fatal("import_profile принял зону с ':'")
+	}
+
+	// Пост-аудит: Explain на TXT не подставляет IP из hosts-home и ad-zones для non-PTR; Rollback удаляет новый отсутствовавший файл.
+	exHostTXT := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "wb.home.arpa", "qtype": "TXT"})
+	if exHostTXT.Verdict != "LOCAL_NODATA" || (exHostTXT.Matched != nil && len(exHostTXT.Matched.Answers) > 0) {
+		t.Fatalf("explain host TXT: %+v", exHostTXT)
+	}
+	exNonPTR := call[ExplainView](t, ctx, session, "mosdns_explain", map[string]any{"target": "1.55.16.172.in-addr.arpa", "qtype": "TXT"})
+	if exNonPTR.Verdict == "AD_PTR" {
+		t.Fatalf("explain ad-zones вне ptr-nets не должен срабатывать для TXT: %+v", exNonPTR)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hosts-override.txt"), []byte("override.example 10.10.10.99\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rbDel := call[ChangeResult](t, ctx, session, "mosdns_rollback", map[string]any{"confirm": true})
+	if !rbDel.Applied {
+		t.Fatalf("rollback удаления отсутствовавшего файла: %+v", rbDel)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dir, "hosts-override.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("rollback не удалил hosts-override.txt, отсутствовавший в снимке: %v", statErr)
+	}
+
+	// 8. Wave 2: forward_router + generated/local-names.txt (честный NXDOMAIN на AAAA) в Explain и SetUpstream(router).
+	routerSet := call[ChangeResult](t, ctx, secSession, "mosdns_set_upstream", map[string]any{
+		"group": "router", "action": "add", "tag": "router_2", "addr": "10.10.10.254", "confirm": true,
+	})
+	if !routerSet.Applied || !strings.Contains(readFile(t, dir2, "conf.d/forward-router.yaml"), "10.10.10.254") {
+		t.Fatalf("set_upstream(router): %+v", routerSet)
+	}
+	copyFile("private-nets.txt", "172.16.0.0/12\n")
+	exRouter := call[ExplainView](t, ctx, secSession, "mosdns_explain", map[string]any{"target": "5.20.16.172.in-addr.arpa"})
+	if exRouter.Verdict != "PRIVATE_PTR" || exRouter.Route != "forward_router" {
+		t.Fatalf("explain forward_router: %+v", exRouter)
+	}
+	exUnknownAAAA := call[ExplainView](t, ctx, secSession, "mosdns_explain", map[string]any{"target": "nonexistent.home.arpa", "qtype": "AAAA"})
+	if exUnknownAAAA.Verdict != "LOCAL_NXDOMAIN" || exUnknownAAAA.RCode != "NXDOMAIN" {
+		t.Fatalf("explain AAAA NXDOMAIN с local-names.txt: %+v", exUnknownAAAA)
+	}
+
+	// 9. mosdns_update_lists: требует confirm=true, проверяет PendingSnapshot и передаёт флаги.
+	var updForce, updNoRestart bool
+	secService.ListsUpdater = func(_ context.Context, force, noRestart bool) (string, error) {
+		updForce, updNoRestart = force, noRestart
+		return "списки обновлены test", nil
+	}
+	if _, failed := callErr(t, ctx, secSession, "mosdns_update_lists", map[string]any{"force": true}); !failed {
+		t.Fatal("mosdns_update_lists без confirm прошёл")
+	}
+	pendingFile := filepath.Join(dir2, ".mcp-pending-test")
+	if err := os.WriteFile(pendingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secService.PendingSnapshot = pendingFile
+	if _, failed := callErr(t, ctx, secSession, "mosdns_update_lists", map[string]any{"confirm": true}); !failed {
+		t.Fatal("mosdns_update_lists прошёл при активном PendingSnapshot")
+	}
+	_ = os.Remove(pendingFile)
+	updRes := call[ChangeResult](t, ctx, secSession, "mosdns_update_lists", map[string]any{
+		"force": true, "no_restart": true, "confirm": true,
+	})
+	if !updRes.Applied || updRes.Reloaded || !updForce || !updNoRestart {
+		t.Fatalf("mosdns_update_lists: res=%+v force=%v noRestart=%v", updRes, updForce, updNoRestart)
+	}
+
+	// UpdateLists уважает внутрипроцессную блокировку runtime.AcquireInProcessLock.
+	unlock, lockErr := runtime.AcquireInProcessLock(ctx, dir2)
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
+	shortCtx, cancelShort := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancelShort()
+	if _, err := secService.UpdateLists(shortCtx, false, false, true); !errors.Is(err, context.DeadlineExceeded) {
+		unlock()
+		t.Fatalf("UpdateLists должен ждать AcquireInProcessLock: %v", err)
+	}
+	unlock()
 }

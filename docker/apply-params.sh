@@ -74,11 +74,13 @@ each_params_file() {
   for name in hosts-home.txt local-zones.txt ptr-nets.txt; do
     "$action" "$name" "$DEST/$name" "$config_stage" || return 1
   done
-  for name in forward-local.yaml aaaa-policy.yaml; do
+  "$action" hosts-node.txt "$DEST/generated/hosts-node.txt" "$config_stage" || return 1
+  for name in forward-local.yaml forward-router.yaml aaaa-policy.yaml; do
     "$action" "$name" "$DEST/conf.d/$name" "$conf_stage" || return 1
   done
   if [ -f "$params_pending/startup" ]; then
     "$action" ptr-home.txt "$DEST/generated/ptr-home.txt" "$config_stage" || return 1
+    "$action" local-names.txt "$DEST/generated/local-names.txt" "$config_stage" || return 1
   fi
   if [ "${record_request:-0}" -eq 1 ] || [ -f "$params_pending/next-request" ]; then
     "$action" .params-request-applied "$STATE/.params-request-applied" "$state_stage" || return 1
@@ -271,9 +273,14 @@ esac
 : "${PTR_NETS:?PTR_NETS не задан}"
 BLOCK_AAAA=${BLOCK_AAAA:-no}
 ENABLE_LAN_ZONE=${ENABLE_LAN_ZONE:-no}
+ROUTER_DNS=${ROUTER_DNS:-}
+VM_HOSTNAME=${VM_HOSTNAME:-mosdns}
 
 is_ipv4 "$VM_IP" || die "VM_IP='$VM_IP' не похож на IPv4-адрес"
 is_ipv4 "$GATEWAY" || die "GATEWAY='$GATEWAY' не похож на IPv4-адрес"
+case "$VM_HOSTNAME" in
+  ''|*[!A-Za-z0-9-]*|-*|*-) die "VM_HOSTNAME='$VM_HOSTNAME' — недопустимое имя узла" ;;
+esac
 case "$BLOCK_AAAA" in yes|no) ;; *) die "BLOCK_AAAA должен быть yes или no" ;; esac
 case "$ENABLE_LAN_ZONE" in
   yes) lan_mode=on ;;
@@ -281,17 +288,27 @@ case "$ENABLE_LAN_ZONE" in
   *) die "ENABLE_LAN_ZONE должен быть yes или no" ;;
 esac
 
+check_upstream_addrs() (
+  cu_label=$1; cu_raw=$2; cu_required=$3; cu_count=0; cu_d=; cu_addr=
+  case "$cu_raw" in *"$NL"*) die "$cu_label содержит перевод строки" ;; esac
+  # shellcheck disable=SC2086
+  for cu_d in $cu_raw; do
+    cu_count=$((cu_count + 1))
+    cu_addr=$cu_d
+    case "$cu_addr" in
+      tcp://*) cu_addr=${cu_addr#tcp://} ;;
+    esac
+    is_ipv4 "$cu_addr" || die "$cu_label: '$cu_d' — ожидается IPv4-адрес (или tcp://IPv4)"
+  done
+  [ "$cu_required" -eq 0 ] || [ "$cu_count" -ge 1 ] || die "$cu_label пуст"
+)
+NL='
+'
+check_upstream_addrs LOCAL_DNS "$LOCAL_DNS" 1
 n=0
 # shellcheck disable=SC2086
-for d in $LOCAL_DNS; do
-  n=$((n + 1))
-  addr=$d
-  case "$addr" in
-    tcp://*) addr=${addr#tcp://} ;;
-  esac
-  is_ipv4 "$addr" || die "LOCAL_DNS: '$d' — ожидается IPv4-адрес (или tcp://IPv4)"
-done
-[ "$n" -ge 1 ] || die "LOCAL_DNS пуст"
+for _d in $LOCAL_DNS; do n=$((n + 1)); done
+check_upstream_addrs ROUTER_DNS "$ROUTER_DNS" 0
 # shellcheck disable=SC2086
 for d in $PTR_NETS; do
   is_cidr "$d" || die "PTR_NETS: '$d' — ожидается CIDR IPv4"
@@ -343,12 +360,29 @@ if [ "$use_requested_hosts" -eq 1 ]; then
 fi
 if [ -n "$request_id" ]; then exec 8<&-; fi
 
-sed -E \
-  -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
-  -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
-  "$hosts_src" > "$config_stage/hosts-home.txt"
+if command -v python3 >/dev/null 2>&1; then
+  kit_helper=$(mosdns_kit_helper)
+  [ -r "$kit_helper" ] || die "не найден помощник $kit_helper"
+  python3 -B -X utf8 "$kit_helper" render-hosts-home "$hosts_src" "$VM_IP" "$GATEWAY" > "$config_stage/hosts-home.txt"
+else
+  sed -E \
+    -e "s/^((#lan: )?dns\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$VM_IP/" \
+    -e "s/^((#lan: )?gw\\.(home\\.arpa|lan)[[:space:]]+)[0-9.]+/\\1$GATEWAY/" \
+    "$hosts_src" > "$config_stage/hosts-home.txt"
+fi
 cp -p "$DEST/local-zones.txt" "$config_stage/local-zones.txt"
-set_lan_markers "$lan_mode" "$config_stage/hosts-home.txt" "$config_stage/local-zones.txt"
+{
+  printf '# Узловые имена экземпляра %s (%s). Перегенерируется Docker.\n' "$VM_HOSTNAME" "$VM_IP"
+  printf 'dns.home.arpa %s\n' "$VM_IP"
+  if [ "$VM_HOSTNAME" != dns ]; then
+    printf '%s.home.arpa %s\n' "$VM_HOSTNAME" "$VM_IP"
+  fi
+  printf '#lan: dns.lan %s\n' "$VM_IP"
+  if [ "$VM_HOSTNAME" != dns ]; then
+    printf '#lan: %s.lan %s\n' "$VM_HOSTNAME" "$VM_IP"
+  fi
+} > "$config_stage/hosts-node.txt"
+set_lan_markers "$lan_mode" "$config_stage/hosts-home.txt" "$config_stage/hosts-node.txt" "$config_stage/local-zones.txt"
 
 {
   printf '%s\n' "# Сети, PTR-запросы которых mosdns отвечает сам (из PTR_NETS)."
@@ -378,19 +412,49 @@ set_lan_markers "$lan_mode" "$config_stage/hosts-home.txt" "$config_stage/local-
   done
 } > "$conf_stage/forward-local.yaml"
 
+router_src=$ROUTER_DNS
+if [ -z "$router_src" ]; then
+  # shellcheck disable=SC2086
+  set -- $LOCAL_DNS
+  router_src=${1:-}
+fi
+router_n=0
+# shellcheck disable=SC2086
+for d in $router_src; do router_n=$((router_n + 1)); done
+{
+  printf '%s\n' "# Резолвер роутера для частных PTR (сгенерировано из ROUTER_DNS / LOCAL_DNS)."
+  printf '%s\n' "plugins:"
+  printf '%s\n' "  - tag: forward_router"
+  printf '%s\n' "    type: forward"
+  printf '%s\n' "    args:"
+  if [ "$router_n" -ge 2 ]; then
+    printf '%s\n' "      concurrent: 2"
+  fi
+  printf '%s\n' "      upstreams:"
+  i=0
+  # shellcheck disable=SC2086
+  for d in $router_src; do
+    i=$((i + 1))
+    printf '        - tag: router_%s\n' "$i"
+    printf '          addr: %s\n' "$d"
+  done
+} > "$conf_stage/forward-router.yaml"
+
 if [ "$BLOCK_AAAA" = yes ]; then
   cp "$DEST/conf.d/aaaa-policy.block.yaml" "$conf_stage/aaaa-policy.yaml"
 else
   cp "$DEST/conf.d/aaaa-policy.pass.yaml" "$conf_stage/aaaa-policy.yaml"
 fi
 
-chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_stage/aaaa-policy.yaml" \
-  "$config_stage/hosts-home.txt"
+chmod 0644 "$config_stage/ptr-nets.txt" "$conf_stage/forward-local.yaml" "$conf_stage/forward-router.yaml" \
+  "$conf_stage/aaaa-policy.yaml" "$config_stage/hosts-home.txt" "$config_stage/hosts-node.txt"
 
 {
   printf '%s\n' "VM_IP=$VM_IP"
   printf '%s\n' "GATEWAY=$GATEWAY"
   printf '%s\n' "LOCAL_DNS=$LOCAL_DNS"
+  printf '%s\n' "ROUTER_DNS=$ROUTER_DNS"
+  printf '%s\n' "VM_HOSTNAME=$VM_HOSTNAME"
   printf '%s\n' "PTR_NETS=$PTR_NETS"
   printf '%s\n' "BLOCK_AAAA=$BLOCK_AAAA"
   printf '%s\n' "ENABLE_LAN_ZONE=$ENABLE_LAN_ZONE"

@@ -6,7 +6,7 @@
 # экземпляр mosdns, а при сбое перезапуска или проверки DNS откатывает все изменения.
 #
 # Использование:
-#   mosdns-upgrade --from КАТАЛОГ|АРХИВ.tar.gz [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--no-restart]
+#   mosdns-upgrade --from КАТАЛОГ|АРХИВ.tar.gz [--sha256 HEX] [--dry-run] [--keep-config] [--with-zabbix] [--with-mcp] [--no-restart]
 #
 # Основные параметры:
 #   --from PATH     путь к распакованному каталогу комплекта или архиву .tar.gz/.tgz
@@ -14,6 +14,7 @@
 #   --dry-run       показать план изменений и ничего не менять
 #   --keep-config   не обновлять /etc/mosdns/config.yaml
 #   --with-zabbix   обновить также скрипты Zabbix (иначе — только если уже установлены)
+#   --with-mcp      установить/обновить также помощники и службу OpenRC mosdns-mcp (не трогая конфиг/ключи/токен)
 #   --no-restart    не перезапускать сервис после обновления
 set -eu
 
@@ -27,12 +28,14 @@ else
 fi
 # shellcheck source=vm/common.sh
 . "$_common_lib"
+export MOSDNS_LIB="$_common_lib"
 
 from=
 sha256_want=
 dry_run=0
 keep_config=0
 with_zabbix=0
+with_mcp=0
 restart=1
 
 while [ $# -gt 0 ]; do
@@ -46,8 +49,9 @@ while [ $# -gt 0 ]; do
     --dry-run) dry_run=1; shift ;;
     --keep-config) keep_config=1; shift ;;
     --with-zabbix) with_zabbix=1; shift ;;
+    --with-mcp) with_mcp=1; shift ;;
     --no-restart) restart=0; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) die "неизвестный аргумент: $1" ;;
   esac
 done
@@ -68,6 +72,7 @@ LOGROTATE_DIR=${LOGROTATE_DIR:-/etc/logrotate.d}
 PERIODIC_DIR=${PERIODIC_DIR:-/etc/periodic/daily}
 ZABBIX_LIBEXEC_DIR=${ZABBIX_LIBEXEC_DIR:-/usr/local/libexec}
 ZABBIX_CONFD_DIR=${ZABBIX_CONFD_DIR:-/etc/zabbix/zabbix_agent2.d}
+MCP_SHARE_DIR=${MCP_SHARE_DIR:-/usr/local/share/mosdns-mcp}
 SERVICE=${SERVICE:-mosdns}
 RESTART_CMD=${RESTART_CMD:-rc-service $SERVICE restart}
 
@@ -158,7 +163,11 @@ elif [ -f "$from" ]; then
     log "SHA-256 архива совпадает ($have)"
   fi
   mkdir -p "$WORK/extract"
-  python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
+  _kit_helper=$(mosdns_kit_helper)
+  if [ -r "$_kit_helper" ]; then
+    python3 -B -X utf8 "$_kit_helper" extract-tar "$snapshot" "$WORK/extract" || die "ошибка распаковки архива $from"
+  else
+    python3 -B -X utf8 - "$snapshot" "$WORK/extract" <<'PY' || die "ошибка распаковки архива $from"
 from pathlib import Path, PurePosixPath
 import sys
 import tarfile
@@ -220,6 +229,7 @@ except (tarfile.TarError, EOFError, OSError) as error:
     print(f"ОШИБКА: не удалось прочитать архив: {error}", file=sys.stderr)
     sys.exit(1)
 PY
+  fi
   if [ -f "$WORK/extract/config.yaml" ] && [ -f "$WORK/extract/update-lists.sh" ]; then
     SRC=$WORK/extract
   else
@@ -243,6 +253,7 @@ for req in \
   "$SRC/config.yaml" \
   "$SRC/update-lists.sh" \
   "$SRC/vm/common.sh" \
+  "$SRC/vm/mosdns_kit.py" \
   "$SRC/vm/flatten-dlc.py" \
   "$SRC/vm/threat-feeds.py" \
   "$SRC/vm/inco-enterprise-ca.pem" \
@@ -263,6 +274,7 @@ for req in \
   "$SRC/mosdns/lists/threat-ips.txt"; do
   [ -f "$req" ] && [ ! -L "$req" ] && [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
 done
+export MOSDNS_KIT_HELPER="$SRC/vm/mosdns_kit.py"
 cache_helper="$SRC/vm/prepare-cache.py"
 if { [ ! -f "$cache_helper" ] || [ -L "$cache_helper" ] || [ ! -r "$cache_helper" ]; } &&
   grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.py' -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
@@ -422,6 +434,10 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
 
 # Системные компоненты комплекта
 add_plan always 0644 "$SRC/vm/common.sh"                     "$MOSDNS_LIB_DIR/common.sh" service
+add_plan always 0644 "$SRC/vm/mosdns_kit.py"                 "$MOSDNS_LIB_DIR/mosdns_kit.py" service
+if [ -e "$SRC/mosdns/mosdns-release.sha256" ] || [ -L "$SRC/mosdns/mosdns-release.sha256" ]; then
+  add_plan always 0644 "$SRC/mosdns/mosdns-release.sha256"   "$MOSDNS_LIB_DIR/mosdns-release.sha256" sys
+fi
 if [ -e "$cache_helper" ] || [ -L "$cache_helper" ]; then
   add_plan always 0644 "$cache_helper" "$MOSDNS_LIB_DIR/prepare-cache.py" service
 fi
@@ -429,6 +445,9 @@ if [ -e "$startup_helper" ] || [ -L "$startup_helper" ]; then
   add_plan always 0644 "$startup_helper" "$MOSDNS_LIB_DIR/start-mosdns.py" service
 fi
 add_plan always 0644 "$SRC/vm/flatten-dlc.py"                "$MOSDNS_LIB_DIR/flatten-dlc.py" sys
+if [ -e "$SRC/vm/explain-domain.py" ] || [ -L "$SRC/vm/explain-domain.py" ]; then
+  add_plan always 0644 "$SRC/vm/explain-domain.py"           "$MOSDNS_LIB_DIR/explain-domain.py" sys
+fi
 add_plan always 0644 "$SRC/vm/threat-feeds.py"               "$MOSDNS_LIB_DIR/threat-feeds.py" sys
 add_plan always 0644 "$SRC/vm/inco-enterprise-ca.pem"        "$MOSDNS_LIB_DIR/inco-enterprise-ca.pem" sys
 add_plan always 0755 "$SRC/vm/install-mosdns.sh"             "$MOSDNS_SBIN_DIR/mosdns-install" sys
@@ -454,6 +473,22 @@ if [ "$with_zabbix" -eq 1 ] || [ -e "$ZABBIX_LIBEXEC_DIR/mosdns-metrics.sh" ] ||
   fi
 fi
 
+# Необязательные хелперы MCP (существующие /etc/conf.d/mosdns-mcp, токен и TLS не перезаписываются)
+if [ "$with_mcp" -eq 1 ] || [ -e "$MOSDNS_SBIN_DIR/mosdns-mcp-install" ] || [ -e "$INIT_DIR/mosdns-mcp" ]; then
+  for pair in \
+    "0755:$SRC/vm/install-mcp.sh:$MOSDNS_SBIN_DIR/mosdns-mcp-install" \
+    "0755:$SRC/mcp/scripts/gen-self-signed-cert.sh:$ZABBIX_LIBEXEC_DIR/mosdns-mcp-gen-cert" \
+    "0755:$SRC/mcp/openrc/mosdns-mcp:$INIT_DIR/mosdns-mcp" \
+    "0644:$SRC/mcp/logrotate-mosdns-mcp:$LOGROTATE_DIR/mosdns-mcp" \
+    "0644:$SRC/mcp/mosdns-mcp.env.example:$MCP_SHARE_DIR/mosdns-mcp.env.example"; do
+    m_mode=${pair%%:*}; m_rest=${pair#*:}
+    m_src=${m_rest%%:*}; m_dst=${m_rest#*:}
+    if [ -e "$m_src" ] || [ -L "$m_src" ]; then
+      add_plan always "$m_mode" "$m_src" "$m_dst" sys
+    fi
+  done
+fi
+
 # Шаблоны политик и основная конфигурация /etc/mosdns
 add_plan always 0644 "$SRC/mosdns/conf.d/aaaa-policy.pass.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.pass.yaml" etc
 add_plan always 0644 "$SRC/mosdns/conf.d/aaaa-policy.block.yaml" "$MOSDNS_DIR/conf.d/aaaa-policy.block.yaml" etc
@@ -470,20 +505,57 @@ add_plan missing 0644 "$SRC/mosdns/update-lists.conf"        "$MOSDNS_DIR/update
 add_plan missing 0644 "$SRC/mosdns/ad-zones.txt"             "$MOSDNS_DIR/ad-zones.txt" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-ad.yaml"   "$MOSDNS_DIR/conf.d/forward-ad.yaml" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.d/forward-local.yaml" etc
+router_seed=$SRC/mosdns/conf.d/forward-router.yaml
+if [ ! -e "$MOSDNS_DIR/conf.d/forward-router.yaml" ] && [ ! -L "$MOSDNS_DIR/conf.d/forward-router.yaml" ] &&
+  [ -r "$MOSDNS_DIR/conf.d/forward-local.yaml" ]; then
+  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); sub(/[[:space:]]*(#.*)?$/, ""); gsub(/[\042\047\r]/, ""); if ($0 != "" && $0 !~ /[[:space:]]/) { print; exit } }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
+  if [ -n "$first_local" ]; then
+    router_seed=$WORK/forward-router.yaml
+    cat > "$router_seed" <<YAML
+# Резолвер роутера для частных PTR (перенесено из первого адреса forward-local.yaml при обновлении).
+plugins:
+  - tag: forward_router
+    type: forward
+    args:
+      upstreams:
+        - tag: router_1
+          addr: "$first_local"
+YAML
+  fi
+fi
+add_plan missing 0644 "$router_seed" "$MOSDNS_DIR/conf.d/forward-router.yaml" etc
+stock_manifest=$MOSDNS_DIR/.stock-manifest.sha256
 foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 foreign_policy=missing
-# Обновляем только точные копии прежних шаблонов без правок оператора.
-if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ] &&
-  foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
-  case "${foreign_sha%% *}" in
-    43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
-    9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f) foreign_policy=always ;;
-  esac
+foreign_is_stock=0
+# Обновляем только точные копии прежних шаблонов (по .stock-manifest или историческим SHA-256).
+if [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ]; then
+  if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+    python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" conf.d/forward-foreign.yaml; then
+    foreign_is_stock=1
+  elif foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
+    case "${foreign_sha%% *}" in
+      43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
+      9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f|\
+      98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc) foreign_is_stock=1 ;;
+    esac
+  fi
+  if [ "$keep_config" -eq 0 ] && [ "$foreign_is_stock" -eq 1 ]; then
+    foreign_policy=always
+  fi
 fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
 add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" etc
 
-for f in allow-domains bogus-ips extra-block extra-ru force-block hosts-home lan-clients local-zones private-nets ptr-nets; do
+allow_policy=missing
+if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+  [ -f "$MOSDNS_DIR/allow-domains.txt" ] && [ ! -L "$MOSDNS_DIR/allow-domains.txt" ] &&
+  python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" allow-domains.txt; then
+  allow_policy=always
+fi
+add_plan "$allow_policy" 0644 "$SRC/mosdns/allow-domains.txt" "$MOSDNS_DIR/allow-domains.txt" etc
+
+for f in bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
   if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
@@ -493,6 +565,36 @@ for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
     add_plan missing 0644 "$SRC/mosdns/lists/$f.txt" "$MOSDNS_DIR/lists/$f.txt" etc
   fi
 done
+
+# Актуализируем стоковый манифест под подтверждённый или новый стоковый набор.
+stock_stage_dir=$WORK/stock-stage
+mkdir -p "$stock_stage_dir/conf.d"
+stock_rels=
+if [ "$keep_config" -eq 0 ]; then
+  cp "$STAGED_CONFIG" "$stock_stage_dir/config.yaml"
+  stock_rels="$stock_rels config.yaml"
+elif [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+  [ -f "$MOSDNS_DIR/config.yaml" ] && [ ! -L "$MOSDNS_DIR/config.yaml" ] &&
+  python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" config.yaml; then
+  cp "$MOSDNS_DIR/config.yaml" "$stock_stage_dir/config.yaml"
+  stock_rels="$stock_rels config.yaml"
+fi
+if [ "$foreign_policy" = always ] || { [ ! -e "$foreign_config" ] && [ ! -L "$foreign_config" ]; }; then
+  cp "$SRC/mosdns/conf.d/forward-foreign.yaml" "$stock_stage_dir/conf.d/forward-foreign.yaml"
+  stock_rels="$stock_rels conf.d/forward-foreign.yaml"
+elif [ "$foreign_is_stock" -eq 1 ]; then
+  cp "$foreign_config" "$stock_stage_dir/conf.d/forward-foreign.yaml"
+  stock_rels="$stock_rels conf.d/forward-foreign.yaml"
+fi
+if [ "$allow_policy" = always ] || { [ ! -e "$MOSDNS_DIR/allow-domains.txt" ] && [ ! -L "$MOSDNS_DIR/allow-domains.txt" ]; }; then
+  cp "$SRC/mosdns/allow-domains.txt" "$stock_stage_dir/allow-domains.txt"
+  stock_rels="$stock_rels allow-domains.txt"
+fi
+if [ -n "$stock_rels" ]; then
+  # shellcheck disable=SC2086
+  python3 -B -X utf8 "$SRC/vm/mosdns_kit.py" stock-manifest write "$stock_stage_dir" "$WORK/stock-manifest.sha256" $stock_rels
+  add_plan always 0644 "$WORK/stock-manifest.sha256" "$stock_manifest" etc
+fi
 
 if [ "$dry_run" -eq 1 ]; then
   printf 'Итого [dry-run]: изменить=%s, без изменений=%s, сохранено=%s\n' "$plan_count" "$skip_count" "$keep_count"
@@ -523,7 +625,7 @@ if [ -x "$MOSDNS_BIN" ]; then
     fi
     idx=$((idx + 1))
   done
-  if [ -r "$WORK/trial-tree/hosts-home.txt" ]; then
+  if [ -r "$WORK/trial-tree/hosts-home.txt" ] || [ -r "$WORK/trial-tree/generated/hosts-node.txt" ]; then
     MOSDNS_DIR="$WORK/trial-tree" MOSDNS_LIB="$SRC/vm/common.sh" \
       sh "$SRC/vm/mosdns-ctl.sh" gen-ptr || die "не удалось собрать PTR для пробного запуска"
   fi
@@ -541,12 +643,14 @@ while [ "$idx" -le "$plan_count" ]; do
   save_snapshot_file "$backup_stage" "$idx" "$dest_file" || die "не удалось создать резервную копию $dest_file"
   idx=$((idx + 1))
 done
-# При первом добавлении hosts-home.txt обновление также публикует производный PTR.
+# При первом добавлении/обновлении hosts-home.txt обновление также публикует производные файлы в generated/.
 backup_count=$plan_count
 if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$SRC/mosdns/hosts-home.txt" ]; then
-  ptr_path=$MOSDNS_DIR/generated/ptr-home.txt
-  backup_count=$((plan_count + 1))
-  save_snapshot_file "$backup_stage" "$backup_count" "$ptr_path" || die "не удалось создать резервную копию $ptr_path"
+  for gen_name in ptr-home.txt local-names.txt hosts-node.txt; do
+    gen_path=$MOSDNS_DIR/generated/$gen_name
+    backup_count=$((backup_count + 1))
+    save_snapshot_file "$backup_stage" "$backup_count" "$gen_path" || die "не удалось создать резервную копию $gen_path"
+  done
 fi
 printf '%s\n' "$backup_count" > "$backup_stage/count"
 
@@ -574,7 +678,7 @@ while [ "$idx" -le "$plan_count" ]; do
   idx=$((idx + 1))
 done
 
-if [ -r "$MOSDNS_DIR/hosts-home.txt" ]; then
+if [ -r "$MOSDNS_DIR/hosts-home.txt" ] || [ -r "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
   MOSDNS_DIR="$MOSDNS_DIR" MOSDNS_LIB="$MOSDNS_LIB_DIR/common.sh" \
     sh "$MOSDNS_SBIN_DIR/mosdns-ctl" gen-ptr || die "ошибка пересборки PTR после обновления"
 fi

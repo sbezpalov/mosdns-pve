@@ -37,6 +37,32 @@ require MEMORY "${MEMORY-}"
 require DISK_GB "${DISK_GB-}"
 VLAN_TAG=${VLAN_TAG-}
 PARENT_NIC=${PARENT_NIC-}
+ALPINE_ARCH=${ALPINE_ARCH-}
+PVE_FIREWALL=${PVE_FIREWALL:-no}
+PVE_FIREWALL_DNS_CIDRS=${PVE_FIREWALL_DNS_CIDRS-}
+PVE_FIREWALL_ADMIN_CIDRS=${PVE_FIREWALL_ADMIN_CIDRS-}
+PVE_FIREWALL_ZABBIX_CIDRS=${PVE_FIREWALL_ZABBIX_CIDRS-}
+PVE_FIREWALL_MCP_CIDRS=${PVE_FIREWALL_MCP_CIDRS-}
+
+if [ -z "$ALPINE_ARCH" ]; then
+  case "$(uname -m)" in
+    x86_64|amd64) ALPINE_ARCH=x86_64 ;;
+    aarch64|arm64) ALPINE_ARCH=aarch64 ;;
+    *) ALPINE_ARCH=x86_64 ;;
+  esac
+fi
+case "$ALPINE_ARCH" in
+  x86_64|amd64) lxc_arch=amd64 ;;
+  aarch64|arm64) lxc_arch=arm64 ;;
+  *) fail "недопустимый ALPINE_ARCH: $ALPINE_ARCH (ожидается x86_64 или aarch64)" ;;
+esac
+case "$PVE_FIREWALL" in
+  yes|no) ;;
+  *) fail "PVE_FIREWALL должен быть yes или no" ;;
+esac
+if [ "$PVE_FIREWALL" = yes ] && [ -n "$PARENT_NIC" ]; then
+  fail "PVE_FIREWALL=yes несовместим с LXC macvlan (указан PARENT_NIC=$PARENT_NIC); используйте veth"
+fi
 
 [[ $CTID =~ ^[1-9][0-9]{2,8}$ ]] || fail "CTID должен быть числом 100..999999999"
 [[ $VM_CIDR =~ ^[0-9]+$ ]] || fail "VM_CIDR должен быть числом"
@@ -93,13 +119,14 @@ if ! available=$(pveam available --section system 2>/dev/null); then
   available=$(pveam available) || fail "не удалось прочитать каталог шаблонов pveam"
 fi
 template=$(printf '%s\n' "$available" \
-  | awk '
-      /^[[:blank:]]*system[[:blank:]]+alpine-[0-9]+\.[0-9]+(\.[0-9]+)?-default_[0-9]+_amd64\.tar\.(xz|zst)([[:blank:]]+(amd64|unknown))?[[:space:]]*$/ {
+  | awk -v arch="$lxc_arch" '
+      $1 == "system" && $2 ~ ("^alpine-[0-9]+\\.[0-9]+(\\.[0-9]+)?-default_[0-9]+_" arch "\\.tar\\.(xz|zst)$") &&
+      (NF == 2 || (NF == 3 && ($3 == arch || $3 == "unknown"))) {
         print $2
       }
     ' \
   | sort -uV | tail -n 1)
-[ -n "$template" ] || fail "в каталоге pveam нет шаблона Alpine default для amd64"
+[ -n "$template" ] || fail "в каталоге pveam нет шаблона Alpine default для $lxc_arch"
 msg "шаблон $template"
 ostemplate="$VZTMPL_STORAGE:vztmpl/$template"
 cached=$(pveam list "$VZTMPL_STORAGE") || fail "не удалось прочитать список шаблонов в '$VZTMPL_STORAGE'"
@@ -124,26 +151,34 @@ is_physical() {
   return 0
 }
 
+if [ "$PVE_FIREWALL" = yes ] && [ -n "${PARENT_NIC:-}" ]; then
+  fail "PVE_FIREWALL=yes несовместим с PARENT_NIC (macvlan не фильтруется PVE Firewall)"
+fi
+
 parent=
-if [ -n "$PARENT_NIC" ]; then
-  is_physical "$PARENT_NIC" || fail "интерфейс '$PARENT_NIC' не похож на физический (мост vmbr для macvlan не подходит)"
-  parent=$PARENT_NIC
-elif [ -d "/sys/class/net/$BRIDGE/brif" ]; then
-  found=()
-  for slave_path in "/sys/class/net/$BRIDGE/brif"/*; do
-    [ -e "$slave_path" ] || continue
-    slave=$(basename -- "$slave_path")
-    if is_physical "$slave"; then
-      found+=("$slave")
+if [ "$PVE_FIREWALL" != yes ]; then
+  if [ -n "$PARENT_NIC" ]; then
+    is_physical "$PARENT_NIC" || fail "интерфейс '$PARENT_NIC' не похож на физический (мост vmbr для macvlan не подходит)"
+    parent=$PARENT_NIC
+  elif [ -d "/sys/class/net/$BRIDGE/brif" ]; then
+    found=()
+    for slave_path in "/sys/class/net/$BRIDGE/brif"/*; do
+      [ -e "$slave_path" ] || continue
+      slave=$(basename -- "$slave_path")
+      if is_physical "$slave"; then
+        found+=("$slave")
+      fi
+    done
+    if [ "${#found[@]}" -eq 1 ]; then
+      parent=${found[0]}
     fi
-  done
-  if [ "${#found[@]}" -eq 1 ]; then
-    parent=${found[0]}
   fi
 fi
 
 net_mode=veth
-if [ -n "$parent" ] && [ -n "$VLAN_TAG" ]; then
+if [ "$PVE_FIREWALL" = yes ]; then
+  msg "PVE Firewall включён: принудительно используется сеть veth в $BRIDGE"
+elif [ -n "$parent" ] && [ -n "$VLAN_TAG" ]; then
   vlan_if="${parent}.${VLAN_TAG}"
   if [ -e "/sys/class/net/$vlan_if" ]; then
     parent=$vlan_if
@@ -187,7 +222,9 @@ fi
 startup='order=1,up=30'
 create_args+=(--startup "$startup")
 if [ "$net_mode" = veth ]; then
-  net0="name=eth0,bridge=${BRIDGE},firewall=0,ip=${VM_IP}/${VM_CIDR},gw=${GATEWAY},type=veth"
+  fw_flag=0
+  [ "$PVE_FIREWALL" = yes ] && fw_flag=1
+  net0="name=eth0,bridge=${BRIDGE},firewall=${fw_flag},ip=${VM_IP}/${VM_CIDR},gw=${GATEWAY},type=veth"
   if [ -n "$VLAN_TAG" ]; then
     net0="${net0},tag=${VLAN_TAG}"
   fi
@@ -196,6 +233,12 @@ fi
 
 msg "создание контейнера $CTID"
 "${create_args[@]}"
+if [ "$PVE_FIREWALL" = yes ]; then
+  [ -r "$KIT_DIR/lib/pve-firewall.sh" ] || fail "не найден $KIT_DIR/lib/pve-firewall.sh для настройки PVE Firewall"
+  # shellcheck source=lib/pve-firewall.sh
+  source "$KIT_DIR/lib/pve-firewall.sh"
+  apply_pve_firewall "$CTID" || fail "не удалось записать профиль PVE Firewall для CTID $CTID"
+fi
 
 conf="/etc/pve/lxc/${CTID}.conf"
 [ -f "$conf" ] || fail "нет конфига $conf"
@@ -277,6 +320,14 @@ pct exec "$CTID" -- /usr/local/sbin/mosdns-firstboot "$MOSDNS_VERSION"
 if [ -f "$work/root/usr/local/sbin/mosdns-zabbix-install" ]; then
   msg "установка Zabbix Agent 2 в контейнер $CTID"
   pct exec "$CTID" -- /usr/local/sbin/mosdns-zabbix-install
+fi
+if [ -f "$work/root/usr/local/sbin/mosdns-mcp-install" ]; then
+  msg "установка mosdns-mcp в контейнер $CTID"
+  pct exec "$CTID" -- sh -c 'command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null'
+  pct exec "$CTID" -- /usr/local/sbin/mosdns-mcp-install \
+    --version "${MCP_VERSION:-latest}" \
+    --listen "${MCP_LISTEN:-127.0.0.1:8765}" \
+    --acl "${MCP_ACL:-127.0.0.1/32,::1/128}"
 fi
 
 printf 'result_net=%s\n' "$net_mode"

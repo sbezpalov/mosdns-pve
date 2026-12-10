@@ -1,6 +1,6 @@
 #!/bin/sh
 # Чтение Prometheus-метрик mosdns v5.3.4 только с loopback и состояния списков.
-# Команды: up | metrics | lld | lists
+# Команды: up | metrics | lld | lists | mcp
 # URL по умолчанию: http://127.0.0.1:9099/metrics
 # MOSDNS_METRICS_URL допускается лишь для http://127.0.0.1 или http://[::1]
 # и только с путём /metrics (для проверки на другом порту loopback).
@@ -12,6 +12,9 @@ TIMEOUT=5
 URL=${MOSDNS_METRICS_URL:-$DEFAULT_URL}
 MOSDNS_DIR=${MOSDNS_DIR:-/etc/mosdns}
 MOSDNS_NOW=${MOSDNS_NOW:-}
+MOSDNS_MCP_BIN=${MOSDNS_MCP_BIN:-/usr/local/bin/mosdns-mcp}
+MOSDNS_MCP_RUNLEVEL=${MOSDNS_MCP_RUNLEVEL:-/etc/runlevels/default/mosdns-mcp}
+MOSDNS_MCP_CERT=${MOSDNS_MCP_CERT:-/etc/mosdns-mcp/tls/cert.pem}
 BODY=
 PAIRS=
 
@@ -29,7 +32,7 @@ trap cleanup EXIT
 trap on_signal INT TERM
 
 usage() {
-  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld|lists' >&2
+  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld|lists|mcp' >&2
   exit 2
 }
 
@@ -283,11 +286,67 @@ cmd_lists() {
   printf '}}\n'
 }
 
+cmd_mcp() {
+  now=$MOSDNS_NOW
+  case $now in
+    ''|*[!0-9]*) now=$(date +%s) ;;
+  esac
+  installed=0
+  enabled=0
+  tls_enabled=0
+  cert_days_left=null
+  if [ -x "$MOSDNS_MCP_BIN" ]; then
+    installed=1
+  fi
+  if [ -e "$MOSDNS_MCP_RUNLEVEL" ]; then
+    enabled=1
+  fi
+  if [ -f "$MOSDNS_MCP_CERT" ] && [ -r "$MOSDNS_MCP_CERT" ]; then
+    tls_enabled=1
+    if command -v openssl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+      endline=$(openssl x509 -in "$MOSDNS_MCP_CERT" -noout -enddate 2>/dev/null || true)
+      if [ -n "$endline" ]; then
+        parsed_days=$(python3 -B - "$endline" "$now" 2>/dev/null <<'PY' || true
+import datetime
+import re
+import sys
+
+line = sys.argv[1].strip()
+now = int(sys.argv[2])
+m = re.match(r"^notAfter=([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s+GMT$", line)
+months = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+          "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
+if not m or m[1] not in months:
+    raise SystemExit(1)
+dt = datetime.datetime(
+    int(m[6]), months[m[1]], int(m[2]),
+    int(m[3]), int(m[4]), int(m[5]),
+    tzinfo=datetime.timezone.utc,
+)
+print(int((dt.timestamp() - now) // 86400))
+PY
+)
+        case "$parsed_days" in
+          ''|*[!-0-9]*|-) ;;
+          -*|[0-9]*)
+            case "${parsed_days#-}" in
+              ''|*[!0-9]*) ;;
+              *) cert_days_left=$parsed_days ;;
+            esac ;;
+        esac
+      fi
+    fi
+  fi
+  printf '{"mcp":{"installed":%s,"enabled":%s,"tls_enabled":%s,"cert_days_left":%s}}\n' \
+    "$installed" "$enabled" "$tls_enabled" "$cert_days_left"
+}
+
 [ "$#" -eq 1 ] || usage
 case $1 in
   up|health) cmd_up ;;
   metrics) cmd_metrics ;;
   lld) cmd_lld ;;
   lists) cmd_lists ;;
+  mcp) cmd_mcp ;;
   *) usage ;;
 esac

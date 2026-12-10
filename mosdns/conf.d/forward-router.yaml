@@ -1,0 +1,10 @@
+# Локальный резолвер роутера для частных PTR (RFC 1918) из private-nets.txt.
+# Файл перегенерируется render-user-data.sh из ROUTER_DNS (или первого адреса LOCAL_DNS).
+# Частные PTR сюда не утекают внешним резолверам (Яндекс / DoH / DoT).
+plugins:
+  - tag: forward_router
+    type: forward
+    args:
+      upstreams:
+        - tag: router_1
+          addr: 10.10.10.1

@@ -24,6 +24,8 @@ import (
 const (
 	maxBackupVersionsPerFile = 20
 	generatedPTR             = "generated/ptr-home.txt"
+	generatedHostsNode       = "generated/hosts-node.txt"
+	generatedLocalNames      = "generated/local-names.txt"
 )
 
 // Service выполняет работу инструментов. Транспорт MCP его не знает.
@@ -34,6 +36,8 @@ type Service struct {
 	API             *mosdnsapi.Client
 	Check           runtime.Checker
 	Reloader        runtime.Reloader
+	Recoverer       func(context.Context) (string, error)
+	ListsUpdater    func(ctx context.Context, force, noRestart bool) (string, error)
 	ServiceStatus   func(context.Context) (string, error)
 }
 
@@ -65,12 +69,13 @@ type RoutesView struct {
 	Note      string           `json:"note"`
 }
 
-// RuleSummary — размер одного списка.
+// RuleSummary — размер и статус одного списка.
 type RuleSummary struct {
 	List     string `json:"list"`
 	File     string `json:"file"`
 	Count    int    `json:"count"`
 	Editable bool   `json:"editable"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 }
 
 // RuleView — содержимое редактируемого списка.
@@ -93,6 +98,7 @@ type FileInfo struct {
 	Name     string `json:"name"`
 	Bytes    int64  `json:"bytes"`
 	Lines    int    `json:"lines"`
+	Rules    int    `json:"rules,omitempty"`
 	Modified string `json:"modified"`
 }
 
@@ -136,7 +142,29 @@ func (s *Service) ShowHosts(context.Context) (HostView, error) {
 	}, nil
 }
 
-// SetHost меняет соответствие имя→IPv4 и пересобирает текст PTR.
+// hostDerivedChanges собирает generated/ptr-home.txt и generated/local-names.txt по hosts и local-records.txt.
+func (s *Service) hostDerivedChanges(nodeOverride *string, hostsHome string) []runtime.Change {
+	var nodeText string
+	if nodeOverride != nil {
+		nodeText = *nodeOverride
+	} else if raw, err := s.read(generatedHostsNode); err == nil {
+		nodeText = string(raw)
+	}
+	var arbText string
+	if raw, err := s.read("local-records.txt"); err == nil {
+		arbText = string(raw)
+	}
+	combinedHosts := hostsHome
+	if nodeText != "" {
+		combinedHosts = nodeText + "\n" + hostsHome
+	}
+	return []runtime.Change{
+		{Rel: generatedPTR, Data: []byte(store.GeneratePTR(combinedHosts))},
+		{Rel: generatedLocalNames, Data: []byte(store.GenerateLocalNames(nodeText, hostsHome, arbText))},
+	}
+}
+
+// SetHost меняет соответствие имя→IPv4/IPv6 и пересобирает текст PTR и список имён.
 func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, confirm, reload bool) (ChangeResult, error) {
 	if err := validate.OneOf("действие", action, "add", "update", "delete"); err != nil {
 		return ChangeResult{}, err
@@ -166,10 +194,9 @@ func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, 
 		if err != nil {
 			return nil, err
 		}
-		return []runtime.Change{
-			{Rel: "hosts-home.txt", Data: []byte(next)},
-			{Rel: generatedPTR, Data: []byte(store.GeneratePTR(next))},
-		}, nil
+		changes := []runtime.Change{{Rel: "hosts-home.txt", Data: []byte(next)}}
+		changes = append(changes, s.hostDerivedChanges(nil, next)...)
+		return changes, nil
 	})
 }
 
@@ -248,27 +275,44 @@ func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
 	default:
 		return RoutesView{}, err
 	}
+	routerCfg, err := s.read("conf.d/forward-router.yaml")
+	switch {
+	case err == nil:
+		routerUp, err := store.ReadUpstreams(routerCfg, map[string]string{"forward_router": "router"})
+		if err != nil {
+			return RoutesView{}, err
+		}
+		upstreams = append(upstreams, routerUp...)
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		return RoutesView{}, err
+	}
 	view := RoutesView{
 		Upstreams: upstreams,
 		Zones:     store.ParseZones(string(zones)),
-		Note:      "Редактируются allow-domains.txt, force-block.txt, extra-block.txt и extra-ru.txt. Файлы lists/ обновлятор заменяет целиком, этот сервер их не переписывает. Смена адреса VM делается на хосте Proxmox через deploy-clone.sh, не через API 9099.",
+		Note:      "Редактируются allow-domains.txt, extra-allow.txt, force-block.txt, extra-block.txt и extra-ru.txt. Файлы lists/ обновлятор заменяет целиком, этот сервер их не переписывает. Смена адреса VM делается на хосте Proxmox через deploy-clone.sh, не через API 9099.",
 	}
-	for _, kind := range []string{store.RuleAllow, store.RuleForceBlock, store.RuleExtraBlock, store.RuleExtraRU} {
+	for _, kind := range []string{store.RuleAllow, store.RuleExtraAllow, store.RuleForceBlock, store.RuleExtraBlock, store.RuleExtraRU} {
 		rel, err := store.RulePath(kind)
 		if err != nil {
 			return RoutesView{}, err
 		}
 		body, err := s.read(rel)
 		if err != nil {
+			if kind == store.RuleExtraAllow && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return RoutesView{}, err
 		}
 		view.Rules = append(view.Rules, RuleSummary{List: kind, File: rel, Count: len(store.ListRules(string(body))), Editable: true})
 	}
+	tdEnabled, tiEnabled := s.threatFeedFlags()
 	for _, item := range []RuleSummary{
 		{List: "ads", File: "lists/ads-domains.txt", Editable: false},
 		{List: "ru", File: "lists/ru-domains.txt", Editable: false},
-		{List: "threat_domains", File: "lists/threat-domains.txt", Editable: false},
-		{List: "threat_ips", File: "lists/threat-ips.txt", Editable: false},
+		{List: "geoip_ru", File: "lists/geoip-ru.txt", Editable: false},
+		{List: "threat_domains", File: "lists/threat-domains.txt", Editable: false, Enabled: &tdEnabled},
+		{List: "threat_ips", File: "lists/threat-ips.txt", Editable: false, Enabled: &tiEnabled},
 	} {
 		count, err := store.CountRulesFile(filepath.Join(s.Dir, item.File))
 		if err != nil {
@@ -450,11 +494,17 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 		if err != nil {
 			return StatusView{}, err
 		}
+		rulesCount, _ := store.CountRulesFile(full)
+		modTime := info.ModTime()
+		if stampTime, ok := s.listUpdatedAt(rel); ok {
+			modTime = stampTime
+		}
 		view.Files = append(view.Files, FileInfo{
 			Name:     rel,
 			Bytes:    info.Size(),
 			Lines:    lines,
-			Modified: info.ModTime().UTC().Format(time.RFC3339),
+			Rules:    rulesCount,
+			Modified: modTime.UTC().Format(time.RFC3339),
 		})
 	}
 	if s.ServiceStatus != nil {
@@ -569,9 +619,17 @@ func (s *Service) commitLocked(ctx context.Context, reload bool, changes []runti
 		return ChangeResult{}, err
 	}
 	backups := maps.Clone(prepared.Backups)
-	if reload && !slices.Contains(result.Files, generatedPTR) {
-		// mosdns-ctl reload пересоздаёт PTR даже при правке другого файла.
-		reloadBackups, err := runtime.BackupFiles(s.Dir, []string{generatedPTR})
+	var reloadRels []string
+	if reload {
+		for _, genRel := range []string{generatedPTR, generatedLocalNames} {
+			if !slices.Contains(result.Files, genRel) {
+				reloadRels = append(reloadRels, genRel)
+			}
+		}
+	}
+	if len(reloadRels) > 0 {
+		// mosdns-ctl reload пересоздаёт PTR и local-names даже при правке другого файла.
+		reloadBackups, err := runtime.BackupFiles(s.Dir, reloadRels)
 		if err != nil {
 			return ChangeResult{}, err
 		}
@@ -724,7 +782,391 @@ func relsOf(changes []runtime.Change) []string {
 func previewOf(changes []runtime.Change) map[string]string {
 	out := make(map[string]string, len(changes))
 	for _, change := range changes {
+		if change.Delete {
+			out[change.Rel] = "(будет удалён)"
+			continue
+		}
 		out[change.Rel] = string(change.Data)
 	}
 	return out
+}
+
+// FlushCache сбрасывает кеш DNS через loopback API mosdns без перезапуска службы.
+func (s *Service) FlushCache(ctx context.Context, confirm bool) (ChangeResult, error) {
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("сброс кеша не выполнен: передайте confirm=true")
+	}
+	if s.API == nil {
+		return ChangeResult{}, fmt.Errorf("адрес API mosdns не задан")
+	}
+	if err := s.API.FlushCache(ctx); err != nil {
+		return ChangeResult{}, err
+	}
+	return ChangeResult{
+		Applied: true,
+		Message: "DNS-кеш сброшен (cache_main и cache_servfail)",
+	}, nil
+}
+
+// Recover запускает `mosdns-ctl recover` для завершения прерванного отката.
+func (s *Service) Recover(ctx context.Context, confirm bool) (ChangeResult, error) {
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("восстановление не выполнено: передайте confirm=true")
+	}
+	recoverFn := s.Recoverer
+	if recoverFn == nil {
+		if r, ok := s.Reloader.(interface {
+			Recover(context.Context) (string, error)
+		}); ok {
+			recoverFn = r.Recover
+		}
+	}
+	if recoverFn == nil {
+		return ChangeResult{}, fmt.Errorf("команда recover недоступна")
+	}
+	if s.Dir != "" {
+		unlock, err := runtime.AcquireInProcessLock(ctx, s.Dir)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		defer unlock()
+	}
+	out, err := recoverFn(ctx)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	msg := strings.TrimSpace(out)
+	if msg == "" {
+		msg = "восстановление завершено (mosdns-ctl recover)"
+	}
+	return ChangeResult{Applied: true, Reloaded: true, Message: msg}, nil
+}
+
+// UpdateLists запускает обновление списков (ru-domains, ads-domains, geoip-ru, TI-фиды).
+// Обновлятор сам берёт MAINTENANCE_LOCK; MCP удерживает внутрипроцессную блокировку каталога.
+func (s *Service) UpdateLists(ctx context.Context, force, noRestart, confirm bool) (ChangeResult, error) {
+	if !confirm {
+		return ChangeResult{}, fmt.Errorf("обновление списков не выполнено: передайте confirm=true")
+	}
+	if s.ListsUpdater == nil {
+		return ChangeResult{}, fmt.Errorf("обновление списков не настроено")
+	}
+	if s.Dir != "" {
+		unlock, err := runtime.AcquireInProcessLock(ctx, s.Dir)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		defer unlock()
+	}
+	if s.PendingSnapshot != "" {
+		if _, err := os.Lstat(s.PendingSnapshot); err == nil {
+			return ChangeResult{}, fmt.Errorf("обнаружен прерванный откат (%s); сначала выполните mosdns_recover", s.PendingSnapshot)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ChangeResult{}, fmt.Errorf("проверка %s: %w", s.PendingSnapshot, err)
+		}
+	}
+	out, err := s.ListsUpdater(ctx, force, noRestart)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	msg := strings.TrimSpace(out)
+	if msg == "" {
+		msg = "списки обновлены"
+	}
+	return ChangeResult{Applied: true, Reloaded: !noRestart, Message: msg}, nil
+}
+
+// Rollback откатывает конфигурацию к подтверждённому снимку last-good.v1 (или previous).
+func (s *Service) Rollback(ctx context.Context, previous, dryRun, confirm, reload bool) (ChangeResult, error) {
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		backups, err := runtime.LastGoodBackupsAt(s.Dir, previous)
+		if err != nil {
+			return nil, err
+		}
+		if backups == nil {
+			if previous {
+				return nil, fmt.Errorf("предыдущий снимок last-good.v1.previous не найден")
+			}
+			return nil, fmt.Errorf("подтверждённый снимок last-good.v1 не найден")
+		}
+		var changes []runtime.Change
+		for _, rel := range runtime.Editable() {
+			backupPath := backups[rel]
+			curPath := filepath.Join(s.Dir, filepath.FromSlash(rel))
+			if backupPath == "" {
+				if _, statErr := os.Lstat(curPath); statErr == nil {
+					changes = append(changes, runtime.Change{Rel: rel, Delete: true})
+				} else if !errors.Is(statErr, os.ErrNotExist) {
+					return nil, fmt.Errorf("проверка %s: %w", rel, statErr)
+				}
+				continue
+			}
+			snapData, err := os.ReadFile(backupPath)
+			if err != nil {
+				return nil, fmt.Errorf("чтение снимка %s: %w", rel, err)
+			}
+			curData, curErr := os.ReadFile(curPath)
+			if curErr == nil && bytes.Equal(curData, snapData) {
+				continue
+			}
+			changes = append(changes, runtime.Change{Rel: rel, Data: snapData})
+		}
+		if len(changes) == 0 {
+			return nil, fmt.Errorf("текущая конфигурация уже совпадает со снимком")
+		}
+		return changes, nil
+	})
+}
+
+// BatchHostItem — одно изменение хоста в пакетной операции.
+type BatchHostItem struct {
+	Action string `json:"action"`
+	Name   string `json:"name"`
+	IP     string `json:"ip,omitempty"`
+}
+
+// BatchRuleItem — одно изменение правила домена в пакетной операции.
+type BatchRuleItem struct {
+	List   string `json:"list"`
+	Action string `json:"action"`
+	Domain string `json:"domain"`
+}
+
+// BatchPTRNetItem — одно изменение сети PTR в пакетной операции.
+type BatchPTRNetItem struct {
+	Action string `json:"action"`
+	CIDR   string `json:"cidr"`
+}
+
+// BatchForwardZoneItem — одно изменение зоны пересылки AD в пакетной операции.
+type BatchForwardZoneItem struct {
+	Action string `json:"action"`
+	Zone   string `json:"zone"`
+}
+
+// BatchSpec — пакет правки хостов, правил, PTR-сетей и AD-зон в одной транзакции.
+type BatchSpec struct {
+	Hosts        []BatchHostItem        `json:"hosts,omitempty"`
+	Rules        []BatchRuleItem        `json:"rules,omitempty"`
+	PTRNets      []BatchPTRNetItem      `json:"ptr_nets,omitempty"`
+	ForwardZones []BatchForwardZoneItem `json:"forward_zones,omitempty"`
+}
+
+// ApplyBatch применяет несколько изменений за один check и при reload=true за один reload.
+func (s *Service) ApplyBatch(ctx context.Context, spec BatchSpec, dryRun, confirm, reload bool) (ChangeResult, error) {
+	if len(spec.Hosts) == 0 && len(spec.Rules) == 0 && len(spec.PTRNets) == 0 && len(spec.ForwardZones) == 0 {
+		return ChangeResult{}, fmt.Errorf("пакет пуст: укажите хотя бы одно изменение")
+	}
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		var changes []runtime.Change
+
+		if len(spec.Hosts) > 0 {
+			hostsBytes, err := s.read("hosts-home.txt")
+			if err != nil {
+				return nil, err
+			}
+			zonesBytes, err := s.read("local-zones.txt")
+			if err != nil {
+				return nil, err
+			}
+			zones := store.ParseZones(string(zonesBytes))
+			cur := string(hostsBytes)
+			for _, item := range spec.Hosts {
+				disabled := false
+				if item.Action != "delete" {
+					checked, err := validate.HostName(item.Name)
+					if err != nil {
+						return nil, err
+					}
+					zone, ok := store.ZoneFor(checked, zones)
+					if !ok {
+						return nil, fmt.Errorf("имя %s не входит в зоны из local-zones.txt", checked)
+					}
+					disabled = !zone.Active
+				}
+				cur, err = store.MutateHosts(cur, item.Action, item.Name, item.IP, disabled)
+				if err != nil {
+					return nil, err
+				}
+			}
+			changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(cur)})
+			changes = append(changes, s.hostDerivedChanges(nil, cur)...)
+		}
+
+		if len(spec.Rules) > 0 {
+			ruleBuffers := map[string]string{}
+			var ruleOrder []string
+			for _, item := range spec.Rules {
+				rel, err := store.RulePath(item.List)
+				if err != nil {
+					return nil, err
+				}
+				buf, seen := ruleBuffers[rel]
+				if !seen {
+					raw, err := s.read(rel)
+					if err != nil {
+						return nil, err
+					}
+					buf = string(raw)
+					ruleOrder = append(ruleOrder, rel)
+				}
+				buf, err = store.MutateRule(buf, item.Action, item.Domain)
+				if err != nil {
+					return nil, err
+				}
+				ruleBuffers[rel] = buf
+			}
+			for _, rel := range ruleOrder {
+				changes = append(changes, runtime.Change{Rel: rel, Data: []byte(ruleBuffers[rel])})
+			}
+		}
+
+		if len(spec.PTRNets) > 0 {
+			raw, err := s.read("ptr-nets.txt")
+			if err != nil {
+				return nil, err
+			}
+			cur := string(raw)
+			for _, item := range spec.PTRNets {
+				cur, err = store.MutatePTRNet(cur, item.Action, item.CIDR)
+				if err != nil {
+					return nil, err
+				}
+			}
+			changes = append(changes, runtime.Change{Rel: "ptr-nets.txt", Data: []byte(cur)})
+		}
+
+		if len(spec.ForwardZones) > 0 {
+			raw, err := s.read(store.ForwardZonesFile)
+			if err != nil {
+				return nil, err
+			}
+			cur := string(raw)
+			for _, item := range spec.ForwardZones {
+				cur, err = store.MutateForwardZone(cur, item.Action, item.Zone)
+				if err != nil {
+					return nil, err
+				}
+			}
+			changes = append(changes, runtime.Change{Rel: store.ForwardZonesFile, Data: []byte(cur)})
+		}
+
+		return changes, nil
+	})
+}
+
+// SetPolicy переключает политику AAAA (block|pass) и/или зону .lan (on|off).
+func (s *Service) SetPolicy(ctx context.Context, aaaa, lan string, dryRun, confirm, reload bool) (ChangeResult, error) {
+	if aaaa == "" && lan == "" {
+		return ChangeResult{}, fmt.Errorf("укажите aaaa (block/pass) и/или lan (on/off)")
+	}
+	if aaaa != "" {
+		if err := validate.OneOf("aaaa", aaaa, "block", "pass"); err != nil {
+			return ChangeResult{}, err
+		}
+	}
+	if lan != "" {
+		if err := validate.OneOf("lan", lan, "on", "off"); err != nil {
+			return ChangeResult{}, err
+		}
+	}
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		var changes []runtime.Change
+		if aaaa != "" {
+			tmplName := "conf.d/aaaa-policy.pass.yaml"
+			if aaaa == "block" {
+				tmplName = "conf.d/aaaa-policy.block.yaml"
+			}
+			tmplData, err := s.read(tmplName)
+			if err != nil {
+				return nil, err
+			}
+			changes = append(changes, runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: tmplData})
+		}
+		if lan != "" {
+			enable := lan == "on"
+			zonesRaw, err := s.read("local-zones.txt")
+			if err != nil {
+				return nil, err
+			}
+			hostsRaw, err := s.read("hosts-home.txt")
+			if err != nil {
+				return nil, err
+			}
+			nextZones := store.SwitchLANMarkers(string(zonesRaw), enable)
+			nextHosts := store.SwitchLANMarkers(string(hostsRaw), enable)
+			changes = append(changes,
+				runtime.Change{Rel: "local-zones.txt", Data: []byte(nextZones)},
+				runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)},
+			)
+			var nodePtr *string
+			if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
+				nextNode := store.SwitchLANMarkers(string(nodeRaw), enable)
+				nodePtr = &nextNode
+				changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
+			} else if !errors.Is(nodeErr, os.ErrNotExist) {
+				return nil, nodeErr
+			}
+			changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
+		}
+		return changes, nil
+	})
+}
+
+func (s *Service) listUpdatedAt(rel string) (time.Time, bool) {
+	var stamp string
+	switch rel {
+	case "lists/ru-domains.txt", "lists/ads-domains.txt", "lists/geoip-ru.txt":
+		stamp = filepath.Join(s.Dir, "lists", ".last-update")
+	case "lists/threat-domains.txt":
+		stamp = filepath.Join(s.Dir, "lists", ".last-update.threat-domains")
+	case "lists/threat-ips.txt":
+		stamp = filepath.Join(s.Dir, "lists", ".last-update.threat-ips")
+	default:
+		return time.Time{}, false
+	}
+	info, err := os.Stat(stamp)
+	if err != nil || info.IsDir() {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
+}
+
+func (s *Service) threatFeedFlags() (bool, bool) {
+	if raw, err := s.read("lists/.threat-enabled"); err == nil {
+		fields := strings.Fields(string(raw))
+		if len(fields) == 2 && (fields[0] == "0" || fields[0] == "1") && (fields[1] == "0" || fields[1] == "1") {
+			return fields[0] == "1", fields[1] == "1"
+		}
+	}
+	conf, err := s.read("update-lists.conf")
+	if err != nil {
+		return false, false
+	}
+	return confVarEnabled(string(conf), "THREAT_DOMAIN_URLS"), confVarEnabled(string(conf), "THREAT_IP_URLS")
+}
+
+func confVarEnabled(text, key string) bool {
+	found := false
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") || strings.HasPrefix(line, "export\t") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export"))
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq < 1 || strings.TrimSpace(line[:eq]) != key {
+			continue
+		}
+		val := strings.TrimSpace(line[eq+1:])
+		if len(val) >= 2 && val[0] == val[len(val)-1] && (val[0] == '"' || val[0] == '\'') {
+			val = val[1 : len(val)-1]
+		} else if idx := strings.IndexByte(val, '#'); idx >= 0 {
+			val = strings.TrimSpace(val[:idx])
+		}
+		found = strings.TrimSpace(val) != ""
+	}
+	return found
 }

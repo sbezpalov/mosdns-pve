@@ -19,13 +19,14 @@ usage() {
   cat >&2 <<USAGE
 Использование: mosdns-ctl <команда>
   status           версия, состояние сервиса, возраст списков, число записей
+  explain <имя>    офлайн-разбор маршрута и блокировок домена/IP без querylog
   check            пробный запуск текущей конфигурации на 127.0.0.1:$TRIAL_PORT
   reload           пересобрать PTR из hosts-home.txt, проверить конфигурацию, перезапустить
   recover          откатить прерванное изменение файлов из снимка
   gen-ptr          только пересобрать generated/ptr-home.txt
-  aaaa block|pass  отвечать на AAAA пустым NOERROR / пропускать AAAA (перезапуск)
-  lan on|off       включить/выключить зону .lan (перезапуск)
-  querylog on|off  журнал запросов в /var/log/mosdns/mosdns.log (для подбора белого списка; перезапуск)
+  aaaa block|pass         отвечать на AAAA пустым NOERROR / пропускать AAAA (перезапуск)
+  lan on|off              включить/выключить зону .lan (перезапуск)
+  querylog on [--for M]|off  журнал запросов (для подбора белого списка; перезапуск)
   flush            сбросить кеш через API
   test             контрольные запросы к локальному серверу
 USAGE
@@ -34,36 +35,92 @@ USAGE
 
 gen_ptr() (
   hosts="$MOSDNS_DIR/hosts-home.txt"
+  node_hosts="$MOSDNS_DIR/generated/hosts-node.txt"
+  local_records="$MOSDNS_DIR/local-records.txt"
   out="$MOSDNS_DIR/generated/ptr-home.txt"
+  names_out="$MOSDNS_DIR/generated/local-names.txt"
   [ -r "$hosts" ] || die "нет файла $hosts"
   (umask 022; mkdir -p -- "$MOSDNS_DIR/generated") || die "не удалось создать каталог PTR"
-  tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
-  trap 'rm -f -- "$tmp"' EXIT
-  awk '
-    { sub(/\r$/, "") }
-    /^[ \t]*#/ || NF < 2 { next }
-    {
-      name = $1
-      if (name ~ /^full:/) name = substr(name, 6)
-      else if (name ~ /^(domain|keyword|regexp):/) next
-      sub(/\.$/, "", name)
-      if (name == "") next
-      for (i = 2; i <= NF; i++) {
-        if ($i ~ /^#/) break
-        if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !($i in seen)) {
-          split($i, o, ".")
-          if (o[1] > 255 || o[2] > 255 || o[3] > 255 || o[4] > 255) continue
-          seen[$i] = 1
-          printf "%s.%s.%s.%s.in-addr.arpa. 300 IN PTR %s.\n", o[4], o[3], o[2], o[1], name
-        }
-      }
-    }
-  ' "$hosts" > "$tmp" || die "не удалось собрать PTR"
-  if [ ! -s "$tmp" ]; then
-    # arbitrary не любит пустой файл — оставляем служебную запись
-    echo "invalid.in-addr.arpa. 300 IN PTR invalid." > "$tmp" || die "не удалось записать PTR"
+  if [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; then
+    if ! printf '# Узловые имена экземпляра (создаётся cloud-init или Docker).\n' > "$node_hosts" || ! chmod 0644 "$node_hosts"; then
+      die "не удалось подготовить hosts-node.txt"
+    fi
   fi
-  if ! chmod 0644 "$tmp" || ! mv -fT "$tmp" "$out"; then
+  need_cmd python3
+  tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
+  tmp_names=$(mktemp "$names_out.XXXXXX") || die "не удалось подготовить список локальных имён"
+  trap 'rm -f -- "$tmp" "$tmp_names"' EXIT
+  python3 -B - "$node_hosts" "$hosts" "$local_records" "$tmp" "$tmp_names" <<'PY' || die "не удалось собрать PTR"
+import ipaddress
+import pathlib
+import sys
+
+node_path, hosts_path, arb_path, ptr_out, names_out = [pathlib.Path(p) for p in sys.argv[1:]]
+seen_ips = set()
+seen_names = set()
+ptr_lines = []
+name_lines = []
+
+def add_name(token):
+    if token.startswith(("domain:", "keyword:", "regexp:")):
+        if token not in seen_names:
+            seen_names.add(token)
+            name_lines.append(token)
+        return
+    clean = token.removeprefix("full:").rstrip(".").lower()
+    if not clean or clean.endswith(".invalid"):
+        return
+    rule = "full:" + clean
+    if rule not in seen_names:
+        seen_names.add(rule)
+        name_lines.append(rule)
+
+for src in (node_path, hosts_path):
+    if not src.is_file():
+        continue
+    for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        token = fields[0]
+        add_name(token)
+        if token.startswith(("domain:", "keyword:", "regexp:")):
+            continue
+        ptr_name = token.removeprefix("full:").rstrip(".")
+        if not ptr_name:
+            continue
+        for tok in fields[1:]:
+            try:
+                ip = ipaddress.ip_address(tok)
+            except ValueError:
+                continue
+            key = str(ip)
+            if key in seen_ips:
+                continue
+            seen_ips.add(key)
+            ptr_lines.append(f"{ip.reverse_pointer}. 300 IN PTR {ptr_name}.")
+
+if arb_path.is_file():
+    for raw in arb_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) >= 4:
+            add_name(fields[0])
+
+if not ptr_lines:
+    ptr_lines.append("invalid.in-addr.arpa. 300 IN PTR invalid.")
+if not name_lines:
+    name_lines.append("# empty")
+
+ptr_out.write_text("\n".join(ptr_lines) + "\n", encoding="utf-8")
+names_out.write_text("\n".join(name_lines) + "\n", encoding="utf-8")
+PY
+  if ! chmod 0644 "$tmp" "$tmp_names" || ! mv -fT "$tmp" "$out" || ! mv -fT "$tmp_names" "$names_out"; then
     die "не удалось опубликовать PTR"
   fi
   log "PTR пересобраны: $(wc -l < "$out") записей"
@@ -108,7 +165,11 @@ switch_aaaa() (
 )
 
 switch_lan() {
-  set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt"
+  if [ -f "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
+    set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/hosts-node.txt"
+  else
+    set_lan_markers "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt"
+  fi
   log "зона .lan: $1"
 }
 
@@ -196,6 +257,11 @@ prepare_openrc() (
   cp "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/fallback/"
   chmod 0700 "$stage/fallback/mosdns-ctl"
   chmod 0600 "$stage/fallback/common.sh" "$stage/fallback/start-mosdns.py"
+  if [ -r "$MOSDNS_LIB_DIR/mosdns_kit.py" ]; then
+    cp "$MOSDNS_LIB_DIR/mosdns_kit.py" "$stage/fallback/"
+    chmod 0600 "$stage/fallback/mosdns_kit.py"
+    export MOSDNS_KIT_HELPER="$stage/fallback/mosdns_kit.py"
+  fi
   if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
     cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/fallback/"
     chmod 0600 "$stage/fallback/prepare-cache.py"
@@ -214,6 +280,10 @@ prepare_openrc() (
       "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/active/"
     chmod 0700 "$stage/active/mosdns-ctl"
     chmod 0600 "$stage/active/common.sh" "$stage/active/start-mosdns.py"
+    if [ -r "$MOSDNS_LIB_DIR/mosdns_kit.py" ]; then
+      cp "$MOSDNS_LIB_DIR/mosdns_kit.py" "$stage/active/"
+      chmod 0600 "$stage/active/mosdns_kit.py"
+    fi
     if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
       cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/active/"
       chmod 0600 "$stage/active/prepare-cache.py"
@@ -223,6 +293,11 @@ prepare_openrc() (
   for file in mosdns-ctl common.sh start-mosdns.py; do
     mv -fT "$source_dir/$file" "$openrc_runtime/$file"
   done
+  if [ -f "$source_dir/mosdns_kit.py" ]; then
+    mv -fT "$source_dir/mosdns_kit.py" "$openrc_runtime/mosdns_kit.py"
+  else
+    rm -f -- "$openrc_runtime/mosdns_kit.py"
+  fi
   if [ -f "$source_dir/prepare-cache.py" ]; then
     mv -fT "$source_dir/prepare-cache.py" "$openrc_runtime/prepare-cache.py"
   else
@@ -322,12 +397,29 @@ case "$cmd" in
   status)
     if [ -x "$MOSDNS_BIN" ]; then "$MOSDNS_BIN" version; fi
     rc-service "$SERVICE" status 2>&1 || true
+    if [ -r "$confd" ] && grep -Eq '^[[:space:]]*export[[:space:]]+MOSDNS_QUERY_LOG=1([[:space:]]|$)' "$confd"; then
+      printf 'ВНИМАНИЕ: журнал запросов включён (MOSDNS_QUERY_LOG=1) — отключите после отладки: mosdns-ctl querylog off\n'
+    fi
     for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
       p="$MOSDNS_DIR/lists/$f.txt"
       if [ -e "$p" ]; then
-        printf '%-14s %8s строк, обновлён %s\n' "$f" "$(wc -l < "$p")" "$(date -r "$p" '+%Y-%m-%d %H:%M')"
+        stamp=$p
+        case "$f" in
+          ru-domains|ads-domains|geoip-ru)
+            if [ -f "$MOSDNS_DIR/lists/.last-update" ]; then stamp="$MOSDNS_DIR/lists/.last-update"; fi ;;
+          threat-domains|threat-ips)
+            if [ -f "$MOSDNS_DIR/lists/.last-update.$f" ]; then stamp="$MOSDNS_DIR/lists/.last-update.$f"; fi ;;
+        esac
+        rules=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$p")
+        printf '%-14s %8s правил, обновлён %s\n' "$f" "$rules" "$(date -r "$stamp" '+%Y-%m-%d %H:%M')"
       fi
     done
+    ;;
+  explain)
+    [ "$#" -ge 1 ] || die "использование: mosdns-ctl explain <домен|IP> [--type A|AAAA|PTR] [--resp-ip IP] [--json]"
+    need_cmd python3
+    [ -r "$MOSDNS_LIB_DIR/explain-domain.py" ] || die "не установлен помощник explain-domain.py"
+    python3 -B "$MOSDNS_LIB_DIR/explain-domain.py" "$MOSDNS_DIR" "$@"
     ;;
   check) lock_maintenance "$MAINTENANCE_LOCK"; check_conf ;;
   mcp-recovery-version)
@@ -352,16 +444,53 @@ case "$cmd" in
     fi ;;
   aaaa)
     case "${1:-}" in block|pass) ;; *) usage ;; esac
-    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt" ;;
   lan)
     case "${1:-}" in on|off) ;; *) usage ;; esac
-    apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    if [ -f "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
+      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/hosts-node.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    else
+      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    fi ;;
   querylog)
-    case "${1:-}" in on|off) ;; *) usage ;; esac
-    apply_switch switch_querylog "$1" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" ;;
+    if [ "$confd" = /etc/conf.d/mosdns ] &&
+      { [ "$RESTART_CMD" = /usr/local/sbin/mosdns-restart ] || [ -x /usr/local/sbin/docker-entrypoint.sh ]; }; then
+      die "в Docker-контейнере querylog управляется переменной окружения MOSDNS_QUERY_LOG=1 при запуске (см. docker/README.md)"
+    fi
+    action=${1:-}
+    auto_off_mins=
+    case "$action" in
+      on)
+        if [ "$#" -gt 1 ]; then
+          [ "$#" -eq 3 ] && [ "${2:-}" = --for ] || usage
+          auto_off_mins=$3
+          case "$auto_off_mins" in
+            ''|0*|*[!0-9]*) die "значение --for должно быть целым числом минут 1..1440" ;;
+          esac
+          [ "$auto_off_mins" -le 1440 ] || die "значение --for не должно превышать 1440 минут"
+        fi
+        ;;
+      off)
+        [ "$#" -eq 1 ] || usage
+        ;;
+      *) usage ;;
+    esac
+    apply_switch switch_querylog "$action" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    if [ -n "$auto_off_mins" ]; then
+      self_script=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
+      (
+        trap '' HUP
+        sleep "$((auto_off_mins * 60))"
+        exec sh "$self_script" querylog off
+      ) </dev/null >/dev/null 2>&1 3>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+      log "автоотключение журнала запросов запланировано через ${auto_off_mins} мин."
+    fi
+    ;;
   flush)
     need_cmd curl
-    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" && echo "кеш сброшен"
+    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" >/dev/null || exit 1
+    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_servfail/flush" >/dev/null 2>&1 || true
+    echo "кеш сброшен"
     ;;
   test)
     need_cmd dig

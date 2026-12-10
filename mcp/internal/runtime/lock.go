@@ -11,6 +11,12 @@ var dirLocks struct {
 	m  map[string]chan struct{}
 }
 
+// AcquireInProcessLock сериализует операции в текущем процессе по каталогу конфигурации.
+func AcquireInProcessLock(ctx context.Context, dir string) (func(), error) {
+	_, unlock, err := acquireInProcessLock(ctx, dir)
+	return unlock, err
+}
+
 func acquireInProcessLock(ctx context.Context, dir string) (string, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err

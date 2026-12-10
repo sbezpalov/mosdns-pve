@@ -1,4 +1,4 @@
-# Exercise the installer in dry-run mode with an isolated local fixture.
+﻿# Exercise the installer in dry-run mode with an isolated local fixture.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
@@ -27,11 +27,25 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "tar exited with status $LASTEXITCODE" }
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 
+  $paramsFile = Join-Path $fixture 'custom.params.env'
+  Set-Content -LiteralPath $paramsFile -Value @(
+    'PVE_FIREWALL=yes',
+    'PVE_FIREWALL_DNS_CIDRS="10.20.0.0/24"',
+    'PVE_FIREWALL_ADMIN_CIDRS="10.20.0.10/32"',
+    "VM_HOSTNAME=mosdns-edge`t# inline comment after tab"
+  ) -Encoding Ascii
+
+  $badParamsFile = Join-Path $fixture 'bad.params.env'
+  Set-Content -LiteralPath $badParamsFile -Value @(
+    'UNKNOWN_POST_AUDIT_KEY=1'
+  ) -Encoding Ascii
+
   $cases = @(
     @{ Mode = 'Vm'; PveHost = '10.0.0.2'; TemplateVmid = 9053; Vmid = 153; VmPublicKey = $publicKey },
-    @{ Mode = 'Lxc'; PveHost = '10.0.0.2'; Vmid = 154; VmPublicKey = $publicKey; Vlan = 10 },
+    @{ Mode = 'Vm'; PveHost = '10.0.0.2'; TemplateVmid = 9053; Vmid = 153; VmPublicKey = $publicKey; InstallMcp = 'yes'; McpVersion = 'v0.2.0'; McpListen = '10.10.10.53:8765'; McpAcl = '10.10.10.0/24' },
+    @{ Mode = 'Lxc'; PveHost = '10.0.0.2'; Vmid = 154; VmPublicKey = $publicKey; Vlan = 10; ParamsFile = $paramsFile; PveFirewall = 'yes'; CleanRemoteStaging = $true },
     @{ Mode = 'Upgrade'; TargetHost = '10.10.10.53' },
-    @{ Mode = 'Upgrade'; TargetHost = '10.10.10.53'; User = 'root'; KeepConfig = $true; WithZabbix = $true; NoRestart = $true },
+    @{ Mode = 'Upgrade'; TargetHost = @('10.10.10.54', '10.10.10.53'); User = 'root'; KeepConfig = $true; WithZabbix = $true; WithMcp = $true; NoRestart = $true },
     @{ Mode = 'Upgrade'; TargetHost = '10.10.10.53'; KitArchive = $archive; KitSha256 = $hash }
   )
   foreach ($settings in $cases) {
@@ -43,6 +57,22 @@ try {
   if ($hash -eq $badHash) { $badHash = '1' * 64 }
   & $installer -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -KitArchive $archive -KitSha256 $badHash
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on mismatched -KitSha256' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '0.0.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 0.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '10.0.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 10.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen '127.0.0.1:8765;id'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on invalid -McpListen' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '0.0.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 0.0.0.0/0' }
+  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '192.168.0.0/0'
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 192.168.0.0/0' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -PveFirewall yes -ParentNic eth0
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on -Mode Lxc -PveFirewall yes -ParentNic eth0' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -ParamsFile $badParamsFile
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unknown key in -ParamsFile' }
+  & $installer -Mode Lxc -DryRun -PveHost 10.0.0.2 -Vmid 154 -VmPublicKey $publicKey -ParamsFile (Join-Path $fixture 'missing.params.env')
+  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on missing -ParamsFile' }
 
   & {
     foreach ($name in @('Initialize-Transport', 'ConvertTo-CommandLine', 'Invoke-OpenSshProcess')) {
@@ -323,6 +353,46 @@ while ($timer.ElapsedMilliseconds -lt 4500) {
       $onbootIndex = $steps.IndexOf($enableOnboot)
       if (-not $scenario.Expected -and $onbootIndex -ge 0) { throw 'Guest with failed DNS entered automatic startup' }
       if ($scenario.Expected -and $onbootIndex -ne $steps.Count - 1) { throw 'Automatic startup must follow successful DNS checks' }
+    }
+  }
+
+  # Rolling Upgrade по массиву узлов: успех на двух узлах и мгновенный стоп при отказе первого.
+  & {
+    $definition = $ast.Find({
+      param($node)
+      $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-Install'
+    }, $false)
+    if ($null -eq $definition) { throw 'Missing Invoke-Install function' }
+    . ([scriptblock]::Create($definition.Extent.Text))
+    $events = [System.Collections.Generic.List[string]]::new()
+    $script:FailHost = ''
+    function Resolve-InstallerSetting { }
+    function Initialize-Transport { }
+    function Write-InstallerLine { param([string]$Message) }
+    function Add-Check { }
+    function New-UpgradeKitArchive { return [pscustomobject]@{ Path = 'kit.tar.gz'; Sha256 = ('a' * 64) } }
+    function Connect-Node { $events.Add("connect:$($script:Cfg['PveHost'])") }
+    function Close-NodeSession { $events.Add("close:$($script:Cfg['PveHost'])") }
+    function Invoke-NodeCommand { param([string]$Body) return [pscustomobject]@{ ExitCode = 0; Stdout = '' } }
+    function Invoke-GuestUpgrade {
+      param([pscustomobject]$Package, [string]$HostLabel)
+      $events.Add("upgrade:$HostLabel")
+      if ($HostLabel -eq $script:FailHost) { throw "boom:$HostLabel" }
+    }
+    $DryRun = $false; $WhatIfPreference = $false
+    $script:Cfg = @{ Mode = 'Upgrade'; PveHost = '10.10.10.54'; TargetHosts = @('10.10.10.54', '10.10.10.53') }
+    Invoke-Install
+    $want = @('connect:10.10.10.54', 'upgrade:10.10.10.54', 'close:10.10.10.54', 'connect:10.10.10.53', 'upgrade:10.10.10.53', 'close:10.10.10.53')
+    if (($events -join ',') -ne ($want -join ',')) {
+      throw "Rolling upgrade sequence mismatch: $($events -join ',')"
+    }
+
+    $events.Clear()
+    $script:FailHost = '10.10.10.54'
+    $aborted = $false
+    try { Invoke-Install } catch { $aborted = $true }
+    if (-not $aborted -or ($events -contains 'connect:10.10.10.53')) {
+      throw "Rolling upgrade did not abort before touching primary after secondary failure: $($events -join ',')"
     }
   }
 

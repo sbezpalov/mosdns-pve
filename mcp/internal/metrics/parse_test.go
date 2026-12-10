@@ -12,6 +12,9 @@ mosdns_cache_query_total{tag="cache_main"} 100
 mosdns_cache_hit_total{tag="cache_main"} 40
 mosdns_cache_lazy_hit_total{tag="cache_main"} 10
 mosdns_cache_size_current{tag="cache_main"} 7
+mosdns_cache_query_total{tag="cache_servfail"} 12
+mosdns_cache_hit_total{tag="cache_servfail"} 3
+mosdns_cache_size_current{tag="cache_servfail"} 2
 mosdns_metrics_collector_query_total{name="main"} 120
 mosdns_metrics_collector_err_total{name="main"} 2
 mosdns_metrics_collector_response_latency_millisecond_sum{name="main"} 500
@@ -34,6 +37,9 @@ func TestSummarize(t *testing.T) {
 	sum := Summarize(samples)
 	if sum.Queries != 120 || sum.QueryErrors != 2 || sum.CacheHits != 40 || sum.CacheLazyHits != 10 || sum.CacheSize != 7 {
 		t.Fatalf("сводка %+v", sum)
+	}
+	if sum.ServfailCacheQueries != 12 || sum.ServfailCacheHits != 3 || sum.ServfailCacheSize != 2 {
+		t.Fatalf("cache_servfail %+v", sum)
 	}
 	if sum.CacheHitRatio < 0.49 || sum.CacheHitRatio > 0.51 {
 		t.Fatalf("доля попаданий %v", sum.CacheHitRatio)

@@ -14,6 +14,7 @@
 #   --ip --cidr --gw --nameserver --bridge --vlan --ssh-key-file --mosdns-version
 #   --local-dns "IP IP" --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --params FILE
 #   --start             запустить VM после создания
+#   --wait-ready        при --start дождаться Guest Agent и ответа DNS перед --onboot 1
 #   --defer-onboot      оставить автозапуск выключенным для последующей проверки VM
 #   --dry-run           только показать команды qm
 set -euo pipefail
@@ -22,19 +23,23 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export PVE_KIT_ROOT=$ROOT
 # shellcheck source=lib/host-common.sh
 source "$ROOT/lib/host-common.sh"
+# shellcheck source=lib/pve-firewall.sh
+source "$ROOT/lib/pve-firewall.sh"
 
 TEMPLATE_ID=
 NEW_VMID=
 VM_NAME=mosdns
 TARGET_STORAGE=
 START=0
+WAIT_READY=0
 DEFER_ONBOOT=0
 HOSTNAME_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --start) START=1; shift ;;
+    --wait-ready) WAIT_READY=1; shift ;;
     --defer-onboot) DEFER_ONBOOT=1; shift ;;
     --template) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; TEMPLATE_ID=$2; shift 2 ;;
     --vmid) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; NEW_VMID=$2; shift 2 ;;
@@ -65,6 +70,9 @@ is_vmid "$TEMPLATE_ID" || fail "VMID шаблона должен быть чис
 if [ "$DRY_RUN" != 1 ]; then
   [ "$(id -u)" -eq 0 ] || fail "запускайте от root на хосте PVE"
   need qm pvesm perl
+  if [ "$START" = 1 ] && [ "$WAIT_READY" = 1 ]; then
+    need dig
+  fi
   # shellcheck source=lib/pve-storage.sh
   source "$ROOT/lib/pve-storage.sh"
   # shellcheck source=lib/pve-guest.sh
@@ -109,32 +117,53 @@ if [ -n "$SEARCH_DOMAIN" ]; then
 else
   clone_settings+=(--delete searchdomain)
 fi
-if [ -n "$BRIDGE_CONFIGURED" ] || [ -n "$VLAN_CONFIGURED" ]; then
+if [ -n "$BRIDGE_CONFIGURED" ] || [ -n "$VLAN_CONFIGURED" ] || [ "$PVE_FIREWALL" = yes ]; then
   if [ "$DRY_RUN" = 1 ]; then
     [ -z "$BRIDGE_CONFIGURED" ] || msg "net0 клона: задать bridge=$BRIDGE"
     [ -z "$VLAN_CONFIGURED" ] || msg "net0 клона: задать VLAN_TAG=${VLAN_TAG:-<без тега>}"
+    [ "$PVE_FIREWALL" != yes ] || msg "net0 клона: задать firewall=1"
   else
     net0=$(qm config "$NEW_VMID" | sed -n 's/^net0: //p')
     [ -n "$net0" ] || fail "в конфигурации клона $NEW_VMID отсутствует net0"
     IFS=, read -r -a net_opts <<< "$net0"
     net0=${net_opts[0]}
     for opt in "${net_opts[@]:1}"; do
-      if [[ ( -n $BRIDGE_CONFIGURED && $opt == bridge=* ) || ( -n $VLAN_CONFIGURED && $opt == tag=* ) ]]; then
+      if [[ ( -n $BRIDGE_CONFIGURED && $opt == bridge=* ) || ( -n $VLAN_CONFIGURED && $opt == tag=* ) || ( $PVE_FIREWALL == yes && $opt == firewall=* ) ]]; then
         continue
       fi
       net0+=",$opt"
     done
     [ -z "$BRIDGE_CONFIGURED" ] || net0+=",bridge=$BRIDGE"
     if [ -n "$VLAN_CONFIGURED" ] && [ -n "$VLAN_TAG" ]; then net0+=",tag=$VLAN_TAG"; fi
+    if [ "$PVE_FIREWALL" = yes ]; then net0+=",firewall=1"; fi
     clone_settings+=(--net0 "$net0")
   fi
 fi
 
 run qm set "$NEW_VMID" "${clone_settings[@]}"
+if [ "$PVE_FIREWALL" = yes ]; then
+  apply_pve_firewall "$NEW_VMID" || fail "не удалось записать профиль PVE Firewall для VM $NEW_VMID"
+fi
 
 if [ "$START" = 1 ]; then
   run qm start "$NEW_VMID"
-  [ "$DRY_RUN" = 1 ] || msg "VM $NEW_VMID запущена; первичная настройка работает внутри VM"
+  if [ "$DRY_RUN" != 1 ]; then
+    msg "VM $NEW_VMID запущена; первичная настройка работает внутри VM"
+    if [ "$WAIT_READY" = 1 ]; then
+      msg "ожидание Guest Agent и DNS на VM $NEW_VMID ($VM_IP)"
+      ready=0
+      for _ in $(seq 1 150); do
+        if qm guest cmd "$NEW_VMID" ping >/dev/null 2>&1 &&
+          [ "$(dig +time=2 +tries=1 +short "@$VM_IP" dns.home.arpa 2>/dev/null | head -n 1)" = "$VM_IP" ] &&
+          [ "$(dig +tcp +time=2 +tries=1 +short "@$VM_IP" dns.home.arpa 2>/dev/null | head -n 1)" = "$VM_IP" ]; then
+          ready=1
+          break
+        fi
+        sleep 2
+      done
+      [ "$ready" = 1 ] || fail "VM $NEW_VMID не подтвердила готовность Guest Agent и DNS за отведённое время"
+    fi
+  fi
 fi
 if [ "$DEFER_ONBOOT" = 0 ]; then
   run qm set "$NEW_VMID" --onboot 1

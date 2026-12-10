@@ -45,6 +45,7 @@ packages:
   - logrotate
   - cloud-utils-growpart
   - e2fsprogs-extra
+@@MCP_PACKAGES@@
 
 growpart:
   mode: auto
@@ -59,5 +60,6 @@ runcmd:
   - set -e
   - [ /usr/local/sbin/mosdns-firstboot, "@@MOSDNS_VERSION@@" ]
 @@ZABBIX_RUNCMD@@
+@@MCP_RUNCMD@@
 
 final_message: "cloud-init завершён за $UPTIME секунд; журнал mosdns: /var/log/mosdns-firstboot.log"

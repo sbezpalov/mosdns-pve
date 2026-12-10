@@ -1,0 +1,133 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh"
+tests_ensure_python3 "$WORK/bin"
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) arch=amd64 ;;
+esac
+
+# Собираем тестовый релизный архив mosdns-mcp
+PKG=$WORK/stage/mosdns-mcp_0.2.0_linux_$arch
+mkdir -p "$PKG/openrc" "$PKG/scripts"
+cat > "$PKG/mosdns-mcp" <<'SH'
+#!/bin/sh
+case "${1:-}" in
+  version|--version) printf 'mosdns-mcp 0.2.0\n' ;;
+  fingerprint) printf 'SHA256 Fingerprint=AA:BB:CC:DD\n' ;;
+  *) exit 0 ;;
+esac
+SH
+cp "$ROOT/mcp/openrc/mosdns-mcp" "$PKG/openrc/mosdns-mcp"
+cp "$ROOT/mcp/logrotate-mosdns-mcp" "$PKG/logrotate-mosdns-mcp"
+cp "$ROOT/mcp/mosdns-mcp.env.example" "$PKG/mosdns-mcp.env.example"
+cat > "$PKG/scripts/gen-self-signed-cert.sh" <<'SH'
+#!/bin/sh
+cert=$1; key=$2
+mkdir -p -- "$(dirname -- "$cert")" "$(dirname -- "$key")"
+printf 'CERT-PEM\n' > "$cert"
+printf 'KEY-PEM\n' > "$key"
+chmod 0644 "$cert"
+chmod 0600 "$key"
+SH
+chmod +x "$PKG/mosdns-mcp" "$PKG/openrc/mosdns-mcp" "$PKG/scripts/gen-self-signed-cert.sh"
+
+ARCHIVE=$WORK/mosdns-mcp_0.2.0_linux_${arch}.tar.gz
+tar -czf "$ARCHIVE" -C "$WORK/stage" "mosdns-mcp_0.2.0_linux_$arch"
+GOOD_SHA=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+BAD_SHA=0000000000000000000000000000000000000000000000000000000000000000
+[ "$GOOD_SHA" != "$BAD_SHA" ] || BAD_SHA=1111111111111111111111111111111111111111111111111111111111111111
+
+mkdir -p "$WORK/bin" "$WORK/rc-calls"
+cat > "$WORK/bin/rc-update-mock" <<'SH'
+#!/bin/sh
+printf 'rc-update\n' >> "$RC_LOG"
+SH
+cat > "$WORK/bin/rc-service-mock" <<'SH'
+#!/bin/sh
+printf 'rc-service\n' >> "$RC_LOG"
+SH
+cat > "$WORK/bin/openssl" <<'SH'
+#!/bin/sh
+exit 0
+SH
+chmod +x "$WORK/bin/"*
+export PATH="$WORK/bin:$PATH"
+export RC_LOG="$WORK/rc.log"
+export RC_UPDATE_CMD="$WORK/bin/rc-update-mock"
+export RC_SERVICE_CMD="$WORK/bin/rc-service-mock"
+
+VM=$WORK/vm
+export MOSDNS_MCP_BIN="$VM/usr/local/bin/mosdns-mcp"
+export MOSDNS_MCP_ETC_DIR="$VM/etc/mosdns-mcp"
+export MOSDNS_MCP_CONFD="$VM/etc/conf.d/mosdns-mcp"
+export MOSDNS_MCP_INIT="$VM/etc/init.d/mosdns-mcp"
+export MOSDNS_MCP_LOGROTATE="$VM/etc/logrotate.d/mosdns-mcp"
+export MOSDNS_MCP_GEN_CERT="$VM/usr/local/libexec/mosdns-mcp-gen-cert"
+export MOSDNS_MCP_LOG_DIR="$VM/var/log/mosdns-mcp"
+
+# 1. Отклонение плохого SHA-256 и открытого ACL
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$BAD_SHA" > "$WORK/badsha.log" 2>&1; then
+  fail "принят неверный SHA-256 архива mosdns-mcp"
+fi
+[ ! -e "$MOSDNS_MCP_BIN" ] || fail "бинарник установлен при неверном SHA-256"
+
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 0.0.0.0/0 > "$WORK/badacl.log" 2>&1; then
+  fail "принят открытый ACL 0.0.0.0/0"
+fi
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 10.0.0.0/0 > "$WORK/badacl0.log" 2>&1; then
+  fail "принят ACL 10.0.0.0/0 с маской /0"
+fi
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --listen '127.0.0.1:8765;id' > "$WORK/badlisten.log" 2>&1; then
+  fail "принят небезопасный --listen"
+fi
+
+# 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
+sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  --listen 127.0.0.1:8765 --acl 127.0.0.1/32 > "$WORK/loop.log" 2>&1
+[ -x "$MOSDNS_MCP_BIN" ] || fail "mosdns-mcp не установлен"
+[ -s "$MOSDNS_MCP_ETC_DIR/token" ] || fail "не сгенерирован токен MCP"
+token_val=$(cat "$MOSDNS_MCP_ETC_DIR/token")
+if grep -Fq "$token_val" "$WORK/loop.log"; then
+  fail "токен попал в лог установщика"
+fi
+[ ! -e "$MOSDNS_MCP_ETC_DIR/tls/cert.pem" ] || fail "для loopback не должен создаваться TLS сертификат"
+grep -Fxq "export MOSDNS_MCP_LISTEN='127.0.0.1:8765'" "$MOSDNS_MCP_CONFD" || fail "не прописан LISTEN в confd"
+if ! grep -Fxq 'rc-update' "$RC_LOG" || ! grep -Fxq 'rc-service' "$RC_LOG"; then
+  fail "OpenRC не запущен"
+fi
+
+# 3. Повторный запуск сохраняет токен и пользовательский confd
+printf '# custom-mcp-conf\nexport MOSDNS_MCP_ACL=10.10.10.0/24\n' > "$MOSDNS_MCP_CONFD"
+sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start > "$WORK/reinstall.log" 2>&1
+[ "$(cat "$MOSDNS_MCP_ETC_DIR/token")" = "$token_val" ] || fail "токен перезаписан при повторной установке"
+grep -Fxq '# custom-mcp-conf' "$MOSDNS_MCP_CONFD" || fail "перезаписан существующий /etc/conf.d/mosdns-mcp"
+
+# 4. Не-loopback с удалением confd -> автогенерация самоподписанного TLS + отпечаток в логе
+rm -f -- "$MOSDNS_MCP_CONFD" "$MOSDNS_MCP_GEN_CERT"
+sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  --listen 10.10.10.53:8765 --acl 10.10.10.0/24 > "$WORK/tls.log" 2>&1
+[ -f "$MOSDNS_MCP_ETC_DIR/tls/cert.pem" ] && [ -f "$MOSDNS_MCP_ETC_DIR/tls/key.pem" ] \
+  || fail "не сгенерирован TLS для не-loopback адреса"
+grep -Fq 'SHA256 Fingerprint=AA:BB:CC:DD' "$WORK/tls.log" || fail "не выведен отпечаток TLS сертификата"
+grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDNS_MCP_CONFD" \
+  || fail "TLS не прописан в confd"
+
+# 5. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
+rm -f -- "$MOSDNS_MCP_ETC_DIR/tls/key.pem"
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  --listen 10.10.10.53:8765 --acl 10.10.10.0/24 > "$WORK/half-tls.log" 2>&1; then
+  fail "допущено неполное состояние TLS (cert без key)"
+fi
+
+printf 'Проверка mosdns-mcp-install пройдена.\n'

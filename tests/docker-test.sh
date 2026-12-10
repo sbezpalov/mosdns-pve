@@ -40,7 +40,8 @@ fi
 command -v yamllint >/dev/null 2>&1 || fail "нет yamllint"
 yamllint -c "$ROOT/.yamllint.yaml" \
   "$ROOT/docker/docker-compose.yml" \
-  "$ROOT/docker/docker-compose.bridge.yml"
+  "$ROOT/docker/docker-compose.bridge.yml" \
+  "$ROOT/docker/docker-compose.zabbix.yml"
 ok "yamllint compose"
 
 # Порт API не упоминается в compose: его нельзя случайно опубликовать.
@@ -49,17 +50,17 @@ if grep -n '9099' "$ROOT/docker/docker-compose.yml" "$ROOT/docker/docker-compose
 fi
 ok "в compose нет порта 9099"
 
-# Для обеих архитектур Docker использует те же суммы, что и DNS-тест в CI.
-amd64=3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85
-arm64=82d80a1a21606fca0bc6b65ac6f90d30cff6bb4a19a6ab6a246cf247dbb78bc0
-awk -v amd64="$amd64" -v arm64="$arm64" '
-  $1 == "target=linux-amd64" { getline; found_amd64 = ($1 == "digest=" amd64) }
-  $1 == "target=linux-arm64" { getline; found_arm64 = ($1 == "digest=" arm64) }
-  END { exit !(found_amd64 && found_arm64) }
-' "$ROOT/tests/test-dns-release.sh" || fail "контрольные суммы Linux в DNS-тесте отличаются"
-grep -q "$amd64  mosdns-linux-amd64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
-grep -q "$arm64  mosdns-linux-arm64.zip" "$ROOT/docker/mosdns-v5.3.4.sha256"
-ok "контрольные суммы v5.3.4"
+# Для обеих архитектур Docker использует единый файл версий и сумм, что и DNS-тест в CI.
+RELEASE_PIN="$ROOT/mosdns/mosdns-release.sha256"
+[ -f "$RELEASE_PIN" ] || fail "отсутствует $RELEASE_PIN"
+pinned_ver=$(sed -n 's/^# MOSDNS_VERSION=v//p' "$RELEASE_PIN" | head -n 1)
+dockerfile_ver=$(sed -n 's/^ARG MOSDNS_VERSION=//p' "$ROOT/docker/Dockerfile" | head -n 1)
+[ -n "$pinned_ver" ] && [ "$pinned_ver" = "$dockerfile_ver" ] || fail "версия в Dockerfile ($dockerfile_ver) не совпадает с $RELEASE_PIN ($pinned_ver)"
+grep -qE '^[0-9a-f]{64}  mosdns-linux-amd64\.zip$' "$RELEASE_PIN"
+grep -qE '^[0-9a-f]{64}  mosdns-linux-arm64\.zip$' "$RELEASE_PIN"
+grep -Fq 'mosdns/mosdns-release.sha256' "$ROOT/tests/test-dns-release.sh"
+grep -Fq 'mosdns/mosdns-release.sha256' "$ROOT/docker/Dockerfile"
+ok "контрольные суммы v${pinned_ver}"
 
 # --- params.env.example проходит общую проверку --------------------------------
 # shellcheck source=lib/host-common.sh
@@ -108,6 +109,9 @@ grep -q 'http: "127.0.0.1:9099"' "$cfg/config.yaml" || fail "API не на loopb
 grep -q 'addr: 192.0.2.1' "$cfg/conf.d/forward-local.yaml"
 grep -q 'addr: tcp://192.0.2.2' "$cfg/conf.d/forward-local.yaml"
 grep -q 'concurrent: 2' "$cfg/conf.d/forward-local.yaml"
+grep -q 'addr: 192.0.2.1' "$cfg/conf.d/forward-router.yaml" || fail "forward-router не унаследовал первый LOCAL_DNS"
+grep -q '^dns.home.arpa 10.1.2.53$' "$cfg/generated/hosts-node.txt" || fail "нет dns.home.arpa в hosts-node.txt"
+grep -q '^mosdns.home.arpa 10.1.2.53$' "$cfg/generated/hosts-node.txt" || fail "нет <hostname>.home.arpa в hosts-node.txt"
 grep -q '10.1.2.0/24' "$cfg/ptr-nets.txt"
 grep -q '^dns.home.arpa[[:space:]]*10.1.2.53$' "$cfg/hosts-home.txt" || fail "dns.home.arpa не получил VM_IP"
 grep -q '^gw.home.arpa[[:space:]]*10.1.2.1$' "$cfg/hosts-home.txt" || fail "gw.home.arpa не получил GATEWAY"
@@ -203,8 +207,8 @@ SH
   }
 
   assert_params_restored() {
-    for path in config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt \
-      config/conf.d/forward-local.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied; do
+    for path in config/hosts-home.txt config/generated/hosts-node.txt config/local-zones.txt config/ptr-nets.txt \
+      config/conf.d/forward-local.yaml config/conf.d/forward-router.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied; do
       cmp "$edited/$path" "$transaction/$path"
     done
     [ ! -e "$snapshot" ] || fail "после восстановления остался снимок параметров"
@@ -258,8 +262,8 @@ if ln -s "$edited/config/hosts-home.txt" "$WORK/check-link" 2>/dev/null && [ -L 
     before=$WORK/before
     cp -R "$edited" "$linked"
     mkdir "$refs" "$before"
-    generated=(config/hosts-home.txt config/local-zones.txt config/ptr-nets.txt config/conf.d/forward-local.yaml
-      config/conf.d/aaaa-policy.yaml cache/.params-applied)
+    generated=(config/hosts-home.txt config/generated/hosts-node.txt config/local-zones.txt config/ptr-nets.txt
+      config/conf.d/forward-local.yaml config/conf.d/forward-router.yaml config/conf.d/aaaa-policy.yaml cache/.params-applied)
     for file in "${generated[@]}" config/config.yaml; do
       name=${file##*/}
       mv "$linked/$file" "$refs/$name"
@@ -535,6 +539,39 @@ PATH="$timeout_bin:$PATH" DOCKER_CALLS="$WORK/sudo-calls" DOCKER_SCENARIO=sudo \
 [ "$sudo_status" -eq 23 ] || fail "не выполнен Compose через sudo после отказа Docker"
 grep -Fxq 'sudo -n docker info' "$WORK/sudo-calls"
 
+# Проверка Zabbix sidecar overlay (без docker.sock и без публикации порта 9099)
+[ -f "$ROOT/docker/Dockerfile.zabbix" ] || fail "отсутствует docker/Dockerfile.zabbix"
+grep -Fq 'apk add --no-cache curl' "$ROOT/docker/Dockerfile.zabbix" || fail "Dockerfile.zabbix не ставит curl"
+grep -Fq 'local-names.txt' "$ROOT/docker/apply-params.sh" || fail "apply-params.sh не сохраняет generated/local-names.txt"
+python3 - "$ROOT/docker/docker-compose.zabbix.yml" "$ROOT/docker/zabbix-agent2-sidecar.conf" <<'PY'
+import pathlib, sys, yaml
+
+zbx_yaml = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+zbx_conf = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+doc = yaml.safe_load(zbx_yaml)
+assert "9099" not in zbx_yaml and "docker.sock" not in zbx_yaml, "sidecar не должен упоминать 9099 или docker.sock"
+svc = doc["services"]["zabbix-agent2"]
+assert svc["network_mode"] == "service:mosdns"
+assert svc["build"]["dockerfile"] == "Dockerfile.zabbix"
+assert "mosdns-pve-zabbix:7.0" in svc["image"]
+assert svc["cap_drop"] == ["ALL"]
+assert "read_only" not in svc and "tmpfs" not in svc
+assert "no-new-privileges:true" in svc["security_opt"]
+assert "ports" not in svc
+assert any(v.endswith(":/etc/zabbix/zabbix_agentd.d/mosdns.conf:ro") for v in svc["volumes"])
+for v in svc["volumes"]:
+    assert v.endswith(":ro"), f"том sidecar должен быть :ro: {v}"
+for key in ("mosdns.api.up", "mosdns.metrics", "mosdns.metrics.lld", "mosdns.lists", "mosdns.mcp"):
+    assert f"UserParameter={key}," in zbx_conf, key
+PY
+cfgs=$(bash -euo pipefail -c '
+  source "$1/docker/mosdns-docker.sh"
+  WITH_ZABBIX=1 DOCKER_NETWORK=macvlan
+  compose_files
+' _ "$ROOT")
+grep -Fq 'docker-compose.zabbix.yml' <<< "$cfgs" || fail "--with-zabbix не подключил docker-compose.zabbix.yml"
+ok "zabbix sidecar overlay (офлайн-проверка)"
+
 if ! select_docker compose version; then
   [ "$smoke" != 1 ] || fail "для проверки образа требуется Docker Compose"
   printf 'пропуск: Docker Compose недоступен, проверка compose-файлов и smoke не запускались\n'
@@ -624,6 +661,17 @@ assert volumes == {
 }, volumes
 PY
 ok "compose config bridge"
+
+"$ROOT/docker/mosdns-docker.sh" --with-zabbix --params "$WORK/params.env" config > "$WORK/macvlan-zabbix.yml"
+python3 - "$WORK/macvlan-zabbix.yml" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+assert "zabbix-agent2" in doc["services"]
+assert doc["services"]["zabbix-agent2"]["network_mode"] == "service:mosdns"
+assert "ports" not in doc["services"]["zabbix-agent2"]
+assert "9099" not in str(doc)
+PY
+ok "compose config --with-zabbix"
 
 if [ "$smoke" = 0 ]; then
   printf 'пропуск: MOSDNS_DOCKER_SMOKE=0\n'

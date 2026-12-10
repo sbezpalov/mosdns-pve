@@ -12,6 +12,7 @@ import (
 // Списки, которые обновлятор подменяет целиком (lists/*.txt), этим пакетом не правятся.
 const (
 	RuleAllow      = "allow"
+	RuleExtraAllow = "extra_allow"
 	RuleForceBlock = "force_block"
 	RuleExtraBlock = "extra_block"
 	RuleExtraRU    = "extra_ru"
@@ -22,6 +23,8 @@ func RulePath(kind string) (string, error) {
 	switch kind {
 	case RuleAllow:
 		return "allow-domains.txt", nil
+	case RuleExtraAllow:
+		return "extra-allow.txt", nil
 	case RuleForceBlock:
 		return "force-block.txt", nil
 	case RuleExtraBlock:
@@ -29,7 +32,7 @@ func RulePath(kind string) (string, error) {
 	case RuleExtraRU:
 		return "extra-ru.txt", nil
 	default:
-		return "", fmt.Errorf("список %q не редактируется; допустимы allow, force_block, extra_block, extra_ru", kind)
+		return "", fmt.Errorf("список %q не редактируется; допустимы allow, extra_allow, force_block, extra_block, extra_ru", kind)
 	}
 }
 

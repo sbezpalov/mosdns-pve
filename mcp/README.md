@@ -26,19 +26,28 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_health` | жив ли API: `GET /metrics` |
 | `mosdns_metrics` | сводка Prometheus: запросы, кеш, ошибки и задержка upstream |
 | `mosdns_show_hosts` | записи `hosts-home.txt`, зоны, сети PTR и текст PTR |
-| `mosdns_set_host` | добавить, заменить или удалить имя→IPv4 в локальной зоне и пересобрать PTR |
+| `mosdns_set_host` | добавить, заменить или удалить имя→IP в локальной зоне (сохраняя IPv6) и пересобрать PTR (включая `.ip6.arpa.`) |
 | `mosdns_set_ptr_net` | добавить или удалить IPv4 CIDR в `ptr-nets.txt` |
 | `mosdns_show_listen` | адреса DNS (UDP/TCP) и `api.http` |
 | `mosdns_set_listen` | сменить `listen` UDP и TCP; `api.http` не меняется |
 | `mosdns_show_routes` | локальные резолверы, DoH/DoT и размеры списков |
 | `mosdns_show_forward_zones` | зоны условной пересылки (`ad-zones.txt`) и upstream группы `ad` |
 | `mosdns_set_forward_zone` | добавить или удалить суффикс в `ad-zones.txt` (прямые и обратные зоны) |
-| `mosdns_set_upstream` | добавить, заменить или удалить адрес в группе `local`, `doh`, `dot` или `ad` |
-| `mosdns_list_rules` | домены списка `allow`, `force_block`, `extra_block` или `extra_ru` |
-| `mosdns_set_rule` | добавить или удалить домен в одном из этих списков |
+| `mosdns_set_upstream` | добавить, заменить или удалить адрес в группе `local`, `router`, `doh`, `dot` или `ad` |
+| `mosdns_list_rules` | домены списка `allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru` (и read-only `threat_*`) |
+| `mosdns_set_rule` | добавить или удалить домен в одном из редактируемых списков (`allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru`) |
+| `mosdns_explain` | трассировка решения для домена или IP без включения `querylog` |
+| `mosdns_flush_cache` | сброс кеша (`cache_main` и `cache_servfail`) по loopback API при `confirm=true` |
+| `mosdns_rollback` | откат конфигурации к снимку `last-good.v1` или `previous` (`dry_run` / `confirm`) |
+| `mosdns_recover` | завершение прерванного отката через `mosdns-ctl recover` при `confirm=true` |
+| `mosdns_apply_batch` | атомарная пакетная правка хостов, правил, сетей PTR и зон AD за один `check`/`reload` |
+| `mosdns_set_policy` | переключение политики `aaaa` (`block`/`pass`) и зоны `.lan` (`on`/`off`) |
+| `mosdns_export_profile` | выгрузка канонического профиля и SHA-256 отпечатка для сверки пары HA |
+| `mosdns_import_profile` | синхронизация общего профиля на ведомый узел с сохранением его `generated/hosts-node.txt`, `generated/local-names.txt` и `config.yaml` |
+| `mosdns_update_lists` | запуск `mosdns-update-lists` для обновления базовых списков и фидов с откатом |
 | `mosdns_reload` | `mosdns-ctl check`, затем `mosdns-ctl reload`, затем повторный `GET /metrics` |
 
-Имя в `mosdns_set_host` должно входить в зону из `local-zones.txt`. Выключенная зона `.lan` пишется строкой `#lan:` и в PTR не попадает, пока её не включит `mosdns-ctl lan on`. PTR собирается по тем же правилам, что `mosdns-ctl gen-ptr`: первое имя для IPv4 побеждает. Файлы `lists/`, которые подменяет `update-lists.sh`, инструменты не переписывают.
+Имя в `mosdns_set_host` должно входить в зону из `local-zones.txt`. Собственное имя узла (`dns.home.arpa`/`dns.lan`) хранится отдельно в `generated/hosts-node.txt`. Выключенная зона `.lan` пишется строкой `#lan:` и в PTR не попадает, пока её не включит `mosdns-ctl lan on`. PTR собирается по тем же правилам, что `mosdns-ctl gen-ptr`: первое имя для IPv4 побеждает, а также обновляется `generated/local-names.txt`. Файлы `lists/`, которые подменяет `update-lists.sh`, инструменты не переписывают.
 
 Смена адреса самой VM — операция хоста Proxmox (`deploy-clone.sh`, cloud-init). Её в наборе нет. `mosdns_set_listen` меняет только адрес, на котором процесс mosdns принимает DNS, если он задан в `config.yaml`.
 
@@ -50,7 +59,7 @@ MCP подтверждает изменение после сохранения 
 - `GET /plugins/cache_main/flush`, `GET /plugins/cache_main/dump`, `POST /plugins/cache_main/load_dump`.
 - `GET /debug/pprof/...`.
 
-Метода, который меняет конфигурацию, маршруты, адрес или перезагружает процесс, у API нет. Эти действия идут через файлы и `mosdns-ctl`. Сервер MCP вызывает только `GET /metrics`. Сброс кеша, дамп и pprof он не открывает. Отдельной ручки health нет: живость — это ответ `/metrics`.
+Метода, который меняет конфигурацию, маршруты, адрес или перезагружает процесс, у API нет. Эти действия идут через файлы и `mosdns-ctl`. По умолчанию сервер MCP опрашивает `GET /metrics`; инструмент `mosdns_flush_cache` (при явном `confirm=true`) вызывает `flush` для `cache_main` и `cache_servfail` только на loopback. Дамп и `pprof` сервер не открывает. Отдельной ручки health нет: живость — это ответ `/metrics`. Проверить встроенную версию бинарника можно командой `mosdns-mcp version` (или `--version`).
 
 При регулярном опросе MCP переиспользует соединения с API. Простаивающие соединения закрываются через 30 секунд.
 После перезапуска MCP отводит на проверку API до 10 секунд, включая выполнение HTTP-запросов и паузы между попытками.
@@ -59,6 +68,13 @@ MCP подтверждает изменение после сохранения 
 ## Установка на гостевой Alpine
 
 Для записи и перезагрузки обновите гостевой комплект mosdns-pve и перезапустите mosdns через OpenRC, если обновление было выполнено с `--no-restart`. MCP проверяет поддержку восстановления перед изменением конфигурации.
+
+### Автоматическая установка и обновление (`mosdns-mcp-install`)
+
+- При создании VM или LXC укажите `INSTALL_MCP=yes` (и при необходимости `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL`) в `params.env` или передайте `-InstallMcp`, `-McpVersion`, `-McpListen`, `-McpAcl` в `Install-MosdnsPve.ps1`: комплект установит `mosdns-mcp` через `/usr/local/sbin/mosdns-mcp-install` со сверкой SHA-256 по `SHA256SUMS` из GitHub Releases, сгенерирует токен (`0600`, в лог не выводится), а для не-loopback адреса — локальный самоподписанный TLS-сертификат (в лог попадает только отпечаток SHA-256).
+- При обновлении существующего гостя используйте `mosdns-upgrade --with-mcp` (или `Install-MosdnsPve.ps1 -Mode Upgrade -WithMcp`): существующий `/etc/conf.d/mosdns-mcp`, токен и TLS-ключи сохраняются. Локальный архив без выхода в GitHub можно передать флагом `mosdns-mcp-install --archive <tar.gz> --sha256 <hex>`.
+
+### Сборка вручную из исходников
 
 Собрать статический бинарник на машине с Go 1.25 (проверено на Go 1.25.14) и перенести его в гость. На самом госте компилятор не нужен.
 

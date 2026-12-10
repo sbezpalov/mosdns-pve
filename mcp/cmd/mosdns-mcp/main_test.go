@@ -8,11 +8,16 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/tools"
 )
 
 func TestLoadTLSKeyPair(t *testing.T) {
@@ -64,5 +69,40 @@ func TestLoadTLSKeyPair(t *testing.T) {
 	}
 	if _, err := loadTLSKeyPair(bigKey, keyPath); err == nil {
 		t.Fatal("слишком большой файл сертификата TLS принят")
+	}
+}
+
+func TestRunVersionSubcommand(t *testing.T) {
+	origArgs := os.Args
+	origStdout := os.Stdout
+	defer func() {
+		os.Args = origArgs
+		os.Stdout = origStdout
+	}()
+
+	for _, flag := range []string{"version", "--version"} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		os.Args = []string{"mosdns-mcp", flag}
+
+		runErr := run(slog.New(slog.NewTextHandler(io.Discard, nil)))
+		_ = w.Close()
+		out, readErr := io.ReadAll(r)
+		_ = r.Close()
+		os.Stdout = origStdout
+
+		if runErr != nil {
+			t.Fatalf("run(%q) вернул ошибку: %v", flag, runErr)
+		}
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		want := "mosdns-mcp " + tools.Version
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("ожидался вывод %q, получено %q", want, string(out))
+		}
 	}
 }

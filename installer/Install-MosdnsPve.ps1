@@ -32,13 +32,30 @@ param(
   [string]$VmPublicKey,
   [string]$ParentNic,
   [string]$VztmplStorage,
-  [string]$TargetHost,
+  [ValidateSet('', 'yes', 'no')]
+  [string]$InstallZabbixAgent,
+  [string]$ZabbixServer,
+  [string]$ZabbixServerActive,
+  [string]$ZabbixHostname,
+  [ValidateSet('', 'yes', 'no')]
+  [string]$InstallMcp,
+  [string]$McpVersion,
+  [string]$McpListen,
+  [string]$McpAcl,
+  [string[]]$TargetHost,
   [string]$KitArchive,
   [string]$KitSha256,
+  [string]$ParamsFile,
+  [ValidateSet('', 'yes', 'no')]
+  [string]$PveFirewall,
+  [string]$PveFirewallDnsCidrs,
+  [string]$PveFirewallAdminCidrs,
   [switch]$KeepConfig,
   [switch]$WithZabbix,
+  [switch]$WithMcp,
   [switch]$NoRestart,
   [switch]$RemoteDryRun,
+  [switch]$CleanRemoteStaging,
   [switch]$Force,
   [switch]$DryRun
 )
@@ -209,44 +226,86 @@ function Read-ExampleDefault {
     VM_NAMESERVER   = '77.88.8.8'
     SEARCH_DOMAIN   = 'home.arpa'
     MOSDNS_VERSION  = 'latest'
-    LOCAL_DNS       = '77.88.8.8 77.88.8.1'
-    PTR_NETS        = '10.10.10.0/24'
-    BLOCK_AAAA      = 'no'
-    ENABLE_LAN_ZONE = 'no'
-    HOSTS_FILE      = ''
-    ALPINE_BRANCH   = 'latest-stable'
+    LOCAL_DNS            = '77.88.8.8 77.88.8.1'
+    ROUTER_DNS           = ''
+    PTR_NETS             = '10.10.10.0/24'
+    BLOCK_AAAA           = 'no'
+    ENABLE_LAN_ZONE      = 'no'
+    HOSTS_FILE           = ''
+    ALPINE_BRANCH        = 'latest-stable'
     ALPINE_ARCH          = 'x86_64'
     WORKDIR              = '/var/tmp/mosdns-pve'
     INSTALL_ZABBIX_AGENT = 'no'
+    ZABBIX_SERVER        = ''
+    ZABBIX_SERVER_ACTIVE = ''
+    ZABBIX_HOSTNAME      = ''
+    INSTALL_MCP          = 'no'
+    MCP_VERSION          = 'latest'
+    MCP_LISTEN           = '127.0.0.1:8765'
+    MCP_ACL              = '127.0.0.1/32,::1/128'
+    PVE_FIREWALL         = 'no'
+    PVE_FIREWALL_DNS_CIDRS   = ''
+    PVE_FIREWALL_ADMIN_CIDRS = ''
+    PVE_FIREWALL_ZABBIX_CIDRS = ''
+    PVE_FIREWALL_MCP_CIDRS   = ''
   }
-  $path = Join-Path $script:RepoRoot 'params.env.example'
-  if (-not (Test-Path -LiteralPath $path)) { return $fallback }
+  $sources = New-Object System.Collections.Generic.List[string]
+  $examplePath = Join-Path $script:RepoRoot 'params.env.example'
+  if (Test-Path -LiteralPath $examplePath) { [void]$sources.Add($examplePath) }
+  if (-not [string]::IsNullOrWhiteSpace($ParamsFile)) {
+    if (-not (Test-Path -LiteralPath $ParamsFile -PathType Leaf)) {
+      throw "Файл параметров не найден: $ParamsFile"
+    }
+    [void]$sources.Add($ParamsFile)
+  }
+  $knownExtra = @('SSH_PUBKEY_FILE', 'DOCKER_NETWORK', 'DOCKER_PARENT', 'DOCKER_SUBNET', 'DOCKER_IP_RANGE', 'DOCKER_PUBLISH_IP', 'MOSDNS_APPLY_PARAMS', 'UPDATE_LISTS_INTERVAL')
   $utf8 = New-Object System.Text.UTF8Encoding $false
-  foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
-    $line = $raw.Trim()
-    if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
-    $eq = $line.IndexOf('=')
-    if ($eq -lt 1) { continue }
-    $key = $line.Substring(0, $eq).Trim()
-    if (-not $fallback.ContainsKey($key)) { continue }
-    $value = $line.Substring($eq + 1).Trim()
-    if ($value.Length -eq 0 -or $value.StartsWith('#')) {
-      $fallback[$key] = ''
-      continue
+  foreach ($path in $sources) {
+    $isUserParams = ($path -ne $examplePath)
+    foreach ($raw in [System.IO.File]::ReadAllLines($path, $utf8)) {
+      $line = $raw.Trim()
+      if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+      if ($line -match '^export\s+(.+)$') { $line = $Matches[1].Trim() }
+      $eq = $line.IndexOf('=')
+      if ($eq -lt 1) {
+        if ($isUserParams) { throw "Некорректная строка в файле параметров ${path}: $raw" }
+        continue
+      }
+      $key = $line.Substring(0, $eq).Trim()
+      if (-not $fallback.ContainsKey($key)) {
+        if ($isUserParams -and ($key -notin $knownExtra)) {
+          throw "Неизвестный параметр '$key' в файле параметров $path"
+        }
+        continue
+      }
+      $value = $line.Substring($eq + 1).Trim()
+      if ($value.Length -eq 0 -or $value.StartsWith('#')) {
+        $fallback[$key] = ''
+        continue
+      }
+      if ($value.StartsWith("'")) {
+        $end = $value.IndexOf("'", 1)
+        if ($end -lt 0) {
+          if ($isUserParams) { throw "Незакрытая кавычка для '$key' в $path" }
+          continue
+        }
+        $fallback[$key] = $value.Substring(1, $end - 1)
+        continue
+      }
+      if ($value.StartsWith('"')) {
+        $end = $value.IndexOf('"', 1)
+        if ($end -lt 0) {
+          if ($isUserParams) { throw "Незакрытая кавычка для '$key' в $path" }
+          continue
+        }
+        $fallback[$key] = $value.Substring(1, $end - 1)
+        continue
+      }
+      if ($value -match '\s+#') {
+        $value = ($value -split '\s+#', 2)[0].Trim()
+      }
+      $fallback[$key] = $value
     }
-    if ($value.StartsWith("'")) {
-      $end = $value.IndexOf("'", 1)
-      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
-      continue
-    }
-    if ($value.StartsWith('"')) {
-      $end = $value.IndexOf('"', 1)
-      if ($end -gt 0) { $fallback[$key] = $value.Substring(1, $end - 1) }
-      continue
-    }
-    $hash = $value.IndexOf(' #')
-    if ($hash -ge 0) { $value = $value.Substring(0, $hash).Trim() }
-    $fallback[$key] = $value
   }
   return $fallback
 }
@@ -351,21 +410,43 @@ function Resolve-InstallerSetting {
     if (($DryRun -or $WhatIfPreference) -and $RemoteDryRun) {
       throw 'Укажите либо -DryRun (локальный план без SSH), либо -RemoteDryRun (проверка на VM/LXC по SSH).'
     }
-    $hasTarget = $script:Bound.ContainsKey('TargetHost') -and -not [string]::IsNullOrWhiteSpace($TargetHost)
+    $rawTargets = @()
+    if ($script:Bound.ContainsKey('TargetHost') -and $null -ne $TargetHost) {
+      foreach ($item in @($TargetHost)) {
+        if (-not [string]::IsNullOrWhiteSpace($item)) {
+          foreach ($part in ($item -split ',')) {
+            $trimmed = $part.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trimmed)) { $rawTargets += $trimmed }
+          }
+        }
+      }
+    }
+    $hasTarget = $rawTargets.Count -gt 0
     $hasPve = $script:Bound.ContainsKey('PveHost') -and -not [string]::IsNullOrWhiteSpace($PveHost)
-    if ($hasTarget -and $hasPve -and $TargetHost -ne $PveHost) {
+    if ($hasTarget -and $hasPve -and (($rawTargets -join ',') -ne $PveHost.Trim())) {
       throw 'В режиме Upgrade указаны разные значения -TargetHost и -PveHost. Укажите один адрес.'
     }
-    $hostValue = ''
+    $targetList = New-Object System.Collections.Generic.List[string]
+    $seenTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     if ($hasTarget) {
-      $hostValue = $TargetHost.Trim()
+      foreach ($t in $rawTargets) {
+        if ($seenTargets.Add($t)) { [void]$targetList.Add($t) }
+      }
     }
     elseif ($hasPve) {
-      $hostValue = $PveHost.Trim()
+      foreach ($part in ($PveHost.Trim() -split ',')) {
+        $trimmed = $part.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $seenTargets.Add($trimmed)) {
+          [void]$targetList.Add($trimmed)
+        }
+      }
     }
     else {
-      $hostValue = Resolve-Setting -Name '-TargetHost' -Label 'Адрес VM/LXC mosdns' -Current '' -Required -WasBound:$false
+      $single = Resolve-Setting -Name '-TargetHost' -Label 'Адрес VM/LXC mosdns' -Current '' -Required -WasBound:$false
+      [void]$targetList.Add($single)
     }
+    if ($targetList.Count -eq 0) { throw 'Не указан ни один адрес VM/LXC в -TargetHost.' }
+    $hostValue = $targetList[0]
     $portValue = [string]$Port
     if (-not $script:Bound.ContainsKey('Port') -and (Test-ConsoleInteractive)) {
       $portValue = Read-OrDefault -Label 'SSH-порт' -Current $portValue
@@ -377,14 +458,15 @@ function Resolve-InstallerSetting {
     elseif (Test-ConsoleInteractive) {
       $userValue = Read-OrDefault -Label 'Логин SSH на VM/LXC (alpine для VM, root для LXC)' -Current $userValue
     }
-    if ($hostValue -notmatch '^[A-Za-z0-9_.:-]{1,253}$') { throw "Недопустимый адрес VM/LXC: $hostValue" }
+    foreach ($targetItem in $targetList) {
+      if ($targetItem -notmatch '^[A-Za-z0-9_.:-]{1,253}$') { throw "Недопустимый адрес VM/LXC: $targetItem" }
+      Assert-SafeToken -Name 'адрес' -Value $targetItem
+    }
     if ($portValue -notmatch '^[0-9]+$' -or [int]$portValue -lt 1 -or [int]$portValue -gt 65535) {
       throw 'SSH-порт должен быть 1..65535.'
     }
     if ($userValue -notmatch '^[A-Za-z_][A-Za-z0-9_-]{0,31}$') { throw "Недопустимый логин SSH: $userValue" }
-    foreach ($pair in @(@('адрес', $hostValue), @('логин', $userValue))) {
-      Assert-SafeToken -Name $pair[0] -Value $pair[1]
-    }
+    Assert-SafeToken -Name 'логин' -Value $userValue
     if (-not [string]::IsNullOrWhiteSpace($KeyFile)) {
       Test-PrivateKeyFile $KeyFile
     }
@@ -423,6 +505,7 @@ function Resolve-InstallerSetting {
     $script:Cfg = @{
       Mode         = 'Upgrade'
       PveHost      = $hostValue
+      TargetHosts  = @($targetList.ToArray())
       Port         = [int]$portValue
       User         = $userValue
       KeyFile      = $KeyFile
@@ -430,13 +513,14 @@ function Resolve-InstallerSetting {
       KitSha256    = $kitArchiveHash
       KeepConfig   = [bool]$KeepConfig
       WithZabbix   = [bool]$WithZabbix
+      WithMcp      = [bool]$WithMcp
       NoRestart    = [bool]$NoRestart
       RemoteDryRun = [bool]$RemoteDryRun
     }
     return
   }
 
-  foreach ($upgradeParam in @('TargetHost', 'KitArchive', 'KitSha256', 'KeepConfig', 'WithZabbix', 'NoRestart', 'RemoteDryRun')) {
+  foreach ($upgradeParam in @('TargetHost', 'KitArchive', 'KitSha256', 'KeepConfig', 'WithZabbix', 'WithMcp', 'NoRestart', 'RemoteDryRun')) {
     if ($script:Bound.ContainsKey($upgradeParam)) {
       throw "Параметр -$upgradeParam поддерживается только в режиме -Mode Upgrade."
     }
@@ -546,8 +630,82 @@ function Resolve-InstallerSetting {
   if ($defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -and -not [string]::IsNullOrWhiteSpace([string]$defaults['INSTALL_ZABBIX_AGENT'])) {
     $installZabbix = [string]$defaults['INSTALL_ZABBIX_AGENT']
   }
+  if ($script:Bound.ContainsKey('InstallZabbixAgent') -and -not [string]::IsNullOrWhiteSpace($InstallZabbixAgent)) {
+    $installZabbix = $InstallZabbixAgent
+  }
   if ($installZabbix -notin @('yes', 'no')) {
-    throw 'INSTALL_ZABBIX_AGENT в params.env.example должен быть yes или no.'
+    throw 'INSTALL_ZABBIX_AGENT должен быть yes или no.'
+  }
+  $zabbixServer = if ($script:Bound.ContainsKey('ZabbixServer')) { $ZabbixServer } else { [string]$defaults['ZABBIX_SERVER'] }
+  $zabbixServerActive = if ($script:Bound.ContainsKey('ZabbixServerActive')) { $ZabbixServerActive } else { [string]$defaults['ZABBIX_SERVER_ACTIVE'] }
+  $zabbixHostname = if ($script:Bound.ContainsKey('ZabbixHostname')) { $ZabbixHostname } else { [string]$defaults['ZABBIX_HOSTNAME'] }
+  foreach ($zPair in @(@('ZABBIX_SERVER', $zabbixServer), @('ZABBIX_SERVER_ACTIVE', $zabbixServerActive))) {
+    $zName = $zPair[0]; $zVal = $zPair[1]
+    if (-not [string]::IsNullOrWhiteSpace($zVal)) {
+      Assert-SafeToken -Name $zName -Value $zVal
+      if ($zVal -match 'CHANGE_ME|#') { throw "$zName не должен содержать CHANGE_ME или #." }
+      foreach ($tok in ($zVal -split ',')) {
+        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -in @('0.0.0.0/0', '::/0') -or $tok.EndsWith('/0') -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
+          throw "$zName содержит недопустимый адрес: $tok"
+        }
+      }
+    }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($zabbixHostname)) {
+    Assert-SafeToken -Name 'ZABBIX_HOSTNAME' -Value $zabbixHostname
+    if ($zabbixHostname -match 'CHANGE_ME|#' -or $zabbixHostname -notmatch '^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$') {
+      throw "ZABBIX_HOSTNAME недопустим: $zabbixHostname"
+    }
+  }
+  $installMcp = if ($script:Bound.ContainsKey('InstallMcp') -and -not [string]::IsNullOrWhiteSpace($InstallMcp)) { $InstallMcp } else { [string]$defaults['INSTALL_MCP'] }
+  if ([string]::IsNullOrWhiteSpace($installMcp)) { $installMcp = 'no' }
+  if ($installMcp -notin @('yes', 'no')) { throw 'INSTALL_MCP должен быть yes или no.' }
+  $mcpVersion = if ($script:Bound.ContainsKey('McpVersion') -and -not [string]::IsNullOrWhiteSpace($McpVersion)) { $McpVersion.Trim() } else { [string]$defaults['MCP_VERSION'] }
+  if ($mcpVersion -ne 'latest' -and $mcpVersion -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$') {
+    throw "MCP_VERSION должен быть latest или vX.Y.Z: $mcpVersion"
+  }
+  $mcpListen = if ($script:Bound.ContainsKey('McpListen') -and -not [string]::IsNullOrWhiteSpace($McpListen)) { $McpListen.Trim() } else { [string]$defaults['MCP_LISTEN'] }
+  Assert-SafeToken -Name 'MCP_LISTEN' -Value $mcpListen
+  if ([string]::IsNullOrWhiteSpace($mcpListen) -or $mcpListen -notmatch '^[A-Za-z0-9._:/\[\]-]+$') { throw "MCP_LISTEN недопустим: $mcpListen" }
+  $mcpAcl = if ($script:Bound.ContainsKey('McpAcl') -and -not [string]::IsNullOrWhiteSpace($McpAcl)) { $McpAcl.Trim() } else { [string]$defaults['MCP_ACL'] }
+  Assert-SafeToken -Name 'MCP_ACL' -Value $mcpAcl
+  if ([string]::IsNullOrWhiteSpace($mcpAcl)) { throw 'MCP_ACL не должен быть пустым.' }
+  foreach ($aclItem in ($mcpAcl -split ',')) {
+    $trimmedAcl = $aclItem.Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmedAcl)) { throw 'MCP_ACL содержит пустой элемент.' }
+    if ($trimmedAcl -in @('0.0.0.0/0', '::/0') -or $trimmedAcl.EndsWith('/0')) { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
+    if ($trimmedAcl -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') { throw "MCP_ACL: недопустимый элемент $trimmedAcl." }
+  }
+  $pveFirewall = if ($script:Bound.ContainsKey('PveFirewall') -and -not [string]::IsNullOrWhiteSpace($PveFirewall)) { $PveFirewall } else { [string]$defaults['PVE_FIREWALL'] }
+  if ([string]::IsNullOrWhiteSpace($pveFirewall)) { $pveFirewall = 'no' }
+  if ($pveFirewall -notin @('yes', 'no')) { throw 'PVE_FIREWALL должен быть yes или no.' }
+  $pveFirewallDnsCidrs = if ($script:Bound.ContainsKey('PveFirewallDnsCidrs')) { $PveFirewallDnsCidrs.Trim() } else { [string]$defaults['PVE_FIREWALL_DNS_CIDRS'] }
+  $pveFirewallAdminCidrs = if ($script:Bound.ContainsKey('PveFirewallAdminCidrs')) { $PveFirewallAdminCidrs.Trim() } else { [string]$defaults['PVE_FIREWALL_ADMIN_CIDRS'] }
+  $pveFirewallZabbixCidrs = [string]$defaults['PVE_FIREWALL_ZABBIX_CIDRS']
+  $pveFirewallMcpCidrs = [string]$defaults['PVE_FIREWALL_MCP_CIDRS']
+  foreach ($fwPair in @(
+      @('PVE_FIREWALL_DNS_CIDRS', $pveFirewallDnsCidrs),
+      @('PVE_FIREWALL_ADMIN_CIDRS', $pveFirewallAdminCidrs),
+      @('PVE_FIREWALL_ZABBIX_CIDRS', $pveFirewallZabbixCidrs),
+      @('PVE_FIREWALL_MCP_CIDRS', $pveFirewallMcpCidrs)
+    )) {
+    $fwName = $fwPair[0]; $fwVal = $fwPair[1]
+    if ([string]::IsNullOrWhiteSpace($fwVal)) { continue }
+    Assert-SafeToken -Name $fwName -Value $fwVal
+    if ($fwVal -match '#') { throw "$fwName не должен содержать #." }
+    foreach ($item in (($fwVal -replace ',', ' ') -split '\s+')) {
+      if ([string]::IsNullOrWhiteSpace($item)) { continue }
+      if ($item -in @('0.0.0.0/0', '::/0') -or $item.EndsWith('/0')) { throw "${fwName}: $item открывает доступ всем узлам." }
+      if (-not ((Test-IPv4Cidr $item) -or (Test-IPv4Address $item))) {
+        throw "$fwName содержит недопустимый IPv4/CIDR: $item"
+      }
+    }
+  }
+  if ($pveFirewall -eq 'yes' -and [string]::IsNullOrWhiteSpace($pveFirewallDnsCidrs) -and [string]::IsNullOrWhiteSpace($ptrNetsValue)) {
+    throw 'Для -PveFirewall yes укажите -PveFirewallDnsCidrs или -PtrNets.'
+  }
+  if ($modeValue -eq 'Lxc' -and $pveFirewall -eq 'yes' -and -not [string]::IsNullOrWhiteSpace($parentValue)) {
+    throw 'PVE_FIREWALL=yes несовместим с -ParentNic (macvlan не фильтруется PVE Firewall); используйте veth без -ParentNic.'
   }
   $script:Cfg = @{
     Mode          = $modeValue
@@ -566,6 +724,7 @@ function Resolve-InstallerSetting {
     Cidr          = $cidrValue
     Gateway       = $gwValue
     LocalDns      = $dnsValue
+    RouterDns     = [string]$defaults['ROUTER_DNS']
     PublicKey     = $pubValue
     ParentNic     = $parentValue
     Hostname      = $hostnameValue
@@ -585,7 +744,20 @@ function Resolve-InstallerSetting {
     AlpineBranch  = [string]$defaults['ALPINE_BRANCH']
     AlpineArch    = [string]$defaults['ALPINE_ARCH']
     Workdir       = [string]$defaults['WORKDIR']
-    InstallZabbix = $installZabbix
+    InstallZabbix      = $installZabbix
+    ZabbixServer       = $zabbixServer
+    ZabbixServerActive = $zabbixServerActive
+    ZabbixHostname     = $zabbixHostname
+    InstallMcp         = $installMcp
+    McpVersion         = $mcpVersion
+    McpListen          = $mcpListen
+    McpAcl             = $mcpAcl
+    PveFirewall           = $pveFirewall
+    PveFirewallDnsCidrs   = $pveFirewallDnsCidrs
+    PveFirewallAdminCidrs = $pveFirewallAdminCidrs
+    PveFirewallZabbixCidrs = $pveFirewallZabbixCidrs
+    PveFirewallMcpCidrs   = $pveFirewallMcpCidrs
+    CleanRemoteStaging    = [bool]$CleanRemoteStaging
   }
   if ($script:Cfg['Hostname'] -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
     throw 'VM_HOSTNAME в params.env.example недопустим.'
@@ -626,14 +798,16 @@ function Show-Plan {
     $flags = New-Object System.Collections.Generic.List[string]
     if ($cfg['KeepConfig']) { [void]$flags.Add('--keep-config') }
     if ($cfg['WithZabbix']) { [void]$flags.Add('--with-zabbix') }
+    if ($cfg['WithMcp']) { [void]$flags.Add('--with-mcp') }
     if ($cfg['NoRestart']) { [void]$flags.Add('--no-restart') }
     $flagsText = 'стандартные'
     if ($flags.Count -gt 0) { $flagsText = ($flags -join ' ') }
+    $targetsSummary = ($cfg['TargetHosts'] -join ', ')
     Write-InstallerLine 'Режим проверки: по SSH ничего не отправляется и на VM/LXC ничего не меняется.'
-    Write-InstallerLine "Режим Upgrade, цель $($cfg['PveHost']):$($cfg['Port']), логин $($cfg['User']), вход: $auth."
+    Write-InstallerLine "Режим Upgrade, цели: $targetsSummary (порт $($cfg['Port'])), логин $($cfg['User']), вход: $auth."
     Write-InstallerLine "Источник: $sourceDesc. Флаги mosdns-upgrade: $flagsText."
     Add-Check -Name 'Режим' -Value 'Upgrade' -Status 'ПЛАН'
-    Add-Check -Name 'Цель' -Value "$($cfg['User'])@$($cfg['PveHost']):$($cfg['Port'])" -Status 'ПЛАН'
+    Add-Check -Name 'Цель' -Value "$($cfg['User'])@[$targetsSummary]:$($cfg['Port'])" -Status 'ПЛАН'
     Add-Check -Name 'Источник' -Value $sourceDesc -Status 'ПЛАН'
     Add-Check -Name 'Обновление' -Value "mosdns-upgrade ($flagsText)" -Status 'ПЛАН'
     Add-Check -Name 'DNS UDP/TCP' -Value 'проверка после обновления' -Status 'ПЛАН'
@@ -775,8 +949,10 @@ function Get-OpenSshToolPath {
   # Штатный OpenSSH Windows парсит командную строку предсказуемо. MSYS-сборка из Git
   # (попадает в PATH раньше System32) ломает сложные кавычки в удалённой команде
   # («unterminated quoted string»), поэтому System32 предпочтителен.
-  $winTool = Join-Path $env:SystemRoot "System32\OpenSSH\$Name.exe"
-  if (Test-Path -LiteralPath $winTool -PathType Leaf) { return $winTool }
+  if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+    $winTool = Join-Path $env:SystemRoot "System32\OpenSSH\$Name.exe"
+    if (Test-Path -LiteralPath $winTool -PathType Leaf) { return $winTool }
+  }
   return (Get-Command $Name -ErrorAction Stop).Source
 }
 
@@ -1096,7 +1272,10 @@ function Get-KitRelativePath {
   foreach ($file in @(Get-ChildItem -LiteralPath $remote -File -Filter '*.sh')) {
     [void]$rels.Add('installer/remote/' + $file.Name)
   }
-  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf')) {
+  foreach ($opt in @(
+      'zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf',
+      'mcp/scripts/gen-self-signed-cert.sh', 'mcp/openrc/mosdns-mcp', 'mcp/logrotate-mosdns-mcp', 'mcp/mosdns-mcp.env.example'
+    )) {
     $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     if (Test-Path -LiteralPath $optFull -PathType Leaf) {
       [void]$rels.Add($opt)
@@ -1132,6 +1311,7 @@ function Write-ParamsFile {
     (Format-EnvLine 'SSH_PUBKEY_FILE' $pub),
     (Format-EnvLine 'MOSDNS_VERSION' $cfg['Version']),
     (Format-EnvLine 'LOCAL_DNS' $cfg['LocalDns']),
+    (Format-EnvLine 'ROUTER_DNS' $cfg['RouterDns']),
     (Format-EnvLine 'PTR_NETS' $cfg['PtrNets']),
     (Format-EnvLine 'BLOCK_AAAA' $cfg['BlockAaaa']),
     (Format-EnvLine 'ENABLE_LAN_ZONE' $cfg['EnableLan']),
@@ -1139,7 +1319,19 @@ function Write-ParamsFile {
     (Format-EnvLine 'ALPINE_BRANCH' $cfg['AlpineBranch']),
     (Format-EnvLine 'ALPINE_ARCH' $cfg['AlpineArch']),
     (Format-EnvLine 'WORKDIR' $cfg['Workdir']),
-    (Format-EnvLine 'INSTALL_ZABBIX_AGENT' $cfg['InstallZabbix'])
+    (Format-EnvLine 'INSTALL_ZABBIX_AGENT' $cfg['InstallZabbix']),
+    (Format-EnvLine 'ZABBIX_SERVER' $cfg['ZabbixServer']),
+    (Format-EnvLine 'ZABBIX_SERVER_ACTIVE' $cfg['ZabbixServerActive']),
+    (Format-EnvLine 'ZABBIX_HOSTNAME' $cfg['ZabbixHostname']),
+    (Format-EnvLine 'INSTALL_MCP' $cfg['InstallMcp']),
+    (Format-EnvLine 'MCP_VERSION' $cfg['McpVersion']),
+    (Format-EnvLine 'MCP_LISTEN' $cfg['McpListen']),
+    (Format-EnvLine 'MCP_ACL' $cfg['McpAcl']),
+    (Format-EnvLine 'PVE_FIREWALL' $cfg['PveFirewall']),
+    (Format-EnvLine 'PVE_FIREWALL_DNS_CIDRS' $cfg['PveFirewallDnsCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_ADMIN_CIDRS' $cfg['PveFirewallAdminCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_ZABBIX_CIDRS' $cfg['PveFirewallZabbixCidrs']),
+    (Format-EnvLine 'PVE_FIREWALL_MCP_CIDRS' $cfg['PveFirewallMcpCidrs'])
   )
   $utf8 = New-Object System.Text.UTF8Encoding $false
   $text = ($lines -join "`n") + "`n"
@@ -1185,7 +1377,7 @@ function Copy-KitToStage {
 }
 
 function Send-StageToNode {
-  $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote', 'zabbix/libexec', 'zabbix/zabbix_agent2.d') |
+  $subDirs = @('lib', 'cloud-init', 'mosdns/conf.d', 'mosdns/lists', 'vm', 'remote', 'zabbix/libexec', 'zabbix/zabbix_agent2.d', 'mcp/scripts', 'mcp/openrc') |
     ForEach-Object { "'$($script:UploadPath)/$_'" }
   $reserve = ''
   if (-not $script:UseSudo) { $reserve = "mkdir -m 700 -- '$($script:UploadPath)' && " }
@@ -1516,6 +1708,7 @@ function Invoke-LxcProvision {
     BRIDGE           = $cfg['Bridge']
     VLAN_TAG         = $cfg['Vlan']
     PARENT_NIC       = $cfg['ParentNic']
+    ALPINE_ARCH      = $cfg['AlpineArch']
     VM_IP            = $cfg['Ip']
     VM_CIDR          = $cfg['Cidr']
     GATEWAY          = $cfg['Gateway']
@@ -1528,6 +1721,24 @@ function Invoke-LxcProvision {
     MEMORY               = $cfg['Memory']
     DISK_GB              = $cfg['DiskGb']
     INSTALL_ZABBIX_AGENT = $cfg['InstallZabbix']
+    ZABBIX_SERVER        = $cfg['ZabbixServer']
+    ZABBIX_SERVER_ACTIVE = $cfg['ZabbixServerActive']
+    ZABBIX_HOSTNAME      = $cfg['ZabbixHostname']
+    INSTALL_MCP          = $cfg['InstallMcp']
+    MCP_VERSION          = $cfg['McpVersion']
+    MCP_LISTEN           = $cfg['McpListen']
+    MCP_ACL              = $cfg['McpAcl']
+    PTR_NETS             = $cfg['PtrNets']
+    LOCAL_DNS            = $cfg['LocalDns']
+    ROUTER_DNS           = $cfg['RouterDns']
+    BLOCK_AAAA           = $cfg['BlockAaaa']
+    ENABLE_LAN_ZONE      = $cfg['EnableLan']
+    HOSTS_FILE           = $cfg['HostsFile']
+    PVE_FIREWALL             = $cfg['PveFirewall']
+    PVE_FIREWALL_DNS_CIDRS   = $cfg['PveFirewallDnsCidrs']
+    PVE_FIREWALL_ADMIN_CIDRS = $cfg['PveFirewallAdminCidrs']
+    PVE_FIREWALL_ZABBIX_CIDRS = $cfg['PveFirewallZabbixCidrs']
+    PVE_FIREWALL_MCP_CIDRS   = $cfg['PveFirewallMcpCidrs']
   }
   Write-InstallerLine 'Запуск LXC: шаблон Alpine, pct create, установка mosdns. Это может занять несколько минут.'
   $raw = Invoke-NodeCommand -Body ($exports + "`nbash ./remote/lxc-deploy.sh") -WorkingDirectory $script:RemoteFinal -TimeoutSec 2400 -Live
@@ -1565,7 +1776,10 @@ function Get-UpgradeKitRelativePath {
       [void]$rels.Add($unixRel)
     }
   }
-  foreach ($opt in @('zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf')) {
+  foreach ($opt in @(
+      'zabbix/libexec/mosdns-metrics.sh', 'zabbix/install-agent.sh', 'zabbix/zabbix_agent2.d/mosdns.conf',
+      'mcp/scripts/gen-self-signed-cert.sh', 'mcp/openrc/mosdns-mcp', 'mcp/logrotate-mosdns-mcp', 'mcp/mosdns-mcp.env.example'
+    )) {
     $optFull = Join-Path $script:RepoRoot ($opt -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     if (Test-Path -LiteralPath $optFull -PathType Leaf) {
       [void]$rels.Add($opt)
@@ -1615,14 +1829,24 @@ function New-UpgradeKitArchive {
   if (Test-Path -LiteralPath (Join-Path $kitDir 'zabbix') -PathType Container) {
     $entries += 'zabbix'
   }
+  if (Test-Path -LiteralPath (Join-Path $kitDir 'mcp') -PathType Container) {
+    $entries += 'mcp'
+  }
   $prevEap = $ErrorActionPreference
+  $prevCopyfile = $env:COPYFILE_DISABLE
   Push-Location -LiteralPath $stageDir
   try {
     $ErrorActionPreference = 'Continue'
+    $env:COPYFILE_DISABLE = '1'
     $tarOutput = & $tarSource --format ustar -czf 'mosdns-pve-kit.tar.gz' -C 'kit' @entries 2>&1
     $tarExit = $LASTEXITCODE
   }
   finally {
+    if ($null -eq $prevCopyfile) {
+      Remove-Item Env:\COPYFILE_DISABLE -ErrorAction SilentlyContinue
+    } else {
+      $env:COPYFILE_DISABLE = $prevCopyfile
+    }
     $ErrorActionPreference = $prevEap
     Pop-Location
   }
@@ -1826,19 +2050,21 @@ function Invoke-GuestVerify {
 }
 
 function Invoke-GuestUpgrade {
+  param(
+    [Parameter(Mandatory = $true)][pscustomobject]$Package,
+    [string]$HostLabel = ''
+  )
   Assert-GuestReady
-  $pkg = New-UpgradeKitArchive
-  Write-InstallerLine "Архив комплекта подготовлен (SHA-256: $($pkg.Sha256))."
-  Add-Check -Name 'SHA-256 архива' -Value ($pkg.Sha256.Substring(0, 16) + '...') -Status 'OK'
-  Write-InstallerLine 'Копирование архива комплекта на VM/LXC.'
-  $remoteArchive = Send-UpgradeArchiveToGuest -ArchivePath $pkg.Path
+  Write-InstallerLine "Копирование архива комплекта на VM/LXC $(if ($HostLabel) { $HostLabel } else { $script:Cfg['PveHost'] })."
+  $remoteArchive = Send-UpgradeArchiveToGuest -ArchivePath $Package.Path
 
   $exports = Get-ExportBlock @{
     UPGRADE_ARCHIVE     = $remoteArchive
-    UPGRADE_SHA256      = $pkg.Sha256
+    UPGRADE_SHA256      = $Package.Sha256
     UPGRADE_DRY_RUN     = $(if ($script:Cfg['RemoteDryRun']) { '1' } else { '0' })
     UPGRADE_KEEP_CONFIG = $(if ($script:Cfg['KeepConfig']) { '1' } else { '0' })
     UPGRADE_WITH_ZABBIX = $(if ($script:Cfg['WithZabbix']) { '1' } else { '0' })
+    UPGRADE_WITH_MCP    = $(if ($script:Cfg['WithMcp']) { '1' } else { '0' })
     UPGRADE_NO_RESTART  = $(if ($script:Cfg['NoRestart']) { '1' } else { '0' })
   }
   $upgradeScriptPath = Join-Path $script:RepoRoot 'installer/remote/guest-upgrade.sh'
@@ -1848,10 +2074,10 @@ function Invoke-GuestUpgrade {
   Invoke-NodeCommand -Body ($exports + "`n" + $upgradeBody) -TimeoutSec 300 -Live | Out-Null
 
   if ($script:Cfg['RemoteDryRun']) {
-    Add-Check -Name 'Обновление' -Value 'dry-run на VM/LXC (без изменений)' -Status 'OK'
+    Add-Check -Name 'Обновление' -Value "dry-run на $($script:Cfg['PveHost']) (без изменений)" -Status 'OK'
     return
   }
-  Add-Check -Name 'Обновление' -Value 'mosdns-upgrade выполнен' -Status 'OK'
+  Add-Check -Name 'Обновление' -Value "mosdns-upgrade выполнен ($($script:Cfg['PveHost']))" -Status 'OK'
   Invoke-GuestVerify
 }
 
@@ -1865,11 +2091,35 @@ function Invoke-Install {
     return
   }
   Initialize-Transport
-  Connect-Node
   if ($script:Cfg['Mode'] -eq 'Upgrade') {
-    Invoke-GuestUpgrade
+    $targets = @($script:Cfg['TargetHosts'])
+    $pkg = New-UpgradeKitArchive
+    Write-InstallerLine "Архив комплекта подготовлен (SHA-256: $($pkg.Sha256))."
+    Add-Check -Name 'SHA-256 архива' -Value ($pkg.Sha256.Substring(0, 16) + '...') -Status 'OK'
+    for ($i = 0; $i -lt $targets.Count; $i++) {
+      $target = $targets[$i]
+      $script:Cfg['PveHost'] = $target
+      $script:UploadPath = ''
+      $script:RemotePromoted = $false
+      if ($targets.Count -gt 1) {
+        Write-InstallerLine "Шаг rolling-обновления $($i + 1)/$($targets.Count): $target"
+      }
+      Connect-Node
+      try {
+        Invoke-GuestUpgrade -Package $pkg -HostLabel $target
+      }
+      finally {
+        if (-not [string]::IsNullOrWhiteSpace($script:UploadPath) -and $script:UploadPath -match '^/tmp/mosdns-pve-upgrade\.[A-Za-z0-9._-]+$') {
+          try { Invoke-NodeCommand -Body "rm -rf -- '$($script:UploadPath)'" -TimeoutSec 15 -AsUser -AllowFail | Out-Null }
+          catch { Write-Verbose 'Не удалось удалить временный каталог загрузки на узле.' }
+          $script:UploadPath = ''
+        }
+        Close-NodeSession
+      }
+    }
     return
   }
+  Connect-Node
   Assert-NodeReady
   Initialize-StageDirectory
   Copy-KitToStage
@@ -1895,7 +2145,15 @@ function Invoke-Install {
     Invoke-NodeCommand -Body "pct set '$($cfg['Vmid'])' --onboot 1" | Out-Null
     Add-Check -Name 'Автозапуск LXC' -Value 'включён' -Status 'OK'
   }
-  Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
+  if ($cfg.ContainsKey('CleanRemoteStaging') -and $cfg['CleanRemoteStaging']) {
+    if ($script:RemoteFinal -match '^/root/mosdns-pve-install-[0-9]{14}-[0-9a-f]{32}$') {
+      Invoke-NodeCommand -Body "rm -rf -- '$($script:RemoteFinal)'" -TimeoutSec 15 -AllowFail | Out-Null
+      Add-Check -Name 'Временные файлы PVE' -Value 'очищены (-CleanRemoteStaging)' -Status 'OK'
+    }
+  }
+  else {
+    Write-InstallerLine "Каталог на узле оставлен для повторного запуска: $($script:RemoteFinal)"
+  }
 }
 
 $failed = $false

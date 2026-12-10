@@ -26,8 +26,10 @@ func UpstreamFile(group string) (relPath, pluginTag string, err error) {
 		return "conf.d/forward-foreign.yaml", "forward_dot", nil
 	case "ad":
 		return "conf.d/forward-ad.yaml", "forward_ad", nil
+	case "router":
+		return "conf.d/forward-router.yaml", "forward_router", nil
 	default:
-		return "", "", fmt.Errorf("группа upstream должна быть local, doh, dot или ad")
+		return "", "", fmt.Errorf("группа upstream должна быть local, doh, dot, ad или router")
 	}
 }
 
@@ -100,7 +102,7 @@ func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clea
 	if err != nil {
 		return nil, err
 	}
-	list, err := upstreamList(doc, pluginTag)
+	argsNode, list, err := upstreamPlugin(doc, pluginTag)
 	if err != nil {
 		return nil, err
 	}
@@ -144,13 +146,22 @@ func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clea
 		}
 		list.Content = append(list.Content[:index], list.Content[index+1:]...)
 	}
+	if (group == "ad" || group == "router") && argsNode != nil && argsNode.Kind == yaml.MappingNode {
+		if len(list.Content) >= 2 {
+			if err := mapSetInt(argsNode, "concurrent", "2"); err != nil {
+				return nil, err
+			}
+		} else {
+			mapDelete(argsNode, "concurrent")
+		}
+	}
 	return encodeYAML(doc)
 }
 
-func upstreamList(doc *yaml.Node, pluginTag string) (*yaml.Node, error) {
+func upstreamPlugin(doc *yaml.Node, pluginTag string) (argsNode, list *yaml.Node, err error) {
 	plugins := mapValue(rootOf(doc), "plugins")
 	if plugins == nil || plugins.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("в файле upstream нет списка plugins")
+		return nil, nil, fmt.Errorf("в файле upstream нет списка plugins")
 	}
 	for _, plugin := range plugins.Content {
 		if scalar(mapValue(plugin, "tag")) != pluginTag {
@@ -159,11 +170,30 @@ func upstreamList(doc *yaml.Node, pluginTag string) (*yaml.Node, error) {
 		args := mapValue(plugin, "args")
 		list := mapValue(args, "upstreams")
 		if list == nil || list.Kind != yaml.SequenceNode {
-			return nil, fmt.Errorf("у плагина %s нет списка upstreams", pluginTag)
+			return nil, nil, fmt.Errorf("у плагина %s нет списка upstreams", pluginTag)
 		}
-		return list, nil
+		return args, list, nil
 	}
-	return nil, fmt.Errorf("плагин %s не найден", pluginTag)
+	return nil, nil, fmt.Errorf("плагин %s не найден", pluginTag)
+}
+
+func mapSetInt(m *yaml.Node, key, value string) error {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return fmt.Errorf("узел %s не является отображением YAML", key)
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1].Kind = yaml.ScalarNode
+			m.Content[i+1].Tag = "!!int"
+			m.Content[i+1].Value = value
+			return nil
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: value},
+	)
+	return nil
 }
 
 func upstreamNode(tag, addr, dial string) *yaml.Node {

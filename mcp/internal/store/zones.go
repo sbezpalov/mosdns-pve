@@ -46,3 +46,20 @@ func ZoneFor(name string, zones []Zone) (Zone, bool) {
 	}
 	return best, found
 }
+
+// SwitchLANMarkers повторяет set_lan_markers из vm/common.sh для local-zones.txt и hosts-home.txt.
+func SwitchLANMarkers(content string, enable bool) string {
+	lines := splitLines(content)
+	for i, line := range lines {
+		if enable {
+			if strings.HasPrefix(line, "#lan: ") {
+				lines[i] = strings.TrimPrefix(line, "#lan: ") + " #lan"
+			}
+		} else {
+			if len(line) > 0 && !strings.HasPrefix(line, "#") && strings.HasSuffix(line, " #lan") {
+				lines[i] = "#lan: " + strings.TrimSuffix(line, " #lan")
+			}
+		}
+	}
+	return joinLines(lines)
+}

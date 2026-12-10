@@ -407,196 +407,45 @@ mosdns_config_json() {
 }
 
 # listener_config CONFIG DIR MODE ... — читает дерево конфигурации через штатный парсер.
+mosdns_kit_helper() {
+  if [ -n "${MOSDNS_KIT_HELPER:-}" ]; then
+    printf '%s\n' "$MOSDNS_KIT_HELPER"
+    return 0
+  fi
+  if [ -n "${MOSDNS_REPO:-}" ] && [ -r "$MOSDNS_REPO/vm/mosdns_kit.py" ]; then
+    printf '%s\n' "$MOSDNS_REPO/vm/mosdns_kit.py"
+    return 0
+  fi
+  _kh_dir=$(dirname -- "${MOSDNS_LIB:-${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}/common.sh}")
+  if [ -r "$_kh_dir/mosdns_kit.py" ]; then
+    printf '%s\n' "$_kh_dir/mosdns_kit.py"
+    return 0
+  fi
+  if [ -r "${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}/mosdns_kit.py" ]; then
+    printf '%s\n' "${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}/mosdns_kit.py"
+    return 0
+  fi
+  printf '%s\n' "/usr/local/lib/mosdns/mosdns_kit.py"
+}
+
 # Код остаётся в common.sh: прежние обновляторы копируют только известные файлы комплекта.
 listener_config() (
   config=$1
   directory=$2
   mode=$3
   shift 3
+  helper=$(mosdns_kit_helper)
+  [ -r "$helper" ] || {
+    log "не найден помощник $helper"
+    exit 1
+  }
   parsed=$(mktemp -d) || exit 1
   trap 'rm -rf -- "$parsed"' EXIT
   mosdns_config_json "$config" "$parsed/config.json" || {
     log "не удалось разобрать конфигурацию $config"
     exit 1
   }
-  python3 -B -X utf8 - "$mode" "$MOSDNS_BIN" "$parsed/config.json" "$directory" "$@" <<'PY'
-import ipaddress
-import json
-import re
-import subprocess
-import sys
-import tempfile
-from pathlib import Path
-
-
-SERVER_TRANSPORTS = {
-    "udp_server": "udp",
-    "tcp_server": "tcp",
-    "http_server": "tcp",
-    "quic_server": "udp",
-}
-
-
-def read_config(binary, path):
-    with tempfile.TemporaryDirectory(prefix="mosdns-include-") as work:
-        parsed = Path(work) / "config.json"
-        subprocess.run(
-            [binary, "config", "conv", "-i", path, "-o", parsed],
-            check=True, stdout=subprocess.DEVNULL, timeout=30,
-        )
-        return json.loads(parsed.read_bytes())
-
-
-def plugins_in_order(binary, directory, config, parents):
-    # mosdns v5 загружает include относительно рабочего каталога до локальных plugins.
-    for include in config.get("include") or []:
-        path = (directory / include).resolve(strict=True)
-        if path in parents:
-            raise ValueError(f"циклический include: {path}")
-        if len(parents) == 8:
-            raise ValueError(f"слишком глубокий include: {path}")
-        nested = read_config(binary, path)
-        yield from plugins_in_order(binary, directory, nested, (*parents, path))
-    yield from config.get("plugins") or []
-
-
-def listeners(plugins):
-    found = []
-    plain_transports = set()
-    for plugin in plugins:
-        kind = plugin.get("type")
-        if kind not in SERVER_TRANSPORTS:
-            continue
-        args = plugin.get("args")
-        if not isinstance(args, dict):
-            raise ValueError(f"некорректные args слушателя {plugin.get('tag') or kind}")
-        transport = SERVER_TRANSPORTS[kind]
-        listen = args.get("listen")
-        if listen is None:
-            listen = ""
-        if not isinstance(listen, str):
-            raise ValueError(f"некорректный listen у {plugin.get('tag') or kind}")
-        plain = kind == "udp_server" or (
-            kind == "tcp_server" and not listen.startswith("@") and not (args.get("cert") or args.get("key"))
-        )
-        if plain:
-            plain_transports.add(transport)
-        found.append((args, transport, plain))
-    if plain_transports != {"udp", "tcp"}:
-        raise ValueError("в конфигурации нужны обычные DNS-слушатели UDP и TCP")
-    return found
-
-
-def dns_endpoints(servers):
-    for args, transport, plain in servers:
-        if not plain:
-            continue
-        listen = args.get("listen") or "127.0.0.1:53"
-        host, separator, port = listen.rpartition(":")
-        if not separator or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
-            raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
-        if host.startswith("[") and host.endswith("]"):
-            host = host[1:-1]
-        elif ":" in host:
-            raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
-        host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-        if not re.fullmatch(r"[A-Za-z0-9._%:-]+", host):
-            raise ValueError(f"некорректный адрес DNS-слушателя {transport}: {listen}")
-        yield transport, host, int(port), args.get("entry")
-
-
-def local_dns_ipv4(plugins, directory):
-    for plugin in plugins:
-        if plugin.get("tag") != "hosts_local" or plugin.get("type") != "hosts":
-            continue
-        args = plugin.get("args") or {}
-        rules = list(args.get("entries") or [])
-        for file in args.get("files") or []:
-            with (directory / file).open(encoding="utf-8") as stream:
-                rules.extend(line.partition("#")[0] for line in stream)
-        addresses = []
-        # mosdns assigns the last exact rule for a name, with files after inline entries.
-        for rule in rules:
-            fields = rule.split()
-            if fields and fields[0].removeprefix("full:").lower().removesuffix(".") == "dns.home.arpa":
-                addresses = fields[1:]
-        ips = map(ipaddress.ip_address, addresses)
-        return sorted({str(ip) for ip in ips if ip.version == 4})
-    return []
-
-
-def prepare_trial(config, plugins, servers, dns_port, api_port, plan_file, expected_a):
-    if not all(0 < port <= 65535 for port in (dns_port, api_port)) or dns_port == api_port:
-        raise ValueError("некорректные порты пробного запуска")
-    api = config.get("api")
-    if not isinstance(api, dict) or api.get("http") != "127.0.0.1:9099":
-        raise ValueError("API mosdns должен слушать только 127.0.0.1:9099")
-    api["http"] = f"127.0.0.1:{api_port}"
-    primary = set()
-    extra_ports = (port for port in range(dns_port + 1, 65536) if port != api_port)
-    plan = [("tcp", api_port, 0)]
-    for args, transport, plain in servers:
-        if plain and transport not in primary:
-            port = dns_port
-            primary.add(transport)
-        else:
-            port = next(extra_ports, None)
-            if port is None:
-                raise ValueError("не хватает портов для пробного запуска")
-        args["listen"] = f"127.0.0.1:{port}"
-        probe = (transport, port, int(plain))
-        if plain and args.get("entry") == "main" and expected_a:
-            probe += (expected_a,)
-        plan.append(probe)
-
-    config.pop("include", None)
-    config["plugins"] = plugins
-    if plan_file:
-        lines = [" ".join(map(str, probe)) for probe in plan]
-        Path(plan_file).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
-    print(json.dumps(config))
-
-
-def main():
-    mode, binary, parsed, directory, *arguments = sys.argv[1:]
-    sys.stdout.reconfigure(newline="\n")
-    directory = Path(directory).resolve()
-    config = json.loads(Path(parsed).read_bytes())
-    plugins = list(plugins_in_order(binary, directory, config, ()))
-    servers = listeners(plugins)
-    endpoints = list(dns_endpoints(servers))
-    expected_a = ""
-    if mode == "verify":
-        # Older installers apply one expectation to every listener.
-        if all(entry == "main" for _, _, _, entry in endpoints):
-            expected_a = ",".join(local_dns_ipv4(plugins, directory))
-    elif mode == "verify-listeners" or (mode == "trial" and arguments[-1]):
-        if any(entry == "main" for _, _, _, entry in endpoints):
-            expected_a = ",".join(local_dns_ipv4(plugins, directory))
-    if mode == "trial":
-        dns, api, plan = arguments
-        prepare_trial(config, plugins, servers, int(dns), int(api), plan, expected_a)
-    elif mode in ("endpoints", "verify", "verify-listeners"):
-        if mode == "verify" and expected_a:
-            print("local_a", expected_a)
-        for transport, host, port, entry in endpoints:
-            if mode == "verify-listeners":
-                policy = "main" if entry == "main" else "other"
-                probe = (transport, host, port, policy)
-                if policy == "main" and expected_a:
-                    probe += (expected_a,)
-                print(*probe)
-            else:
-                print(transport, host, port)
-    else:
-        raise ValueError("неизвестный режим проверки слушателей")
-
-
-try:
-    main()
-except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
-    raise SystemExit(f"ОШИБКА: {error}") from None
-PY
+  python3 -B -X utf8 "$helper" listeners "$mode" "$MOSDNS_BIN" "$parsed/config.json" "$directory" "$@"
 )
 
 # render_listener_config CONFIG DNS_PORT API_PORT [PLAN]
@@ -605,17 +454,12 @@ render_listener_config() {
 }
 
 mosdns_api_loopback() (
+  helper=$(mosdns_kit_helper)
+  [ -r "$helper" ] || exit 1
   parsed=$(mktemp -d) || exit 1
   trap 'rm -rf -- "$parsed"' EXIT
   mosdns_config_json "$1" "$parsed/config.json" || exit 1
-  python3 -B - "$parsed/config.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    api = json.load(stream).get("api")
-sys.exit(0 if isinstance(api, dict) and api.get("http") == "127.0.0.1:9099" else 1)
-PY
+  python3 -B "$helper" check-api "$parsed/config.json"
 )
 
 # Проверка штатной блочной секции для сборки конфигурации без бинарника mosdns.

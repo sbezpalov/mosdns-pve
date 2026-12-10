@@ -14,10 +14,11 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
-// Change — новое содержимое файла относительно каталога mosdns.
+// Change — новое содержимое файла или удаление файла относительно каталога mosdns.
 type Change struct {
-	Rel  string
-	Data []byte
+	Rel    string
+	Data   []byte
+	Delete bool
 }
 
 // Checker запускает пробную конфигурацию. В комплекте это mosdns-ctl check.
@@ -101,6 +102,13 @@ func (p *PreparedChanges) Apply(ctx context.Context, check Checker) (map[string]
 			return applied, err
 		}
 		path := p.resolved[i]
+		if change.Delete {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return applied, err
+			}
+			applied[change.Rel] = p.Backups[change.Rel]
+			continue
+		}
 		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
 			return applied, err
 		}
@@ -257,17 +265,23 @@ func Editable() []string {
 	return []string{
 		"config.yaml",
 		"hosts-home.txt",
+		"hosts-override.txt",
+		"local-records.txt",
 		"ptr-nets.txt",
 		"local-zones.txt",
 		"ad-zones.txt",
 		"allow-domains.txt",
+		"extra-allow.txt",
 		"force-block.txt",
 		"extra-block.txt",
 		"extra-ru.txt",
 		"conf.d/forward-local.yaml",
+		"conf.d/forward-router.yaml",
 		"conf.d/forward-foreign.yaml",
 		"conf.d/forward-ad.yaml",
 		"conf.d/aaaa-policy.yaml",
+		"generated/hosts-node.txt",
+		"generated/local-names.txt",
 		"generated/ptr-home.txt",
 	}
 }

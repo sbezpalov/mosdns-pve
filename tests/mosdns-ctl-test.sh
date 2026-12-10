@@ -27,6 +27,7 @@ cp -R "$ROOT/mosdns" "$WORK/config"
 cp "$ROOT/config.yaml" "$WORK/config/"
 mkdir -p "$WORK/bin" "$WORK/config/generated"
 cat "$ROOT/vm/common.sh" "$ROOT/tests/fixtures/mock-trial-mosdns.sh" > "$WORK/common.sh"
+cp "$ROOT/vm/mosdns_kit.py" "$WORK/mosdns_kit.py"
 export MOSDNS_DIR="$WORK/config" MOSDNS_CONFD="$WORK/confd" MOSDNS_LIB="$WORK/common.sh"
 export MOSDNS_BIN="$WORK/bin/mosdns" MAINTENANCE_LOCK="$WORK/lock" RESTART_CMD=restart-test
 export RESTART_COUNT="$WORK/restarts" CHECK_PORT=15553 REAL_SLEEP REAL_SED
@@ -40,6 +41,10 @@ cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
 if [ "${1:-}:${2:-}" = config:conv ]; then
   exec python3 -B "$MOCK_CONFIG_CONV" "$4" "$6"
+fi
+if [ "${1:-}" = version ]; then
+  printf 'v5.3.4\n'
+  exit 0
 fi
 [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 # Пробный процесс не должен удерживать блокировку при гибели команды.
@@ -213,15 +218,21 @@ if ctl aaaa bogus 2>/dev/null; then exit 1; fi
 cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
 [ "$(cat "$RESTART_COUNT")" = 3 ]
 
-# CRLF в hosts-home.txt: gen-ptr, lan on и lan off работают корректно
-printf 'wb.home.arpa 10.10.10.2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
+# CRLF в hosts-home.txt и generated/hosts-node.txt: gen-ptr, IPv6 PTR, local-names и lan on/off работают корректно
+printf 'wb.home.arpa 10.10.10.2 fd00::2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
+printf 'dns.home.arpa 10.10.10.54\r\n#lan: dns.lan 10.10.10.54\r\n' > "$MOSDNS_DIR/generated/hosts-node.txt"
 ctl gen-ptr
 grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+grep -Fxq '2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
+grep -Fxq 'full:dns.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
+grep -Fxq 'full:wb.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
 ctl lan on
 grep -Fxq 'wb.lan 10.10.10.2 #lan' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq 'dns.lan 10.10.10.54 #lan' "$MOSDNS_DIR/generated/hosts-node.txt"
 grep -Fxq 'lan #lan' "$MOSDNS_DIR/local-zones.txt"
 ctl lan off
 grep -Fxq '#lan: wb.lan 10.10.10.2' "$MOSDNS_DIR/hosts-home.txt"
+grep -Fxq '#lan: dns.lan 10.10.10.54' "$MOSDNS_DIR/generated/hosts-node.txt"
 grep -Fxq '#lan: lan' "$MOSDNS_DIR/local-zones.txt"
 
 # querylog on / off
@@ -384,13 +395,15 @@ SH
     printf '\n# v2 marker\n' >> "$prep/sbin/mosdns-ctl"
     chmod +x "$prep/sbin/mosdns-ctl"
     cp "$ROOT/vm/common.sh" "$prep/lib/common.sh"
+    cp "$ROOT/vm/mosdns_kit.py" "$prep/lib/mosdns_kit.py"
     printf '\n# v2 marker\n' >> "$prep/lib/common.sh"
+    printf '\n# v2 marker\n' >> "$prep/lib/mosdns_kit.py"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/start-mosdns.py"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/prepare-cache.py"
 
     local snap="$prep/sbin/.mosdns-upgrade.pending"
     mkdir -p "$snap"
-    printf '5\n' > "$snap/count"
+    printf '6\n' > "$snap/count"
     printf '%s' "$prep/sbin/mosdns-ctl" > "$snap/path-1"
     cp "$ROOT/vm/mosdns-ctl.sh" "$snap/orig-1"
     if [ "$kind" = legacy ]; then
@@ -406,6 +419,9 @@ SH
     printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-4"
     printf '%s' "$prep/etc/config.yaml" > "$snap/path-5"
     cp "$ROOT/config.yaml" "$snap/orig-5"
+    printf '%s' "$prep/lib/mosdns_kit.py" > "$snap/path-6"
+    cp "$ROOT/vm/mosdns_kit.py" "$snap/orig-6"
+    printf '\n# v1 marker\n' >> "$snap/orig-6"
   }
 
   setup_prep_kit modern
@@ -414,6 +430,7 @@ SH
     MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
   grep -Fq '# v1 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc опубликовал неподтверждённый v2 mosdns-ctl"
   grep -Fq '# v1 marker' "$prep/run/common.sh" || fail "prepare_openrc опубликовал неподтверждённый v2 common.sh"
+  grep -Fq '# v1 marker' "$prep/run/mosdns_kit.py" || fail "prepare_openrc опубликовал неподтверждённый v2 mosdns_kit.py"
   grep -Fq '# v1 marker' "$prep/run/start-mosdns.py" || fail "prepare_openrc опубликовал неподтверждённый v2 start-mosdns.py"
   grep -Fq '# v1 marker' "$prep/run/prepare-cache.py" || fail "prepare_openrc опубликовал неподтверждённый v2 prepare-cache.py"
 
@@ -422,6 +439,7 @@ SH
     MOSDNS_LIB_DIR="$prep/lib" MOSDNS_PENDING_ROOT="$prep/sbin" OPENRC_RUNTIME="$prep/run" \
     MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
   grep -Fq '# v2 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc не сохранил запасной запускатель для старого комплекта"
+  grep -Fq '# v2 marker' "$prep/run/mosdns_kit.py" || fail "prepare_openrc не сохранил запасной mosdns_kit.py для старого комплекта"
 )
 
 # hold_lock в start-mosdns.py не убивает здоровый mosdns, если ready_file не удалось создать
@@ -469,5 +487,114 @@ with tempfile.TemporaryDirectory() as td:
     assert not killed, f"unexpected SIGKILL: {killed}"
     assert "ПРЕДУПРЕЖДЕНИЕ" in stderr.getvalue(), stderr.getvalue()
 PY
+
+# explain, status (.last-update + предупреждение о querylog) и flush (cache_main + cache_servfail)
+(
+  explain_lib=$WORK/explain-lib
+  mkdir -p "$explain_lib"
+  cp "$ROOT/vm/explain-domain.py" "$explain_lib/explain-domain.py"
+  cat > "$WORK/config/extra-block.txt" <<'EOF'
+ads.example
+extra-ok.example
+EOF
+  cat > "$WORK/config/extra-allow.txt" <<'EOF'
+extra-ok.example
+EOF
+  explain_out=$(MOSDNS_LIB_DIR="$explain_lib" ctl explain ads.example)
+  printf '%s\n' "$explain_out" | grep -Fq 'BLOCKED_ADS' || fail "mosdns-ctl explain не распознал блокировку"
+  explain_allow=$(MOSDNS_LIB_DIR="$explain_lib" ctl explain extra-ok.example --json)
+  printf '%s\n' "$explain_allow" | grep -Fq '"ROUTE_FOREIGN"' || fail "mosdns-ctl explain не учёл extra-allow.txt"
+
+  cat > "$WORK/bin/rc-service" <<'SH'
+#!/bin/sh
+echo " * status: started"
+SH
+  chmod +x "$WORK/bin/rc-service"
+  printf 'domain:one.ru\n# comment\n\ndomain:two.ru\n' > "$WORK/config/lists/ru-domains.txt"
+  : > "$WORK/config/lists/.last-update"
+  touch -d '2026-01-02 03:04:00' "$WORK/config/lists/.last-update" 2>/dev/null || true
+  printf 'export MOSDNS_QUERY_LOG=1\n' > "$MOSDNS_CONFD"
+  status_out=$(ctl status)
+  printf '%s\n' "$status_out" | grep -Fq 'журнал запросов включён' || fail "mosdns-ctl status не предупредил о включённом querylog"
+  printf '%s\n' "$status_out" | grep -Eq 'ru-domains[[:space:]]+2 правил,' || fail "mosdns-ctl status неверно посчитал активные правила: $status_out"
+
+  cat > "$WORK/bin/curl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$WORK/curl-calls.log"
+exit 0
+SH
+  chmod +x "$WORK/bin/curl"
+  WORK="$WORK" ctl flush >/dev/null
+  grep -Fq 'cache_main/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_main"
+  grep -Fq 'cache_servfail/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_servfail"
+
+  # Docker-ограничение для querylog и флаг --for N
+  if MOSDNS_CONFD=/etc/conf.d/mosdns RESTART_CMD=/usr/local/sbin/mosdns-restart ctl querylog on 2>"$WORK/docker-qlog.log"; then
+    fail "querylog on должен отклоняться внутри Docker"
+  fi
+  grep -Fq 'Docker-контейнере' "$WORK/docker-qlog.log"
+
+  qdir=$WORK/qlog-for
+  mkdir -p "$qdir/bin" "$qdir/mosdns/generated" "$qdir/mosdns/conf.d" "$qdir/sbin"
+  cp "$WORK/config/hosts-home.txt" "$qdir/mosdns/hosts-home.txt"
+  cp "$ROOT/config.yaml" "$qdir/mosdns/config.yaml"
+  cp -R "$ROOT/mosdns/conf.d/." "$qdir/mosdns/conf.d/"
+  cat > "$qdir/bin/sleep" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" > "$QLOG_SLEEP_LOG"
+exit 0
+SH
+  chmod +x "$qdir/bin/sleep"
+  printf '# fixture\n#export MOSDNS_QUERY_LOG=1\n' > "$qdir/confd"
+  if MOSDNS_DIR="$qdir/mosdns" MOSDNS_CONFD="$qdir/confd" MOSDNS_SBIN_DIR="$qdir/sbin" \
+    PATH="$qdir/bin:$WORK/bin:$PATH" ctl querylog on --for 0 2>/dev/null; then
+    fail "--for 0 должен отклоняться"
+  fi
+  QLOG_SLEEP_LOG="$qdir/sleep.log" MOSDNS_DIR="$qdir/mosdns" MOSDNS_CONFD="$qdir/confd" MOSDNS_SBIN_DIR="$qdir/sbin" \
+    PATH="$qdir/bin:$WORK/bin:$PATH" ctl querylog on --for 5 > "$qdir/for.log" 2>&1
+  grep -Fq 'автоотключение журнала запросов запланировано через 5 мин' "$qdir/for.log"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$qdir/confd"; then break; fi
+    "$REAL_SLEEP" 0.2
+  done
+  grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$qdir/confd" || fail "querylog --for не выключил журнал"
+  [ "$(cat "$qdir/sleep.log")" = 300 ] || fail "ожидалась пауза 300 с для --for 5"
+  if PATH="$qdir/bin:$WORK/bin:$PATH" MOSDNS_DIR="$qdir/etc" MOSDNS_CONF_D="$qdir/confd" \
+    RESTART_CMD=true sh "$ROOT/vm/mosdns-ctl.sh" querylog on --for 01 >/dev/null 2>&1; then
+    fail "querylog --for 01 должен отвергаться"
+  fi
+
+  # periodic-mosdns-update-lists: джиттер отключён (0) и детерминированный ненулевой
+  cron_bin=$WORK/cron-bin
+  mkdir -p "$cron_bin"
+  cat > "$cron_bin/sleep" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$CRON_SLEEP_LOG"
+SH
+  cat > "$cron_bin/logger" <<'SH'
+#!/bin/sh
+cat >/dev/null
+SH
+  cat > "$cron_bin/update-stub" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CRON_UPDATE_LOG"
+SH
+  chmod +x "$cron_bin/"*
+  CRON_SLEEP_LOG="$WORK/cron-sleep-0" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=0 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  [ ! -s "$WORK/cron-sleep-0" ] || fail "при MOSDNS_CRON_JITTER_SEC=0 sleep не должен вызываться"
+  grep -Fxq -- '--quiet' "$WORK/cron-upd" || fail "periodic-mosdns-update-lists не вызвал update-lists --quiet"
+
+  CRON_SLEEP_LOG="$WORK/cron-sleep-n1" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=900 MOSDNS_JITTER_SEED=mosdns-1 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  CRON_SLEEP_LOG="$WORK/cron-sleep-n2" CRON_UPDATE_LOG="$WORK/cron-upd" \
+    PATH="$cron_bin:$PATH" MOSDNS_CRON_JITTER_SEC=900 MOSDNS_JITTER_SEED=mosdns-2 MOSDNS_UPDATE_CMD="$cron_bin/update-stub" \
+    sh "$ROOT/vm/periodic-mosdns-update-lists"
+  d1=$(cat "$WORK/cron-sleep-n1")
+  d2=$(cat "$WORK/cron-sleep-n2")
+  [ -n "$d1" ] && [ -n "$d2" ] && [ "$d1" != "$d2" ] || fail "ожидался разный джиттер для двух узлов ($d1 vs $d2)"
+)
 
 printf 'Проверка переключателей и отката конфигурации пройдена.\n'

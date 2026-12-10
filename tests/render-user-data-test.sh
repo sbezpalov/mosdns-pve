@@ -261,6 +261,10 @@ grep -Fxq "    - 'home.arpa'" "$snippet" || fail "потерян второй SE
 extract /etc/mosdns/conf.d/forward-local.yaml > "$WORK/forward"
 grep -Fq 'addr: 192.0.2.1' "$WORK/forward" || fail "потерян первый DNS из --params"
 grep -Fq 'addr: tcp://192.0.2.2' "$WORK/forward" || fail "потерян второй DNS из --params"
+grep -Fq 'addr: 192.0.2.1' <<< "$(extract /etc/mosdns/conf.d/forward-router.yaml)" \
+  || fail "forward-router.yaml должен по умолчанию брать первый адрес LOCAL_DNS"
+grep -Fq 'Split-Horizon' <<< "$(extract /etc/mosdns/hosts-override.txt)" || fail "нет hosts-override.txt в user-data"
+grep -Fq 'arbitrary' <<< "$(extract /etc/mosdns/local-records.txt)" || fail "нет local-records.txt в user-data"
 grep -Fxq '198.51.100.0/24' <<< "$(extract /etc/mosdns/ptr-nets.txt)" || fail "потеряна PTR-сеть из --params"
 extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" - \
   || fail "потеряна политика AAAA из --params"
@@ -286,8 +290,22 @@ extract /etc/mosdns/conf.d/aaaa-policy.yaml | cmp "$ROOT/mosdns/conf.d/aaaa-poli
   || fail "флаг --block-aaaa не переопределил --params"
 host_entries=$(extract /etc/mosdns/hosts-home.txt)
 grep -Fxq 'custom.home.arpa 198.51.100.7' <<< "$host_entries" || fail "потерян флаг --hosts-file"
-grep -Eq '^dns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$host_entries" \
-  || fail "свой файл hosts должен получать служебную запись dns.home.arpa"
+if grep -Eq '^dns\.home\.arpa([[:space:]]|$)' <<< "$host_entries"; then
+  fail "свой hosts-home.txt не должен загрязняться dns.home.arpa (она перенесена в hosts-node.txt)"
+fi
+node_entries=$(extract /etc/mosdns/generated/hosts-node.txt)
+grep -Eq '^dns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$node_entries" \
+  || fail "в generated/hosts-node.txt нет dns.home.arpa"
+grep -Eq '^mosdns\.home\.arpa[[:space:]]+192\.0\.2\.53$' <<< "$node_entries" \
+  || fail "в generated/hosts-node.txt нет <VM_HOSTNAME>.home.arpa"
+
+cat > "$WORK/router-params.env" <<'PARAMS'
+LOCAL_DNS="192.0.2.1 192.0.2.2"
+ROUTER_DNS="192.0.2.254"
+PARAMS
+"$ROOT/deploy-clone.sh" --params "$WORK/router-params.env" --vmid 153 --ssh-key-file "$WORK/key.pub"
+grep -Fq 'addr: 192.0.2.254' <<< "$(extract /etc/mosdns/conf.d/forward-router.yaml)" \
+  || fail "ROUTER_DNS не подставлен в forward-router.yaml"
 
 printf '  full:DNS.HOME.ARPA. 192.0.2.99 2001:db8::53 # DNS\r\n' > "$WORK/custom-dns-hosts"
 deploy --hosts-file "$WORK/custom-dns-hosts" --ip 192.0.2.53
@@ -426,4 +444,103 @@ fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
   python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$snippet"
 fi
+
+# INSTALL_MCP=yes: пакет openssl, установщик и служба mosdns-mcp, проверка запрещённого MCP_ACL
+cat > "$WORK/mcp-params.env" <<'PARAMS'
+INSTALL_MCP=yes
+MCP_VERSION=v0.2.0
+MCP_LISTEN=10.10.10.53:8765
+MCP_ACL=10.10.10.0/24
+PARAMS
+"$ROOT/deploy-clone.sh" --params "$WORK/mcp-params.env" --vmid 155 --ssh-key-file "$WORK/key.pub"
+mcp_snippet=$MOCK_PVE_SNIPPETS/mosdns-user-data-155.yaml
+grep -Fq -- '  - openssl' "$mcp_snippet" || fail "INSTALL_MCP=yes должен добавлять openssl"
+grep -Fq -- 'path: /usr/local/sbin/mosdns-mcp-install' "$mcp_snippet" || fail "нет mosdns-mcp-install в user-data"
+grep -Fq -- 'path: /etc/init.d/mosdns-mcp' "$mcp_snippet" || fail "нет OpenRC-службы mosdns-mcp в user-data"
+grep -Fq -- "[ /usr/local/sbin/mosdns-mcp-install, --version, 'v0.2.0', --listen, '10.10.10.53:8765', --acl, '10.10.10.0/24' ]" "$mcp_snippet" \
+  || fail "не сгенерирован runcmd для mosdns-mcp-install"
+if MCP_ACL=0.0.0.0/0 "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/mcp-params.env" --vmid 155 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "принят открытый MCP_ACL 0.0.0.0/0"
+fi
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+  python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$mcp_snippet"
+fi
+
+# W3-3: aarch64 шаблон, профиль PVE Firewall и deploy-lxc.sh --dry-run
+cat > "$WORK/fw-params.env" <<'PARAMS'
+ALPINE_ARCH=aarch64
+PVE_FIREWALL=yes
+PVE_FIREWALL_DNS_CIDRS="10.10.10.0/24 192.168.10.0/24"
+PVE_FIREWALL_ADMIN_CIDRS="10.10.10.10/32"
+INSTALL_ZABBIX_AGENT=yes
+ZABBIX_SERVER=10.10.10.250
+INSTALL_MCP=yes
+MCP_LISTEN=10.10.10.53:8765
+MCP_ACL=10.10.10.15/32
+PARAMS
+: > "$MOCK_PVE_CALLS"
+"$ROOT/build-template.sh" --dry-run --params "$WORK/fw-params.env" --vmid 9054 --ssh-key-file "$WORK/key.pub" > "$WORK/tpl-arm64.log" 2>&1
+grep -Fq 'firewall=1' "$WORK/tpl-arm64.log" || fail "PVE_FIREWALL=yes не выставил firewall=1 в build-template"
+grep -Fq 'aarch64' "$WORK/tpl-arm64.log" || fail "ALPINE_ARCH=aarch64 не попал в план build-template"
+grep -Fq -- '--arch aarch64' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --arch aarch64"
+grep -Fq -- '--bios ovmf' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --bios ovmf"
+grep -Fq -- '--efidisk0' "$WORK/tpl-arm64.log" || fail "для aarch64 не передан --efidisk0"
+grep -Fq -- '--scsi1' "$WORK/tpl-arm64.log" || fail "для aarch64 cloud-init должен подключаться к --scsi1"
+if grep -Fq -- '--ide2' "$WORK/tpl-arm64.log"; then
+  fail "для aarch64 не должен использоваться --ide2"
+fi
+
+fw_dir=$WORK/pve-fw
+PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-clone.sh" --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" > "$WORK/clone-fw.log" 2>&1
+fw_file="$fw_dir/156.fw"
+[ -f "$fw_file" ] || fail "deploy-clone с PVE_FIREWALL=yes не создал $fw_file"
+grep -Fxq 'policy_in: DROP' "$fw_file" || fail "в $fw_file отсутствует policy_in: DROP"
+grep -Fxq 'ipfilter: 1' "$fw_file" || fail "в $fw_file отсутствует ipfilter: 1"
+grep -Fxq '[IPSET ipfilter-net0]' "$fw_file" || fail "в $fw_file отсутствует [IPSET ipfilter-net0]"
+grep -Fxq '10.10.10.53' "$fw_file" || fail "в $fw_file отсутствует VM_IP в IPSET ipfilter-net0"
+grep -Fq -- '-dport 53 -source 10.10.10.0/24' "$fw_file" || fail "нет правила DNS в $fw_file"
+grep -Fq -- '-dport 22 -source 10.10.10.10/32' "$fw_file" || fail "нет правила SSH в $fw_file"
+grep -Fq -- '-dport 10050 -source 10.10.10.250' "$fw_file" || fail "нет правила Zabbix в $fw_file"
+grep -Fq -- '-dport 8765 -source 10.10.10.15/32' "$fw_file" || fail "нет правила MCP в $fw_file"
+if grep -Fq -- '9099' "$fw_file"; then
+  fail "порт API 9099 не должен открываться в $fw_file"
+fi
+if PVE_FIREWALL=yes PVE_FIREWALL_DNS_CIDRS="0.0.0.0/0" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL принял небезопасный CIDR 0.0.0.0/0"
+fi
+if PVE_FIREWALL=yes PVE_FIREWALL_DNS_CIDRS="10.0.0.0/0" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL принял небезопасный CIDR 10.0.0.0/0"
+fi
+if MCP_LISTEN="0.0.0.0:09099" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "PVE_FIREWALL пропустил MCP_LISTEN=0.0.0.0:09099 (порт API 9099 с ведущим нулём)"
+fi
+fw_wild_out=$(
+  PVE_FIREWALL_DNS_CIDRS="10.10.10.0/24" PVE_FIREWALL_ADMIN_CIDRS="10.10.10.10/32" \
+    INSTALL_MCP=yes MCP_LISTEN=":8765" MCP_ACL="10.10.10.15/32" VM_IP="" \
+    bash -c 'source "$1/lib/pve-firewall.sh"; render_pve_firewall_rules' _ "$ROOT"
+)
+printf '%s\n' "$fw_wild_out" | grep -Fq -- '-dport 8765 -source 10.10.10.15/32' || fail "MCP_LISTEN=:8765 должен считаться внешним портом в PVE Firewall"
+printf '%s\n' "$fw_wild_out" | grep -Fxq 'ipfilter: 0' || fail "при пустом VM_IP ожидается ipfilter: 0"
+PVE_FIREWALL_DIR="$fw_dir" "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --ssh-key-file "$WORK/key.pub" > "$WORK/lxc-dry.log" 2>&1
+grep -Fq '[dry-run] write' "$WORK/lxc-dry.log" || fail "deploy-lxc --dry-run не показал план firewall"
+if "$ROOT/deploy-lxc.sh" --dry-run --params "$WORK/fw-params.env" --ctid 157 --parent-nic nic0 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
+  fail "deploy-lxc разрешил несовместимую пару PVE_FIREWALL=yes + --parent-nic"
+fi
+# Проверка round-trip write_env_kv из deploy-lxc.sh через load_params_file
+roundtrip_out=$(
+  bash -c '
+    set -e
+    eval "$(sed -n "/^write_env_kv()/,/^}/p" "$1/deploy-lxc.sh")"
+    source "$1/lib/host-common.sh"
+    tmp_env=$2/lxc-roundtrip.env
+    {
+      write_env_kv LOCAL_DNS "77.88.8.8 77.88.8.1"
+      write_env_kv ROUTER_DNS ""
+    } > "$tmp_env"
+    unset LOCAL_DNS ROUTER_DNS
+    load_params "$tmp_env"
+    printf "LOCAL=%s|ROUTER=%s\n" "$LOCAL_DNS" "$ROUTER_DNS"
+  ' _ "$ROOT" "$WORK"
+)
+[ "$roundtrip_out" = "LOCAL=77.88.8.8 77.88.8.1|ROUTER=" ] || fail "сломан round-trip write_env_kv -> load_params: $roundtrip_out"
 printf 'Проверка cloud-init пройдена.\n'

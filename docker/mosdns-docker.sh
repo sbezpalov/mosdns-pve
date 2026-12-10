@@ -2,9 +2,9 @@
 # Сборка и запуск варианта Docker. Параметры — тот же params.env, что у VM.
 # Использование:
 #   docker/mosdns-docker.sh render [--force] [--params FILE]
-#   docker/mosdns-docker.sh config [--bridge] [--params FILE]
-#   docker/mosdns-docker.sh up [--force] [--bridge|--macvlan] [--params FILE]
-#   docker/mosdns-docker.sh down|logs [--params FILE]
+#   docker/mosdns-docker.sh config [--bridge] [--with-zabbix] [--params FILE]
+#   docker/mosdns-docker.sh up [--force] [--bridge|--macvlan] [--with-zabbix] [--params FILE]
+#   docker/mosdns-docker.sh down|logs [--with-zabbix] [--params FILE]
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
 fi
@@ -101,7 +101,8 @@ write_env() {
   MOSDNS_CONFIG_DIR=$data/config MOSDNS_LISTS_DIR=$data/lists MOSDNS_CACHE_DIR=$data/cache
   (
     umask 077
-    for key in VM_IP VM_CIDR GATEWAY VM_NAMESERVER LOCAL_DNS PTR_NETS BLOCK_AAAA ENABLE_LAN_ZONE \
+    for key in VM_IP VM_CIDR VM_HOSTNAME GATEWAY VM_NAMESERVER LOCAL_DNS ROUTER_DNS PTR_NETS BLOCK_AAAA ENABLE_LAN_ZONE \
+      ZABBIX_SERVER ZABBIX_SERVER_ACTIVE ZABBIX_HOSTNAME \
       MOSDNS_APPLY_PARAMS UPDATE_LISTS_INTERVAL DOCKER_PARENT DOCKER_SUBNET DOCKER_IP_RANGE \
       DOCKER_PUBLISH_IP DOCKER_NETWORK MOSDNS_CONFIG_DIR MOSDNS_LISTS_DIR MOSDNS_CACHE_DIR; do
       value=${!key}
@@ -170,13 +171,25 @@ prepare_docker() {
   esac
 }
 
+compose_files() {
+  local -a args=(-f "$(compose_file)")
+  if [ "${WITH_ZABBIX:-0}" = 1 ]; then
+    args+=(-f "$ROOT/docker/docker-compose.zabbix.yml")
+  fi
+  printf '%s\n' "${args[@]}"
+}
+
 run_compose() {
-  local env=$1
+  local env=$1 file
+  local -a f_args=()
   shift
+  while IFS= read -r file; do
+    f_args+=("$file")
+  done < <(compose_files)
   "${DOCKER_BIN[@]}" compose \
     --project-directory "$ROOT/docker" \
     --env-file "$env" \
-    -f "$(compose_file)" \
+    "${f_args[@]}" \
     "$@"
 }
 
@@ -201,8 +214,8 @@ render_tree() {
     MOSDNS_LISTS_DIR="$data/lists" \
     MOSDNS_STATE_DIR="$data/cache" \
     MOSDNS_APPLY_PARAMS=always \
-    VM_IP="$VM_IP" GATEWAY="$GATEWAY" \
-    LOCAL_DNS="$LOCAL_DNS" PTR_NETS="$PTR_NETS" \
+    VM_IP="$VM_IP" VM_HOSTNAME="$VM_HOSTNAME" GATEWAY="$GATEWAY" \
+    LOCAL_DNS="$LOCAL_DNS" ROUTER_DNS="$ROUTER_DNS" PTR_NETS="$PTR_NETS" \
     BLOCK_AAAA="$BLOCK_AAAA" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" \
     HOSTS_FILE="${HOSTS_FILE:-}" \
     "$ROOT/docker/apply-params.sh"
@@ -292,6 +305,7 @@ usage() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   network_flag=
   FORCE_RENDER=0
+  WITH_ZABBIX=0
   cmd=
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -299,6 +313,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       --force) FORCE_RENDER=1; shift ;;
       --bridge) network_flag=bridge; shift ;;
       --macvlan) network_flag=macvlan; shift ;;
+      --with-zabbix) WITH_ZABBIX=1; shift ;;
       render|config|up|down|logs) [ -z "$cmd" ] || fail "команда уже указана: $cmd"; cmd=$1; shift ;;
       -h|--help) usage ;;
       *) fail "неизвестный аргумент: $1" ;;

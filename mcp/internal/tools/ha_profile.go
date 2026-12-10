@@ -1,0 +1,499 @@
+package tools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/validate"
+)
+
+// HAProfile — переносимый профиль общих настроек между Primary и Secondary узлами DNS.
+// Не содержит секретов, listen/api.http и локальных self-записей узла (dns.home.arpa / dns.lan).
+type HAProfile struct {
+	SchemaVersion int                `json:"schema_version"`
+	Fingerprint   string             `json:"fingerprint"`
+	Hosts         []store.HostRecord `json:"hosts"`
+	PTRNets       []string           `json:"ptr_nets"`
+	LocalZones    []store.Zone       `json:"local_zones"`
+	ForwardZones  []string           `json:"forward_zones"`
+	Allow         []string           `json:"allow"`
+	ExtraAllow    []string           `json:"extra_allow"`
+	ForceBlock    []string           `json:"force_block"`
+	ExtraBlock    []string           `json:"extra_block"`
+	ExtraRU       []string           `json:"extra_ru"`
+	Upstreams     []store.Upstream   `json:"upstreams"`
+	AAAABlocked   bool               `json:"aaaa_blocked"`
+	Note          string             `json:"note,omitempty"`
+}
+
+func isNodeSelfHost(name string) bool {
+	n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	return n == "dns.home.arpa" || n == "dns.lan"
+}
+
+// ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
+func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
+	hostsData, err := s.read("hosts-home.txt")
+	if err != nil {
+		return HAProfile{}, err
+	}
+	var sharedHosts []store.HostRecord
+	for _, rec := range store.ParseHosts(string(hostsData)) {
+		if isNodeSelfHost(rec.Name) {
+			continue
+		}
+		sharedHosts = append(sharedHosts, rec)
+	}
+	ptrData, err := s.read("ptr-nets.txt")
+	if err != nil {
+		return HAProfile{}, err
+	}
+	zonesData, err := s.read("local-zones.txt")
+	if err != nil {
+		return HAProfile{}, err
+	}
+	var adZones []string
+	if adData, err := s.read(store.ForwardZonesFile); err == nil {
+		adZones = store.ListForwardZones(string(adData))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return HAProfile{}, err
+	}
+
+	readRuleList := func(kind string, optional bool) ([]string, error) {
+		rel, err := store.RulePath(kind)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := s.read(rel)
+		if err != nil {
+			if optional && errors.Is(err, os.ErrNotExist) {
+				return []string{}, nil
+			}
+			return nil, err
+		}
+		return ensureEmptySlice(store.ListRules(string(raw))), nil
+	}
+
+	allow, err := readRuleList(store.RuleAllow, false)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	extraAllow, err := readRuleList(store.RuleExtraAllow, true)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	forceBlock, err := readRuleList(store.RuleForceBlock, false)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	extraBlock, err := readRuleList(store.RuleExtraBlock, false)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	extraRU, err := readRuleList(store.RuleExtraRU, false)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	routes, err := s.ShowRoutes(ctx)
+	if err != nil {
+		return HAProfile{}, err
+	}
+
+	profile := HAProfile{
+		SchemaVersion: 1,
+		Hosts:         ensureEmptyHostSlice(sharedHosts),
+		PTRNets:       ensureEmptySlice(store.ListPTRNets(string(ptrData))),
+		LocalZones:    ensureEmptyZoneSlice(store.ParseZones(string(zonesData))),
+		ForwardZones:  ensureEmptySlice(adZones),
+		Allow:         allow,
+		ExtraAllow:    extraAllow,
+		ForceBlock:    forceBlock,
+		ExtraBlock:    extraBlock,
+		ExtraRU:       extraRU,
+		Upstreams:     ensureEmptyUpstreamSlice(routes.Upstreams),
+		AAAABlocked:   s.isAAAABlocked(),
+	}
+	fp, err := profileFingerprint(profile)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	profile.Fingerprint = fp
+	profile.Note = "Профиль не включает dns.home.arpa / dns.lan и listen/api.http конкретного узла."
+	return profile, nil
+}
+
+func profileFingerprint(p HAProfile) (string, error) {
+	copyP := p
+	copyP.Fingerprint = ""
+	copyP.Note = ""
+	raw, err := json.Marshal(copyP)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ImportProfile синхронизирует общий профиль на текущий (ведомый) узел за одну атомарную транзакцию,
+// сохраняя собственные записи dns.home.arpa / dns.lan и config.yaml узла-получателя.
+func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, confirm, reload bool) (ChangeResult, error) {
+	if prof.SchemaVersion != 1 {
+		return ChangeResult{}, fmt.Errorf("неподдерживаемая schema_version профиля: %d (ожидается 1)", prof.SchemaVersion)
+	}
+	hasActiveZone := false
+	for _, z := range prof.LocalZones {
+		if z.Active {
+			hasActiveZone = true
+			break
+		}
+	}
+	if len(prof.LocalZones) == 0 || !hasActiveZone {
+		return ChangeResult{}, fmt.Errorf("профиль должен содержать хотя бы одну активную локальную зону")
+	}
+	if len(prof.PTRNets) == 0 {
+		return ChangeResult{}, fmt.Errorf("профиль должен содержать хотя бы одну сеть PTR")
+	}
+
+	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		var changes []runtime.Change
+
+		// 1. Локальные зоны + маркер .lan
+		lanActive := false
+		var zLines []string
+		zLines = append(zLines, "# Локальные зоны mosdns.")
+		seenZone := map[string]bool{}
+		for _, z := range prof.LocalZones {
+			if strings.Contains(z.Name, ":") {
+				return nil, fmt.Errorf("local_zones: модификаторы с ':' не допускаются (%q)", z.Name)
+			}
+			checked, err := validate.Domain(z.Name)
+			if err != nil {
+				return nil, fmt.Errorf("local_zones: %w", err)
+			}
+			key := strings.ToLower(checked)
+			if seenZone[key] {
+				continue
+			}
+			seenZone[key] = true
+			if key == "lan" {
+				lanActive = z.Active
+			}
+			if z.Active {
+				if key == "lan" {
+					zLines = append(zLines, checked+" #lan")
+				} else {
+					zLines = append(zLines, checked)
+				}
+			} else {
+				zLines = append(zLines, "#lan: "+checked)
+			}
+		}
+		changes = append(changes, runtime.Change{Rel: "local-zones.txt", Data: []byte(strings.Join(zLines, "\n") + "\n")})
+
+		// 2. Hosts: сохраняем собственные dns.home.arpa / dns.lan целевого узла.
+		curHostsData, err := s.read("hosts-home.txt")
+		if err != nil {
+			return nil, err
+		}
+		var selfHosts []store.HostRecord
+		for _, rec := range store.ParseHosts(string(curHostsData)) {
+			if isNodeSelfHost(rec.Name) {
+				selfHosts = append(selfHosts, rec)
+			}
+		}
+		var hLines []string
+		hLines = append(hLines, "# Локальные имена. Управляется через MCP (синхронизировано профилем HA).")
+		for _, selfRec := range selfHosts {
+			allIPs := append(append([]string(nil), selfRec.IPs...), selfRec.IPv6s...)
+			if len(allIPs) == 0 {
+				continue
+			}
+			comment := ""
+			disabled := false
+			if strings.EqualFold(selfRec.Name, "dns.lan") {
+				if lanActive {
+					comment = " #lan"
+				} else {
+					disabled = true
+				}
+			}
+			if disabled {
+				hLines = append(hLines, fmt.Sprintf("#lan: %s  %s", selfRec.Name, strings.Join(allIPs, " ")))
+			} else {
+				hLines = append(hLines, fmt.Sprintf("%s  %s%s", selfRec.Name, strings.Join(allIPs, " "), comment))
+			}
+		}
+		seenHosts := map[string]bool{}
+		for _, rec := range prof.Hosts {
+			checkedName, err := validate.HostName(rec.Name)
+			if err != nil {
+				return nil, fmt.Errorf("hosts: %w", err)
+			}
+			if isNodeSelfHost(checkedName) || seenHosts[strings.ToLower(checkedName)] {
+				continue
+			}
+			seenHosts[strings.ToLower(checkedName)] = true
+			var validIPs []string
+			for _, rawIP := range append(append([]string(nil), rec.IPs...), rec.IPv6s...) {
+				normIP, _, err := validate.IPAddr(rawIP)
+				if err != nil {
+					return nil, fmt.Errorf("hosts %s: %w", checkedName, err)
+				}
+				validIPs = append(validIPs, normIP)
+			}
+			if len(validIPs) == 0 {
+				return nil, fmt.Errorf("hosts %s: нет ни одного IP", checkedName)
+			}
+			if rec.Disabled {
+				hLines = append(hLines, fmt.Sprintf("#lan: %s  %s", checkedName, strings.Join(validIPs, " ")))
+			} else if strings.HasSuffix(strings.ToLower(checkedName), ".lan") {
+				hLines = append(hLines, fmt.Sprintf("%s  %s #lan", checkedName, strings.Join(validIPs, " ")))
+			} else {
+				hLines = append(hLines, fmt.Sprintf("%s  %s", checkedName, strings.Join(validIPs, " ")))
+			}
+		}
+		nextHosts := strings.Join(hLines, "\n") + "\n"
+		changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)})
+		var nodePtr *string
+		if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
+			nextNode := store.SwitchLANMarkers(string(nodeRaw), lanActive)
+			nodePtr = &nextNode
+			changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
+		} else if !errors.Is(nodeErr, os.ErrNotExist) {
+			return nil, nodeErr
+		}
+		changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
+
+		// 3. PTR-сети.
+		ptrText := "# Сети для локальных PTR.\n"
+		for _, cidr := range prof.PTRNets {
+			ptrText, err = store.MutatePTRNet(ptrText, "add", cidr)
+			if err != nil {
+				return nil, fmt.Errorf("ptr_nets: %w", err)
+			}
+		}
+		changes = append(changes, runtime.Change{Rel: "ptr-nets.txt", Data: []byte(ptrText)})
+
+		// 4. AD-зоны.
+		writeADZones := len(prof.ForwardZones) > 0
+		if !writeADZones {
+			if _, adErr := s.read(store.ForwardZonesFile); adErr == nil {
+				writeADZones = true
+			} else if !errors.Is(adErr, os.ErrNotExist) {
+				return nil, adErr
+			}
+		}
+		if writeADZones {
+			adText := ""
+			for _, z := range prof.ForwardZones {
+				adText, err = store.MutateForwardZone(adText, "add", z)
+				if err != nil {
+					return nil, fmt.Errorf("forward_zones: %w", err)
+				}
+			}
+			changes = append(changes, runtime.Change{Rel: store.ForwardZonesFile, Data: []byte(adText)})
+		}
+
+		// 5. Пользовательские списки доменов.
+		for _, item := range []struct {
+			kind     string
+			domains  []string
+			optional bool
+		}{
+			{store.RuleAllow, prof.Allow, false},
+			{store.RuleExtraAllow, prof.ExtraAllow, true},
+			{store.RuleForceBlock, prof.ForceBlock, false},
+			{store.RuleExtraBlock, prof.ExtraBlock, false},
+			{store.RuleExtraRU, prof.ExtraRU, false},
+		} {
+			rel, err := store.RulePath(item.kind)
+			if err != nil {
+				return nil, err
+			}
+			if item.optional && len(item.domains) == 0 {
+				if _, readErr := s.read(rel); errors.Is(readErr, os.ErrNotExist) {
+					continue
+				}
+			}
+			text := ""
+			for _, dom := range item.domains {
+				text, err = store.MutateRule(text, "add", dom)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", item.kind, err)
+				}
+			}
+			changes = append(changes, runtime.Change{Rel: rel, Data: []byte(text)})
+		}
+
+		// 6. Политика AAAA.
+		tmplName := "conf.d/aaaa-policy.pass.yaml"
+		if prof.AAAABlocked {
+			tmplName = "conf.d/aaaa-policy.block.yaml"
+		}
+		if tmplBytes, err := s.read(tmplName); err == nil {
+			changes = append(changes, runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: tmplBytes})
+		}
+
+		// 7. Upstreams (если заданы в профиле).
+		if len(prof.Upstreams) > 0 {
+			byGroup := map[string][]store.Upstream{}
+			seenUp := map[string]map[string]bool{}
+			for _, up := range prof.Upstreams {
+				if _, err := validate.Tag(up.Tag); err != nil {
+					return nil, err
+				}
+				if _, err := validate.UpstreamAddr(up.Group, up.Addr); err != nil {
+					return nil, err
+				}
+				if _, err := validate.DialAddr(up.DialAddr); err != nil {
+					return nil, err
+				}
+				if seenUp[up.Group] == nil {
+					seenUp[up.Group] = map[string]bool{}
+				}
+				tagKey := strings.ToLower(up.Tag)
+				if seenUp[up.Group][tagKey] {
+					return nil, fmt.Errorf("дубль upstream tag %q в группе %s", up.Tag, up.Group)
+				}
+				seenUp[up.Group][tagKey] = true
+				byGroup[up.Group] = append(byGroup[up.Group], up)
+			}
+			buildForwardDoc := func(pluginTag string, ups []store.Upstream, withConcurrent bool) string {
+				var b strings.Builder
+				b.WriteString("plugins:\n")
+				b.WriteString("  - tag: " + pluginTag + "\n")
+				b.WriteString("    type: forward\n")
+				b.WriteString("    args:\n")
+				if withConcurrent && len(ups) >= 2 {
+					b.WriteString("      concurrent: 2\n")
+				}
+				b.WriteString("      upstreams:\n")
+				for _, u := range ups {
+					b.WriteString("        - tag: " + u.Tag + "\n")
+					b.WriteString("          addr: " + u.Addr + "\n")
+					if u.DialAddr != "" {
+						b.WriteString("          dial_addr: " + u.DialAddr + "\n")
+					}
+				}
+				return b.String()
+			}
+			if ups := byGroup["local"]; len(ups) > 0 {
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-local.yaml",
+					Data: []byte(buildForwardDoc("forward_local", ups, true)),
+				})
+			}
+			if ups := byGroup["ad"]; len(ups) > 0 {
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-ad.yaml",
+					Data: []byte(buildForwardDoc("forward_ad", ups, true)),
+				})
+			}
+			if ups := byGroup["router"]; len(ups) > 0 {
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-router.yaml",
+					Data: []byte(buildForwardDoc("forward_router", ups, true)),
+				})
+			}
+			dohUps := byGroup["doh"]
+			dotUps := byGroup["dot"]
+			if len(dohUps) > 0 || len(dotUps) > 0 {
+				if len(dohUps) == 0 || len(dotUps) == 0 {
+					if curForeign, err := s.read("conf.d/forward-foreign.yaml"); err == nil {
+						curUps, _ := store.ReadUpstreams(curForeign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
+						for _, u := range curUps {
+							if u.Group == "doh" && len(byGroup["doh"]) == 0 {
+								dohUps = append(dohUps, u)
+							} else if u.Group == "dot" && len(byGroup["dot"]) == 0 {
+								dotUps = append(dotUps, u)
+							}
+						}
+					}
+				}
+				var fb strings.Builder
+				fb.WriteString("plugins:\n")
+				writeGroup := func(pluginTag string, ups []store.Upstream, enablePipeline bool) {
+					fb.WriteString("  - tag: " + pluginTag + "\n")
+					fb.WriteString("    type: forward\n")
+					fb.WriteString("    args:\n")
+					if len(ups) >= 2 {
+						fb.WriteString("      concurrent: 2\n")
+					}
+					fb.WriteString("      upstreams:\n")
+					for _, u := range ups {
+						fb.WriteString("        - tag: " + u.Tag + "\n")
+						fb.WriteString("          addr: " + u.Addr + "\n")
+						if u.DialAddr != "" {
+							fb.WriteString("          dial_addr: " + u.DialAddr + "\n")
+						}
+						if enablePipeline {
+							fb.WriteString("          enable_pipeline: true\n")
+						}
+					}
+					fb.WriteString("\n")
+				}
+				if len(dohUps) > 0 {
+					writeGroup("forward_doh", dohUps, false)
+				}
+				if len(dotUps) > 0 {
+					writeGroup("forward_dot", dotUps, true)
+				}
+				if len(dohUps) > 0 {
+					fb.WriteString("  - tag: seq_forward_doh\n    type: sequence\n    args:\n      - exec: $forward_doh\n      - matches: \"!rcode 0 3\"\n        exec: drop_resp\n\n")
+				}
+				if len(dotUps) > 0 {
+					fb.WriteString("  - tag: seq_forward_dot\n    type: sequence\n    args:\n      - exec: $forward_dot\n      - matches: \"!rcode 0 3\"\n        exec: drop_resp\n\n")
+				}
+				if len(dohUps) > 0 && len(dotUps) > 0 {
+					fb.WriteString("  - tag: forward_foreign\n    type: fallback\n    args:\n      primary: seq_forward_doh\n      secondary: seq_forward_dot\n      threshold: 1200\n")
+				} else if len(dohUps) > 0 {
+					fb.WriteString("  - tag: forward_foreign\n    type: sequence\n    args:\n      - exec: $seq_forward_doh\n")
+				} else {
+					fb.WriteString("  - tag: forward_foreign\n    type: sequence\n    args:\n      - exec: $seq_forward_dot\n")
+				}
+				changes = append(changes, runtime.Change{
+					Rel:  "conf.d/forward-foreign.yaml",
+					Data: []byte(fb.String()),
+				})
+			}
+		}
+
+		return changes, nil
+	})
+}
+
+func ensureEmptySlice(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func ensureEmptyHostSlice(s []store.HostRecord) []store.HostRecord {
+	if s == nil {
+		return []store.HostRecord{}
+	}
+	return s
+}
+
+func ensureEmptyZoneSlice(s []store.Zone) []store.Zone {
+	if s == nil {
+		return []store.Zone{}
+	}
+	return s
+}
+
+func ensureEmptyUpstreamSlice(s []store.Upstream) []store.Upstream {
+	if s == nil {
+		return []store.Upstream{}
+	}
+	return s
+}

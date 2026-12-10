@@ -12,6 +12,7 @@ import (
 type HostRecord struct {
 	Name     string   `json:"name"`
 	IPs      []string `json:"ips"`
+	IPv6s    []string `json:"ipv6s,omitempty"`
 	Disabled bool     `json:"disabled"`
 }
 
@@ -20,6 +21,7 @@ type hostLine struct {
 	disabled bool
 	name     string
 	ips      []string
+	ipv6s    []string
 	comment  string
 	raw      string
 }
@@ -32,12 +34,17 @@ func ParseHosts(content string) []HostRecord {
 		if !ok {
 			continue
 		}
-		out = append(out, HostRecord{Name: parsed.name, IPs: append([]string(nil), parsed.ips...), Disabled: parsed.disabled})
+		out = append(out, HostRecord{
+			Name:     parsed.name,
+			IPs:      append([]string(nil), parsed.ips...),
+			IPv6s:    append([]string(nil), parsed.ipv6s...),
+			Disabled: parsed.disabled,
+		})
 	}
 	return out
 }
 
-// MutateHosts добавляет, заменяет или удаляет соответствие имя→IPv4.
+// MutateHosts добавляет, заменяет или удаляет соответствие имя→IPv4/IPv6.
 // disabled относится только к добавлению: такая строка пишется как «#lan:» и не попадает в PTR,
 // пока зона не включена через mosdns-ctl lan on.
 func MutateHosts(content, action, name, ip string, disabled bool) (string, error) {
@@ -51,8 +58,9 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 		return "", err
 	}
 	checkedIP := ""
+	isIPv6 := false
 	if action != "delete" {
-		checkedIP, err = validate.IPv4(ip)
+		checkedIP, isIPv6, err = validate.IPAddr(ip)
 		if err != nil {
 			return "", err
 		}
@@ -90,7 +98,15 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 			}
 		}
 		parsed, _ := parseHostLine(lines[chosen])
-		lines[chosen] = formatHostLine(parsed.name, []string{checkedIP}, parsed.disabled, parsed.comment)
+		var merged []string
+		if isIPv6 {
+			merged = append(merged, parsed.ips...)
+			merged = append(merged, checkedIP)
+		} else {
+			merged = append(merged, checkedIP)
+			merged = append(merged, parsed.ipv6s...)
+		}
+		lines[chosen] = formatHostLine(parsed.name, merged, parsed.disabled, parsed.comment)
 		if len(matches) > 1 {
 			drop := make([]int, 0, len(matches)-1)
 			for _, idx := range matches {
@@ -165,6 +181,7 @@ func parseHostLine(line string) (hostLine, bool) {
 		return hostLine{}, false
 	}
 	ips := make([]string, 0, len(fields)-1)
+	var ipv6s []string
 	for _, field := range fields[1:] {
 		ip := net.ParseIP(field)
 		if ip == nil {
@@ -172,12 +189,14 @@ func parseHostLine(line string) (hostLine, bool) {
 		}
 		if v4 := ip.To4(); v4 != nil {
 			ips = append(ips, v4.String())
+		} else {
+			ipv6s = append(ipv6s, ip.String())
 		}
 	}
-	if len(ips) == 0 {
+	if len(ips) == 0 && len(ipv6s) == 0 {
 		return hostLine{}, false
 	}
-	return hostLine{record: true, disabled: disabled, name: name, ips: ips, comment: comment, raw: line}, true
+	return hostLine{record: true, disabled: disabled, name: name, ips: ips, ipv6s: ipv6s, comment: comment, raw: line}, true
 }
 
 func splitLines(content string) []string {

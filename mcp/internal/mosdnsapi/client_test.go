@@ -125,3 +125,35 @@ func TestReadyStopsSlowProbeAtReadinessDeadline(t *testing.T) {
 		t.Fatalf("проверка заняла весь срок вызывающего запроса: %v", err)
 	}
 }
+
+func TestFlushCacheCallsLoopbackPluginsAndRejectsRemote(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	if err := client.FlushCache(context.Background()); err != nil {
+		t.Fatalf("FlushCache: %v", err)
+	}
+	want := []string{"GET /plugins/cache_main/flush", "GET /plugins/cache_servfail/flush"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("ожидались вызовы %v, получены %v", want, paths)
+	}
+
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(failSrv.Close)
+	failClient := &Client{BaseURL: failSrv.URL, HTTP: failSrv.Client()}
+	if err := failClient.FlushCache(context.Background()); err == nil {
+		t.Fatal("FlushCache принял ответ 500")
+	}
+
+	remoteClient := &Client{BaseURL: "http://192.0.2.10:9099"}
+	if err := remoteClient.FlushCache(context.Background()); err == nil {
+		t.Fatal("FlushCache принял не-loopback BaseURL")
+	}
+}
