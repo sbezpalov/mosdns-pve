@@ -26,3 +26,8 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'chore(docker)'
+    ignore:
+      - dependency-name: 'zabbix/zabbix-agent2'
+        update-types:
+          - 'version-update:semver-minor'
+          - 'version-update:semver-major'
