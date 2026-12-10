@@ -221,11 +221,16 @@ cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
 # CRLF в hosts-home.txt и generated/hosts-node.txt: gen-ptr, IPv6 PTR, local-names и lan on/off работают корректно
 printf 'wb.home.arpa 10.10.10.2 fd00::2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSDNS_DIR/hosts-home.txt"
 printf 'dns.home.arpa 10.10.10.54\r\n#lan: dns.lan 10.10.10.54\r\n' > "$MOSDNS_DIR/generated/hosts-node.txt"
+cp "$ROOT/mosdns/local-records.txt" "$MOSDNS_DIR/local-records.txt"
+printf '_mqtt._tcp.home.arpa. 300 IN TXT "a;b" ; comment\n' >> "$MOSDNS_DIR/local-records.txt"
 ctl gen-ptr
 grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq '2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq 'full:dns.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
 grep -Fxq 'full:wb.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
+grep -Fxq 'full:_mqtt._tcp.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
+if grep -Fq 'full:;' "$MOSDNS_DIR/generated/local-names.txt"; then exit 1; fi
+if grep -Fq 'local-records-stub.invalid' "$MOSDNS_DIR/generated/local-names.txt"; then exit 1; fi
 ctl lan on
 grep -Fxq 'wb.lan 10.10.10.2 #lan' "$MOSDNS_DIR/hosts-home.txt"
 grep -Fxq 'dns.lan 10.10.10.54 #lan' "$MOSDNS_DIR/generated/hosts-node.txt"

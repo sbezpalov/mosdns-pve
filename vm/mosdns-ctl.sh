@@ -103,10 +103,27 @@ for src in (node_path, hosts_path):
             seen_ips.add(key)
             ptr_lines.append(f"{ip.reverse_pointer}. 300 IN PTR {ptr_name}.")
 
+def strip_zone_comment(raw):
+    in_quote = False
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            continue
+        if ch == ";" and not in_quote:
+            return raw[:idx].strip()
+    return raw.strip()
+
 if arb_path.is_file():
     for raw in arb_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+        line = strip_zone_comment(raw)
+        if not line or line.startswith("$"):
             continue
         fields = line.split()
         if len(fields) >= 4:

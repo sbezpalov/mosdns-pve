@@ -241,8 +241,10 @@ class RoutingTest(unittest.TestCase):
             encoding="ascii",
         )
         (tree / "hosts-override.txt").write_text("ha.world.test 10.10.10.3\n", encoding="ascii")
+        stock_local_records = (tree / "local-records.txt").read_text(encoding="utf-8")
         (tree / "local-records.txt").write_text(
-            '_mqtt._tcp.home.arpa. 300 IN TXT "path=/"\n', encoding="ascii"
+            stock_local_records + '\n_mqtt._tcp.home.arpa. 300 IN TXT "path=/"\n',
+            encoding="utf-8",
         )
         (tree / "private-nets.txt").write_text("172.16.0.0/12\n", encoding="ascii")
         (tree / "lan-clients.txt").write_text("127.0.0.1/32\n", encoding="ascii")

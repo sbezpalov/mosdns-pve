@@ -1,9 +1,9 @@
-# Произвольные DNS-записи (SRV, TXT, CNAME, HTTPS) для локальных зон из local-zones.txt.
-# Формат BIND zone (плагин arbitrary): <имя.> [TTL] IN <ТИП> <значение>
-# Пример DNS-SD / Matter / HomeKit:
-# _mqtt._tcp.home.arpa. 300 IN PTR mqtt._mqtt._tcp.home.arpa.
-# mqtt._mqtt._tcp.home.arpa. 300 IN SRV 0 0 1883 wb.home.arpa.
-# mqtt._mqtt._tcp.home.arpa. 300 IN TXT "path=/"
-# После правки: mosdns-ctl reload
-# Служебная заглушка RFC 2606 (плагин arbitrary не принимает пустой файл):
+; Произвольные DNS-записи (SRV, TXT, CNAME, HTTPS) для локальных зон из local-zones.txt.
+; Формат BIND zone (плагин arbitrary, комментарии начинаются с «;»): <имя.> [TTL] IN <ТИП> <значение>
+; Пример DNS-SD / Matter / HomeKit:
+; _mqtt._tcp.home.arpa. 300 IN PTR mqtt._mqtt._tcp.home.arpa.
+; mqtt._mqtt._tcp.home.arpa. 300 IN SRV 0 0 1883 wb.home.arpa.
+; mqtt._mqtt._tcp.home.arpa. 300 IN TXT "path=/"
+; После правки: mosdns-ctl reload
+; Служебная заглушка RFC 2606 (плагин arbitrary не принимает пустой файл):
 local-records-stub.invalid. 300 IN TXT "stub"

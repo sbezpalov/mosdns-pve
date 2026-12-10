@@ -483,7 +483,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   sleep 1
 done
 grep -Fq 'DNS не подтвердил восстановление, снимки сохранены' "$logfile"
-dig -r +tcp +time=1 +tries=1 @127.0.0.1 dns.home.arpa A | grep -F 'status: NXDOMAIN,'
+broken_answer=$(dig -r +tcp +time=1 +tries=1 @127.0.0.1 dns.home.arpa A)
+printf '%s\n' "$broken_answer" | grep -F 'status: NOERROR,'
+printf '%s\n' "$broken_answer" | grep -F 'ANSWER: 0,'
 [ -d "$kit_pending" ]
 rc-service -D mosdns stop
 cp -p /tmp/openrc-original.yaml "$kit_pending/orig-1"

@@ -238,13 +238,16 @@ SH
     assert_params_restored
 
     printf 'previous PTR\n' > "$transaction/config/generated/ptr-home.txt"
+    printf 'full:previous.home.arpa\n' > "$transaction/config/generated/local-names.txt"
     transaction_apply always --await-start
     [ -f "$snapshot/startup" ] || fail "нет снимка ожидающего запуска"
     cmp "$edited/cache/.params-applied" "$transaction/cache/.params-applied"
     printf 'candidate PTR\n' > "$transaction/config/generated/ptr-home.txt"
+    printf 'full:candidate.home.arpa\n' > "$transaction/config/generated/local-names.txt"
     transaction_apply never --recover
     assert_params_restored
     grep -Fxq 'previous PTR' "$transaction/config/generated/ptr-home.txt"
+    grep -Fxq 'full:previous.home.arpa' "$transaction/config/generated/local-names.txt"
 
     transaction_apply always --await-start
     cmp "$edited/cache/.params-applied" "$transaction/cache/.params-applied"
@@ -815,6 +818,7 @@ cd /etc/mosdns
 cp conf.d/aaaa-policy.pass.yaml /tmp/startup-pass.yaml
 cp conf.d/aaaa-policy.yaml /tmp/startup-active.yaml
 cp generated/ptr-home.txt /tmp/startup-ptr.txt
+cp generated/local-names.txt /tmp/startup-local-names.txt
 cp /var/lib/mosdns/.params-applied /tmp/startup-params
 cp hosts-home.txt /tmp/startup-hosts
 mkdir -m 0700 "$kit_pending"
@@ -836,6 +840,7 @@ grep -Fq 'новые параметры Docker не прошли проверк�
 cd /etc/mosdns
 cmp /tmp/startup-active.yaml conf.d/aaaa-policy.yaml
 cmp /tmp/startup-ptr.txt generated/ptr-home.txt
+cmp /tmp/startup-local-names.txt generated/local-names.txt
 cmp /tmp/startup-params /var/lib/mosdns/.params-applied
 cmp /tmp/startup-hosts hosts-home.txt
 test ! -e .mosdns-params.pending

@@ -46,6 +46,24 @@ def strip_comment(line: str) -> str:
     return line.strip()
 
 
+def strip_zone_comment(line: str) -> str:
+    in_quote = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            continue
+        if ch == ";" and not in_quote:
+            return line[:idx].strip()
+    return line.strip()
+
+
 def match_domain_rule(qname: str, rule: str) -> bool:
     """Match a domain against a mosdns v5 domain_set rule."""
     if not rule:
@@ -77,8 +95,8 @@ def find_domain_match(config_dir: Path, rel_files, qname: str):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_comment(raw)
-            if not cleaned:
+            cleaned = strip_zone_comment(raw)
+            if not cleaned or cleaned.startswith("$"):
                 continue
             token = cleaned.split()[0]
             if match_domain_rule(qname, token):
@@ -90,8 +108,8 @@ def find_ip_match(config_dir: Path, rel_files, ip_obj):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_comment(raw)
-            if not cleaned:
+            cleaned = strip_zone_comment(raw)
+            if not cleaned or cleaned.startswith("$"):
                 continue
             token = cleaned.split()[0]
             try:
@@ -107,8 +125,8 @@ def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_comment(raw)
-            if not cleaned:
+            cleaned = strip_zone_comment(raw)
+            if not cleaned or cleaned.startswith("$"):
                 continue
             parts = cleaned.split()
             if len(parts) < 2:
@@ -139,8 +157,8 @@ def find_arbitrary_match(config_dir: Path, rel_files, qname: str, qtype: str):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_comment(raw)
-            if not cleaned:
+            cleaned = strip_zone_comment(raw)
+            if not cleaned or cleaned.startswith("$"):
                 continue
             parts = cleaned.split()
             if len(parts) < 4:

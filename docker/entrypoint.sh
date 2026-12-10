@@ -69,7 +69,7 @@ rollback_startup_params() {
   log 'новые параметры Docker не прошли проверку запуска, восстанавливаем прежние'
   /usr/local/sbin/mosdns-apply-params --recover || die 'не удалось восстановить параметры Docker'
   params_waiting=0
-  if [ ! -s "$MOSDNS_DIR/generated/ptr-home.txt" ]; then
+  if [ ! -s "$MOSDNS_DIR/generated/ptr-home.txt" ] || [ ! -s "$MOSDNS_DIR/generated/local-names.txt" ]; then
     /usr/local/sbin/mosdns-ctl gen-ptr || die 'не удалось восстановить PTR'
   fi
 }

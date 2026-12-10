@@ -165,8 +165,10 @@ restore_pending_params() {
 }
 
 publish_staged_param() {
-  # При запуске PTR генерирует entrypoint. Снимок содержит его предыдущую копию.
-  [ "$1" != ptr-home.txt ] || return 0
+  # При запуске PTR и local-names генерирует entrypoint. Снимок содержит их предыдущие копии.
+  case "$1" in
+    ptr-home.txt|local-names.txt) return 0 ;;
+  esac
   case "$operation:$1" in
     --await-start:.params-applied|--await-start:.params-request-applied) return 0 ;;
   esac

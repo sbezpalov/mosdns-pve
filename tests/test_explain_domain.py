@@ -107,7 +107,10 @@ class ExplainDomainTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.dir / "hosts-override.txt").write_text("ha.example.ru 10.10.10.3\n", encoding="utf-8")
-        (self.dir / "local-records.txt").write_text('_mqtt._tcp.home.arpa. 300 IN TXT "path=/"\n', encoding="utf-8")
+        (self.dir / "local-records.txt").write_text(
+            '; BIND comment header\n_mqtt._tcp.home.arpa. 300 IN TXT "path=/;v=1" ; inline comment\n',
+            encoding="utf-8",
+        )
         (self.dir / "generated/hosts-node.txt").write_text("dns.home.arpa 10.10.10.54\n", encoding="utf-8")
         (self.dir / "generated/local-names.txt").write_text("full:wb.home.arpa\nfull:dns.home.arpa\n", encoding="utf-8")
 
