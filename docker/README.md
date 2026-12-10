@@ -64,7 +64,7 @@ cp params.env.example params.env
 ./docker/mosdns-docker.sh --with-zabbix up  # запустить вместе с sidecar-контейнером Zabbix Agent 2
 ```
 
-Для `config` достаточно клиента Docker с плагином Compose. Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск, `--with-zabbix` подключает overlay `docker/docker-compose.zabbix.yml` (`docker/zabbix-agent2-sidecar.conf`) в том же сетевом пространстве (`network_mode: "service:mosdns"`), без публикации порта `9099` и без монтирования `docker.sock`. `--params FILE` задаёт файл параметров. Параметры `ZABBIX_SERVER`, `ZABBIX_SERVER_ACTIVE` и `ZABBIX_HOSTNAME` читаются из `params.env`.
+Для `config` достаточно клиента Docker с плагином Compose. Флаги `--macvlan` и `--bridge` перекрывают `DOCKER_NETWORK` на один запуск, `--with-zabbix` подключает overlay `docker/docker-compose.zabbix.yml` (собирает `docker/Dockerfile.zabbix` с `curl` и монтирует `docker/zabbix-agent2-sidecar.conf` в `/etc/zabbix/zabbix_agentd.d/mosdns.conf:ro`) в том же сетевом пространстве (`network_mode: "service:mosdns"`), без публикации порта `9099` и без монтирования `docker.sock`. `--params FILE` задаёт файл параметров. Параметры `ZABBIX_SERVER`, `ZABBIX_SERVER_ACTIVE` и `ZABBIX_HOSTNAME` читаются из `params.env`.
 Предварительная проверка Docker Engine или Compose ждёт до восьми секунд. При тайм-ауте обёртка сообщает, какой компонент не ответил. Команда `up` проверяет движок до подготовки томов и запроса на применение параметров.
 
 ### bridge
@@ -186,5 +186,5 @@ docker inspect --format '{{.State.Health.Status}}' mosdns-pve
 ## Чего этот вариант не делает
 
 - Не создаёт VM, не вызывает `qm` и не меняет установщик LXC.
-- Не ставит Zabbix на хост Proxmox или DockerEngine. Для Docker доступен опциональный sidecar-контейнер `./docker/mosdns-docker.sh --with-zabbix up` (`docker/docker-compose.zabbix.yml`), который читает `127.0.0.1:9099` и сокет/файлы через `network_mode: "service:mosdns"` и read-only монтирования, не открывая порт `9099` и не монтируя `docker.sock`. При ручном мониторинге с хоста порт `9099` остаётся только на loopback контейнера (подробности в [`zabbix/README.md`](../zabbix/README.md)).
+- Не ставит Zabbix на хост Proxmox или DockerEngine. Для Docker доступен опциональный sidecar-контейнер `./docker/mosdns-docker.sh --with-zabbix up` (`docker/docker-compose.zabbix.yml` + `docker/Dockerfile.zabbix`), который читает `127.0.0.1:9099` и сокет/файлы через `network_mode: "service:mosdns"` и `:ro`-монтирование конфига и списков, не открывая порт `9099` и не монтируя `docker.sock`. При ручном мониторинге с хоста порт `9099` остаётся только на loopback контейнера (подробности в [`zabbix/README.md`](../zabbix/README.md)).
 - Не заменяет файрвол. ACL `lan-clients.txt` по-прежнему не повод открывать порт 53 в интернет.
