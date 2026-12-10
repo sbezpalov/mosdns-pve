@@ -5,6 +5,7 @@
 1. Мониторинг Zabbix Agent 2 (метрики хоста, сокет Docker, API mosdns) — **реализовано и проверено** в [`../zabbix/README.md`](../zabbix/README.md): шаблон 7.0 импортирован в живой Zabbix 8.0, метрики и активные проверки работают.
 2. Вариант развёртывания Docker через compose-файл — **реализовано и слито в main** в [`../docker/README.md`](../docker/README.md). Основной путь по-прежнему VM.
 3. Развёртывание на PVE 9.2.32 установщиком [`../installer/Install-MosdnsPve.ps1`](../installer/Install-MosdnsPve.ps1) — **выполнено** в режиме Vm (2026-12-05): шаблон и клон собраны на настоящем узле, проверки установщика и запросы из LAN прошли. Прогон режима Lxc на узле ещё не делался.
+4. Эволюция продукта **`v0.2.0`** (Waves 1–3 и пост-аудит) — **реализовано и слито в main** (2026-12-10, [`../CHANGELOG.md`](../CHANGELOG.md)): изоляция `generated/hosts-node.txt` и `generated/local-names.txt` для HA-пары Primary/Secondary, Split-Horizon (`hosts-override.txt`), произвольные записи (`local-records.txt`), `ROUTER_DNS`, `extra-allow.txt`, офлайн-трассировщик `explain` без `querylog`, джиттер cron и управление сбросом кеша, гостевой `mosdns-mcp-install` и новые инструменты MCP (`mosdns_export_profile`/`import_profile`, `apply_batch`, `explain`, `flush_cache`, `rollback`, `recover`, `update_lists`, `set_policy`), шаблон Zabbix `7.0-4` + Docker Zabbix sidecar (`docker/docker-compose.zabbix.yml`), профиль `PVE_FIREWALL`, поддержка `aarch64`, CLI `deploy-lxc.sh` / `remote-upgrade.sh`, зеркала `DLC_URLS`/`ADGUARD_URLS` + ETag, единый помощник `vm/mosdns_kit.py` и манифест `.stock-manifest.sha256`.
 
 MCP-сервер — **реализовано и слито в main**: [`../mcp/README.md`](../mcp/README.md). Принятая граница доступа не менялась. Рабочий путь по-прежнему мини-VM на Proxmox VE; порядок развёртывания — в [`../README.md`](../README.md). Блокер первого прогона на узле из [`../AGENTS.md`](../AGENTS.md) (раздел 4) закрыт развёртыванием в режиме Vm (2026-12-05).
 
@@ -69,7 +70,7 @@ MCP-сервер — **реализовано и слито в main**: [`../mcp/
 ## Необязательное развёртывание в Docker
 
 **Статус: реализовано и слито в main** в [`../docker/README.md`](../docker/README.md).
-Образ `mosdns-pve:5.3.4` (Alpine 3.25.0, mosdns v5.3.4, суммы amd64 и arm64 в `docker/mosdns-v5.3.4.sha256`).
+Образ `mosdns-pve:5.3.4` (Alpine 3.25.0, mosdns v5.3.4, суммы amd64 и arm64 в `mosdns/mosdns-release.sha256`).
 Для домашней сети этого комплекта основной путь остаётся VM: cloud-init, OpenRC, гостевой агент,
 снимки гипервизора и адрес из `params.env`. Docker — лаборатория, NAS или Linux без PVE.
 

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+Эволюция комплекта до отказоустойчивой пары DNS (Primary/Secondary), Split-Horizon, офлайн-диагностики, автоматизированной доставки MCP, обновлённого мониторинга Zabbix 7.0 (включая Docker sidecar), PVE Firewall, ARM64 и CLI для Linux/macOS.
+
 ### Добавлено
 
 - Пользовательский белый список `mosdns/extra-allow.txt` (подключён в `config.yaml`, `lib/render-user-data.sh`, `vm/upgrade-kit.sh`, `docker/Dockerfile` и `mcp/` как `extra_allow` с сохранением совместимости для конфигураций без этого файла).
@@ -273,7 +277,7 @@
   проверка вызывающего на MCP-сервере (токен и/или источник OpenClaw). OpenClaw на той же ноде PVE — unix-сокет
   или localhost без TLS; удалённый OpenClaw — TLS с самоподписанным сертификатом и закреплением. Токен по удалённому
   каналу только поверх TLS; ключ и сертификат в Git не хранятся.
-- Вариант Docker в `docker/`: образ Alpine 3.25.0 с mosdns v5.3.4 (amd64 и arm64, SHA-256 в `docker/mosdns-v5.3.4.sha256`), compose macvlan и запасной bridge, тома конфигурации, списков и кеша, параметры из `params.env`. API остаётся на `127.0.0.1:9099` и не публикуется. Описание — `docker/README.md`.
+- Вариант Docker в `docker/`: образ Alpine 3.25.0 с mosdns v5.3.4 (amd64 и arm64, SHA-256 в `mosdns/mosdns-release.sha256`), compose macvlan и запасной bridge, тома конфигурации, списков и кеша, параметры из `params.env`. API остаётся на `127.0.0.1:9099` и не публикуется. Описание — `docker/README.md`.
 - `LICENSE`: лицензия Apache License 2.0 для открытой публикации репозитория.
 - Инфраструктура публичного репозитория: `CONTRIBUTING.md`, шаблоны задач `.github/ISSUE_TEMPLATE/` (`bug_report.yml`, `feature_request.yml`, `config.yml`), `.github/dependabot.yml` (Go-модуль `mcp/` и GitHub Actions), `.github/workflows/release.yml` (выпуск архива комплекта `mosdns-pve_<ver>.tar.gz` со smoke-проверкой через `upgrade-kit.sh --dry-run`, статических сборок `mosdns-mcp` для `linux/amd64` и `linux/arm64` и файла контрольных сумм `SHA256SUMS`) и бейджи CI/Release/License в `README.md`.
 - `vm/upgrade-kit.sh` (ставится как `/usr/local/sbin/mosdns-upgrade`): безопасное in-place обновление комплекта на уже развёрнутой VM/LXC из каталога или архива `.tar.gz` (опционально с `--sha256` и проверкой путей, `--dry-run`, `--keep-config`, `--with-zabbix`), сохранением `listen` в `config.yaml` и всех пользовательских списков/токенов, пробным запуском и полным откатом; покрыто тестом `tests/upgrade-kit-test.sh`.

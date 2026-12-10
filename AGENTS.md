@@ -18,14 +18,14 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 
 ## 2. Стек
 
-- Bash — скрипты на хосте PVE (`build-template.sh`, `deploy-clone.sh`, `lib/`, `installer/remote/`) и на VM (`vm/`, `update-lists.sh`).
+- Bash — скрипты на хосте PVE (`build-template.sh`, `deploy-clone.sh`, `deploy-lxc.sh`, `remote-upgrade.sh`, `lib/`, `installer/remote/`) и на VM (`vm/`, `update-lists.sh`).
   Часть скриптов на VM и на узле PVE запускается под BusyBox `sh` / POSIX `sh` (Alpine, OpenRC): CI проверяет их и `shellcheck`, и `sh -n`.
 - PowerShell 5.1 / 7 — установщик для Windows (`installer/Install-MosdnsPve.ps1`, обязательна кодировка UTF-8 с BOM).
-- Python 3 — только стандартная библиотека для `vm/flatten-dlc.py` и базовых тестов; для проверки шаблонов и YAML (`tests/zabbix-template-test.py`, `tests/docker-test.sh`) дополнительно нужны `PyYAML` и `yamllint`.
+- Python 3 — только стандартная библиотека для `vm/mosdns_kit.py`, `vm/explain-domain.py`, `vm/prepare-cache.py`, `vm/threat-feeds.py`, `vm/flatten-dlc.py` и базовых тестов; для проверки шаблонов и YAML (`tests/zabbix-template-test.py`, `tests/docker-test.sh`) дополнительно нужны `PyYAML` и `yamllint`.
 - Go 1.25 — отдельный модуль `mcp/` (MCP-сервер, официальный `github.com/modelcontextprotocol/go-sdk`). В скрипты комплекта не входит.
 - YAML — конфигурация mosdns v5 (`config.yaml`, `mosdns/conf.d/`), шаблон cloud-init, шаблон Zabbix 7.0, compose Docker.
 - Alpine Linux (cloud-образ nocloud), cloud-init, OpenRC, Proxmox VE 8.x/9.x (`qm`, `pct`, `pvesm`).
-- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `tests/test-dns-release.sh`).
+- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `mosdns/mosdns-release.sha256` и `tests/test-dns-release.sh`).
 - GitHub Actions (`ubuntu-24.04`), pre-commit (необязательно, повторяет проверки CI).
 
 ## 3. Структура
@@ -34,6 +34,8 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 |---|---|
 | `build-template.sh` | на хосте PVE: создать шаблон VM (скачать образ Alpine, собрать user-data, `qm template`) |
 | `deploy-clone.sh` | на хосте PVE: клонировать шаблон, задать IP, шлюз, DNS и запустить |
+| `deploy-lxc.sh` | на хосте PVE (Linux): развернуть LXC-контейнер Alpine с mosdns без PowerShell |
+| `remote-upgrade.sh` | на Linux/macOS: удалённое rolling-обновление VM/LXC по SSH (`mosdns-upgrade`) |
 | `update-lists.sh` | на VM: обновление списков с проверкой и откатом (ставится как `mosdns-update-lists`) |
 | `params.env.example` | все параметры; рабочая копия `params.env` в git не попадает |
 | `config.yaml` | конфигурация mosdns v5 (цепочка обработки запроса) |
@@ -46,31 +48,30 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 | `tests/` | офлайн-тесты (shell и Python), DNS-тест с настоящим mosdns, `local-test.sh` |
 | `mcp/` | MCP-сервер для OpenClaw: модуль Go, тесты, `README.md` |
 | `zabbix/` | Zabbix Agent 2: drop-in, скрипт метрик loopback, шаблон 7.0, `README.md` |
-| `docker/` | необязательный вариант без VM: образ Alpine, compose macvlan/bridge, `README.md` |
-| `.github/` | CI (`workflows/checks.yml`) и шаблон PR |
+| `docker/` | необязательный вариант без VM: образ Alpine, compose macvlan/bridge и Zabbix sidecar (`docker-compose.zabbix.yml`, `Dockerfile.zabbix`), `README.md` |
+| `.github/` | CI (`workflows/checks.yml`), релиз (`workflows/release.yml`), `dependabot.yml` и шаблон PR |
 | `.ai/`, `.claude/`, `.cursor/`, `CLAUDE.md`, `GEMINI.md` | слой для ИИ-ассистентов, см. «Раскладка инструментов» |
 | `README.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE` | описание и развёртывание, политика безопасности, история версий, лицензия Apache-2.0 |
 
 ## 4. Статус / текущий приоритет
 
-- Версия 0.1.0 (2026-12-05), см. `CHANGELOG.md`.
-- CI (`checks.yml`): shellcheck и `sh -n`, офлайн-тесты, DNS-тест на mosdns v5.3.4. Число тестов здесь
-  не фиксируется: смотрите вывод запуска.
+- Версия **0.2.0 (2026-12-10)**, см. `CHANGELOG.md`. В `main` влиты все 3 волны эволюции (HA-пара DNS, `explain`, Split-Horizon, zero-touch MCP/Zabbix, `mosdns_kit.py`, `PVE_FIREWALL`, `aarch64`, CLI `deploy-lxc.sh`/`remote-upgrade.sh`, Docker Zabbix sidecar) и исправления пост-аудита.
+- CI (`checks.yml`): `shellcheck`, `sh -n` + `busybox sh -n`, `yamllint`, офлайн-тесты, DNS-тест на `mosdns v5.3.4`, тесты `mcp/` и `Install-MosdnsPve.ps1` (PowerShell 5.1 и 7). Число тестов здесь не фиксируется: смотрите вывод запуска.
 - Проверено в QEMU на Alpine 3.25.0: загрузка, cloud-init, SSH, mosdns, Guest Agent, ежедневное обновление списков (`README.md`).
-- Развёртывание на настоящем Proxmox VE подтверждено (2026-12-05) на двух узлах (PVE 9.2.32 и PVE 9.2.24;
+- Развёртывание на настоящем Proxmox VE подтверждено (2026-12-05, база `0.1.0`) на двух узлах (PVE 9.2.32 и PVE 9.2.24;
   предупреждение о версии не мешает установке): установщик `installer/Install-MosdnsPve.ps1` в режиме Vm собрал
   шаблон 9053 и клоны 153; проверки установщика и запросы по сети (локальная зона, PTR, блокировка, DoH, API `9099`
   только на `127.0.0.1`) прошли на обоих стендах.
-- Следующий шаг на вашем стенде: вписать адреса своих устройств в `mosdns/hosts-home.txt` на VM, перевести клиентов/DHCP
-  на адреса развёрнутых VM, при желании — проверить режим Lxc установщика.
-- MCP-сервер есть в `mcp/`, покрыт локальными тестами Go и проверен на живых гостях Alpine (2026-12-05): служба `mosdns-mcp`
+- Пока проверено только офлайн / через `--dry-run` и подставные команды (на живом стенде не гонялось): режим LXC установщика и `deploy-lxc.sh`, rolling-обновление `remote-upgrade.sh` по реальному SSH, профиль `PVE_FIREWALL`, образы `aarch64` и Docker `macvlan` / Zabbix sidecar в LAN.
+- Следующий шаг на вашем стенде: обновить существующие VM до `0.2.0` (`-Mode Upgrade` с `-TargetHost` массивом или `remote-upgrade.sh`), при необходимости — вписать адреса устройств в `mosdns/hosts-home.txt` / `hosts-override.txt` и проверить LXC / `PVE_FIREWALL` на узле.
+- MCP-сервер есть в `mcp/` (версия `0.2.0`), покрыт локальными тестами Go и проверен на живых гостях Alpine (2026-12-05, база `0.1.0`): служба `mosdns-mcp`
   (TLS + bearer-токен + ACL по ADR 0001) и подключение OpenClaw (`openclaw mcp doctor`: ok). На узле Proxmox VE как таковом
-  он не запускался — ему там и не нужно.
-- Zabbix Agent 2 проверен в бою (2026-12-05): агенты на гостевых VM (порт 10050, hostname из drop-in),
+  он не запускался — ему там и не нужно. Автоустановка `vm/install-mcp.sh` / `--with-mcp` проверена офлайн.
+- Zabbix Agent 2 проверен в бою (2026-12-05, база `0.1.0`): агенты на гостевых VM (порт 10050, hostname из drop-in),
   шаблон импортирован в живой Zabbix 8.0 (экспорт формата 7.0), мониторинг активен: `agent.ping`, `mosdns.api.up`, метрики кеша
   и активные проверки работают. Имя узла в Zabbix должно совпадать с коротким hostname агента (не FQDN), иначе активные
-  проверки не находят узел.
-- Docker Compose есть в `docker/` (образ v5.3.4, macvlan и bridge). Это не замена VM. Прогон macvlan на домашнем LAN ещё не делался.
+  проверки не находят узел. Обновление шаблона до `7.0-4` (включая `cache_servfail`, метрики `mosdns.mcp` и `REGEX DISCARD_VALUE`) проверено валидатором `tests/zabbix-template-test.py`.
+- Docker Compose есть в `docker/` (`mosdns` v5.3.4, `macvlan`, `bridge` и Zabbix sidecar `docker-compose.zabbix.yml` + `Dockerfile.zabbix`). Это не замена VM. Прогон macvlan и sidecar на домашнем LAN ещё не делался.
 
 ## 5. Как вносить изменения (агент)
 
