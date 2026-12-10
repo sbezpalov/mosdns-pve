@@ -114,6 +114,15 @@ class PrepareCacheTests(unittest.TestCase):
             MOD.prepare_cache(root, root / "config.yaml", str(binary))
             self.assertFalse(dump.exists())
 
+    def test_preserve_quoted_comment_in_update_lists_conf(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_tree(root)
+            (root / "update-lists.conf").write_text(
+                'FLUSH_CACHE_ON_LIST_UPDATE="no" # inline comment\n', encoding="utf-8"
+            )
+            self.assertTrue(MOD.should_preserve_auto_lists(root))
+
 
 if __name__ == "__main__":
     unittest.main()

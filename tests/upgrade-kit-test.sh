@@ -694,4 +694,19 @@ if grep -Fxq 'domain:newer-stock-smart.example' "$MOSDNS_DIR/allow-domains.txt";
   fail "обновился allow-domains.txt после правки оператора"
 fi
 
+# --keep-config не должен выкидывать неизменённый forward-foreign.yaml из .stock-manifest.sha256
+setup_vm
+upgrade --from "$ROOT" --no-restart
+upgrade --from "$WORK/stock-kit" --keep-config --no-restart
+grep -Fq 'conf.d/forward-foreign.yaml' "$MOSDNS_DIR/.stock-manifest.sha256" \
+  || fail "--keep-config удалил forward-foreign.yaml из .stock-manifest.sha256"
+
+# Комментарий после addr в forward-local.yaml не попадает в сгенерированный forward-router.yaml
+setup_vm
+rm -f -- "$MOSDNS_DIR/conf.d/forward-router.yaml"
+printf 'plugins:\n  - tag: forward_local\n    type: forward\n    args:\n      upstreams:\n        - tag: l1\n          addr: "77.88.8.8" # primary ru\n' > "$MOSDNS_DIR/conf.d/forward-local.yaml"
+upgrade --from "$ROOT" --no-restart
+grep -Fq 'addr: "77.88.8.8"' "$MOSDNS_DIR/conf.d/forward-router.yaml" \
+  || fail "в forward-router.yaml попал комментарий или сломался формат адреса"
+
 printf 'Проверка безопасного обновления комплекта пройдена.\n'

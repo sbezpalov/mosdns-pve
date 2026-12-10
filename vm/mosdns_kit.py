@@ -488,11 +488,18 @@ def cmd_decode_user_data(argv: list[str]) -> int:
         nonlocal path_val, perm_val, content_val, has_content
         if not path_val:
             return 0
-        if not path_val.startswith("/"):
+        if (
+            not path_val.startswith("/")
+            or path_val.startswith("//")
+            or path_val.endswith("/")
+            or "\\" in path_val
+            or "\x00" in path_val
+            or any(seg in ("", ".", "..") for seg in path_val[1:].split("/"))
+        ):
             print(f"ОШИБКА: путь user-data не абсолютный: {path_val}", file=sys.stderr)
             return 1
         parts = PurePosixPath(path_val).parts
-        if any(p == ".." for p in parts) or any(ch.isspace() for ch in path_val):
+        if len(parts) < 2 or parts[0] != "/" or any(p in ("..", ".") for p in parts) or any(ch.isspace() for ch in path_val):
             print(f"ОШИБКА: недопустимый путь user-data: {path_val}", file=sys.stderr)
             return 1
         if not re.fullmatch(r"0[0-7]{3}", perm_val):
@@ -501,8 +508,12 @@ def cmd_decode_user_data(argv: list[str]) -> int:
         if not has_content:
             print(f"ОШИБКА: отсутствует content для {path_val}", file=sys.stderr)
             return 1
-        rel_parts = [p for p in parts if p != "/"]
-        out_path = dest_root.joinpath(*rel_parts)
+        rel_parts = parts[1:]
+        resolved_root = dest_root.resolve()
+        out_path = resolved_root.joinpath(*rel_parts).resolve()
+        if resolved_root not in out_path.parents:
+            print(f"ОШИБКА: недопустимый путь user-data: {path_val}", file=sys.stderr)
+            return 1
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if content_val:
             try:

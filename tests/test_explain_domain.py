@@ -121,7 +121,9 @@ class ExplainDomainTests(unittest.TestCase):
         self.assertEqual(txt["verdict"], "LOCAL_RECORD")
         self.assertEqual(MOD.explain(self.dir, "dns.home.arpa")["matched"]["answers"], ["10.10.10.54"])
         self.assertEqual(MOD.explain(self.dir, "wb.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NODATA")
+        self.assertEqual(MOD.explain(self.dir, "wb.home.arpa", qtype="TXT")["verdict"], "LOCAL_NODATA")
         self.assertEqual(MOD.explain(self.dir, "missing.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NXDOMAIN")
+        self.assertEqual(MOD.explain(self.dir, "1.55.16.172.in-addr.arpa", qtype="TXT")["verdict"], "PRIVATE_PTR")
 
     def test_ru_foreign_and_resp_ip_notes(self):
         ru = MOD.explain(self.dir, "mail.ya.ru", resp_ip="10.0.0.1")

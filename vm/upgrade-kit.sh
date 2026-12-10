@@ -28,6 +28,7 @@ else
 fi
 # shellcheck source=vm/common.sh
 . "$_common_lib"
+export MOSDNS_LIB="$_common_lib"
 
 from=
 sha256_want=
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
     --with-zabbix) with_zabbix=1; shift ;;
     --with-mcp) with_mcp=1; shift ;;
     --no-restart) restart=0; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) die "неизвестный аргумент: $1" ;;
   esac
 done
@@ -273,6 +274,7 @@ for req in \
   "$SRC/mosdns/lists/threat-ips.txt"; do
   [ -f "$req" ] && [ ! -L "$req" ] && [ -r "$req" ] || die "в источнике отсутствует обязательный файл: $req"
 done
+export MOSDNS_KIT_HELPER="$SRC/vm/mosdns_kit.py"
 cache_helper="$SRC/vm/prepare-cache.py"
 if { [ ! -f "$cache_helper" ] || [ -L "$cache_helper" ] || [ ! -r "$cache_helper" ]; } &&
   grep -Fq -e '/usr/local/lib/mosdns/prepare-cache.py' -e 'command_args="openrc-run"' "$SRC/vm/openrc-mosdns"; then
@@ -506,7 +508,7 @@ add_plan missing 0644 "$SRC/mosdns/conf.d/forward-local.yaml" "$MOSDNS_DIR/conf.
 router_seed=$SRC/mosdns/conf.d/forward-router.yaml
 if [ ! -e "$MOSDNS_DIR/conf.d/forward-router.yaml" ] && [ ! -L "$MOSDNS_DIR/conf.d/forward-router.yaml" ] &&
   [ -r "$MOSDNS_DIR/conf.d/forward-local.yaml" ]; then
-  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); gsub(/[\042\047\r]/, ""); print $1; exit }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
+  first_local=$(awk '/^[[:space:]]*addr:[[:space:]]*/ { sub(/^[[:space:]]*addr:[[:space:]]*/, ""); sub(/[[:space:]]*(#.*)?$/, ""); gsub(/[\042\047\r]/, ""); if ($0 != "" && $0 !~ /[[:space:]]/) { print; exit } }' "$MOSDNS_DIR/conf.d/forward-local.yaml" || true)
   if [ -n "$first_local" ]; then
     router_seed=$WORK/forward-router.yaml
     cat > "$router_seed" <<YAML
@@ -517,7 +519,7 @@ plugins:
     args:
       upstreams:
         - tag: router_1
-          addr: $first_local
+          addr: "$first_local"
 YAML
   fi
 fi
@@ -525,17 +527,21 @@ add_plan missing 0644 "$router_seed" "$MOSDNS_DIR/conf.d/forward-router.yaml" et
 stock_manifest=$MOSDNS_DIR/.stock-manifest.sha256
 foreign_config="$MOSDNS_DIR/conf.d/forward-foreign.yaml"
 foreign_policy=missing
+foreign_is_stock=0
 # Обновляем только точные копии прежних шаблонов (по .stock-manifest или историческим SHA-256).
-if [ "$keep_config" -eq 0 ] && [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ]; then
+if [ -f "$foreign_config" ] && [ ! -L "$foreign_config" ]; then
   if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
     python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" conf.d/forward-foreign.yaml; then
-    foreign_policy=always
+    foreign_is_stock=1
   elif foreign_sha=$(sha256sum 2>/dev/null < "$foreign_config"); then
     case "${foreign_sha%% *}" in
       43b201a1a914562e6efce6c35040bcb8515d61b3d50f53aff663f77082c5beef|\
       9c2bceb89f564bcd57aa04387658a1e4fdcc20890f76b30c75a723950a33535f|\
-      98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc) foreign_policy=always ;;
+      98a2ddf8e0ab724d114a5ea0b3d23ee9a52cd1eb7d3d939238b1818aeec7dcdc) foreign_is_stock=1 ;;
     esac
+  fi
+  if [ "$keep_config" -eq 0 ] && [ "$foreign_is_stock" -eq 1 ]; then
+    foreign_policy=always
   fi
 fi
 add_plan "$foreign_policy" 0644 "$SRC/mosdns/conf.d/forward-foreign.yaml" "$foreign_config" etc
@@ -543,6 +549,7 @@ add_plan missing 0644 "$SRC/mosdns/conf.d/aaaa-policy.yaml"  "$MOSDNS_DIR/conf.d
 
 allow_policy=missing
 if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+  [ -f "$MOSDNS_DIR/allow-domains.txt" ] && [ ! -L "$MOSDNS_DIR/allow-domains.txt" ] &&
   python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" allow-domains.txt; then
   allow_policy=always
 fi
@@ -566,15 +573,20 @@ stock_rels=
 if [ "$keep_config" -eq 0 ]; then
   cp "$STAGED_CONFIG" "$stock_stage_dir/config.yaml"
   stock_rels="$stock_rels config.yaml"
-elif [ -f "$stock_manifest" ] && python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" config.yaml; then
+elif [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
+  [ -f "$MOSDNS_DIR/config.yaml" ] && [ ! -L "$MOSDNS_DIR/config.yaml" ] &&
+  python3 -B "$SRC/vm/mosdns_kit.py" stock-manifest match "$stock_manifest" "$MOSDNS_DIR" config.yaml; then
   cp "$MOSDNS_DIR/config.yaml" "$stock_stage_dir/config.yaml"
   stock_rels="$stock_rels config.yaml"
 fi
-if [ "$foreign_policy" = always ] || [ ! -e "$foreign_config" ]; then
+if [ "$foreign_policy" = always ] || { [ ! -e "$foreign_config" ] && [ ! -L "$foreign_config" ]; }; then
   cp "$SRC/mosdns/conf.d/forward-foreign.yaml" "$stock_stage_dir/conf.d/forward-foreign.yaml"
   stock_rels="$stock_rels conf.d/forward-foreign.yaml"
+elif [ "$foreign_is_stock" -eq 1 ]; then
+  cp "$foreign_config" "$stock_stage_dir/conf.d/forward-foreign.yaml"
+  stock_rels="$stock_rels conf.d/forward-foreign.yaml"
 fi
-if [ "$allow_policy" = always ] || [ ! -e "$MOSDNS_DIR/allow-domains.txt" ]; then
+if [ "$allow_policy" = always ] || { [ ! -e "$MOSDNS_DIR/allow-domains.txt" ] && [ ! -L "$MOSDNS_DIR/allow-domains.txt" ]; }; then
   cp "$SRC/mosdns/allow-domains.txt" "$stock_stage_dir/allow-domains.txt"
   stock_rels="$stock_rels allow-domains.txt"
 fi

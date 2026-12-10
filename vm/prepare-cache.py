@@ -37,8 +37,11 @@ def should_preserve_auto_lists(config_dir: Path) -> bool:
         if key.strip() != "FLUSH_CACHE_ON_LIST_UPDATE":
             continue
         val = raw_val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
+        if len(val) >= 2 and val[0] in ("'", '"'):
+            quote = val[0]
+            end = val.find(quote, 1)
+            if end != -1 and (end == len(val) - 1 or val[end + 1 :].lstrip().startswith("#")):
+                val = val[1:end]
         elif "#" in val:
             val = val.split("#", 1)[0].strip()
         value = val.strip().lower()
@@ -250,5 +253,5 @@ if __name__ == "__main__":
         cfg_file = Path(pos_args[1]) if len(pos_args) >= 2 else None
         mosdns_bin = pos_args[2] if len(pos_args) >= 3 else "/usr/local/bin/mosdns"
         prepare_cache(cfg_dir, cfg_file, mosdns_bin, preserve_auto_lists=flag_preserve)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         raise SystemExit(f"Не удалось подготовить сохранённый DNS-кэш: {error}") from None

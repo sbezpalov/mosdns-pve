@@ -354,6 +354,7 @@ fetch_base() { # SOURCE URL OUT
       return 1
     fi
     cp -f "$fb_body_cache" "$3" || return 1
+    base_remaining=$((base_remaining - received))
     return 0
   fi
   if ! received=$(download_size "$3" "$base_remaining"); then
@@ -391,6 +392,7 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
       fi
       log "$mirror вернуло некорректный список"
     fi
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$raw_geoip" || return 1
     base_remaining=$available
   done
@@ -412,6 +414,7 @@ fetch_dlc() { # fetch_dlc URL...
       fi
       log "$label вернуло некорректный архив"
     fi
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$WORK/dlc.tgz"
     base_remaining=$available
   done
@@ -433,6 +436,7 @@ fetch_adguard() { # fetch_adguard URL...
       fi
       log "$label вернуло пустой или некорректный список"
     fi
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$WORK/adguard.txt"
     base_remaining=$available
   done
@@ -624,7 +628,7 @@ fetch_extra_ads_all() {
   for u in $EXTRA_ADS_URLS; do
     ad_index=$((ad_index + 1))
     fetch_base "дополнительного списка №$ad_index" "$u" "$WORK/extra-ad.txt" || return 1
-    python3 -B -X utf8 "$KIT_HELPER" parse-adguard "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt"
+    python3 -B -X utf8 "$KIT_HELPER" parse-adguard "$WORK/extra-ad.txt" >> "$WORK/ads-extra.txt" || return 1
     rm -f -- "$WORK/extra-ad.txt"
   done
 }
@@ -652,6 +656,16 @@ if [ "$base_failed" -eq 0 ]; then
     base_failed=1
   else
     sort -u "$WORK/geoip4.txt" "$WORK/geoip6.txt" > "$WORK/geoip-ru.txt"
+  fi
+fi
+
+if [ "$base_failed" -eq 0 ]; then
+  n_ru=$(count "$WORK/ru-domains.txt")
+  n_ads=$(count "$WORK/ads-domains.txt")
+  n_geo=$(count "$WORK/geoip-ru.txt")
+  if [ "$n_ru" -lt "$MIN_RU_DOMAINS" ] || [ "$n_ads" -lt "$MIN_ADS_DOMAINS" ] || [ "$n_geo" -lt "$MIN_GEOIP_RANGES" ]; then
+    log "ПРЕДУПРЕЖДЕНИЕ: скачанные базовые списки меньше порога (ru=$n_ru/$MIN_RU_DOMAINS, ads=$n_ads/$MIN_ADS_DOMAINS, geoip=$n_geo/$MIN_GEOIP_RANGES)"
+    base_failed=1
   fi
 fi
 

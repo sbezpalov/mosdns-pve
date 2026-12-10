@@ -128,8 +128,6 @@ def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
                     ips.append(str(ip))
                 elif qtype == "AAAA" and ip.version == 6:
                     ips.append(str(ip))
-                elif qtype not in ("A", "AAAA"):
-                    ips.append(str(ip))
             if ips:
                 return {"file": rel, "line": lineno, "rule": parts[0], "answers": ips}
             return {"file": rel, "line": lineno, "rule": parts[0], "answers": []}
@@ -226,7 +224,7 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
     if ptr_ip is not None:
         m_ptr_net = find_ip_match(config_dir, ["ptr-nets.txt"], ptr_ip)
         if m_ptr_net:
-            m_ptr = find_arbitrary_match(config_dir, ["generated/ptr-home.txt"], qname, "PTR")
+            m_ptr = find_arbitrary_match(config_dir, ["generated/ptr-home.txt"], qname, qtype)
             if m_ptr:
                 result.update(verdict="LOCAL_PTR", route="ptr_local", rcode="NOERROR", matched=m_ptr)
                 result["notes"].append(f"Сеть PTR совпала с {m_ptr_net['file']}:{m_ptr_net['line']} ({m_ptr_net['rule']})")
@@ -239,10 +237,11 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
             result["notes"].append("Локальной PTR-записи нет в generated/ptr-home.txt")
             return result
 
-        m_ad = find_domain_match(config_dir, ["ad-zones.txt"], qname)
-        if m_ad:
-            result.update(verdict="AD_PTR", route="forward_ad", rcode="UPSTREAM", matched=m_ad)
-            return result
+        if qtype == "PTR":
+            m_ad = find_domain_match(config_dir, ["ad-zones.txt"], qname)
+            if m_ad:
+                result.update(verdict="AD_PTR", route="forward_ad", rcode="UPSTREAM", matched=m_ad)
+                return result
 
         m_priv = find_ip_match(config_dir, ["private-nets.txt"], ptr_ip)
         if m_priv:

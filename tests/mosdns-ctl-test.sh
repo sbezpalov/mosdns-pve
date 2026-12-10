@@ -397,12 +397,13 @@ SH
     cp "$ROOT/vm/common.sh" "$prep/lib/common.sh"
     cp "$ROOT/vm/mosdns_kit.py" "$prep/lib/mosdns_kit.py"
     printf '\n# v2 marker\n' >> "$prep/lib/common.sh"
+    printf '\n# v2 marker\n' >> "$prep/lib/mosdns_kit.py"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/start-mosdns.py"
     printf '#!/usr/bin/env python3\n# v2 marker\n' > "$prep/lib/prepare-cache.py"
 
     local snap="$prep/sbin/.mosdns-upgrade.pending"
     mkdir -p "$snap"
-    printf '5\n' > "$snap/count"
+    printf '6\n' > "$snap/count"
     printf '%s' "$prep/sbin/mosdns-ctl" > "$snap/path-1"
     cp "$ROOT/vm/mosdns-ctl.sh" "$snap/orig-1"
     if [ "$kind" = legacy ]; then
@@ -418,6 +419,9 @@ SH
     printf '#!/usr/bin/env python3\n# v1 marker\n' > "$snap/orig-4"
     printf '%s' "$prep/etc/config.yaml" > "$snap/path-5"
     cp "$ROOT/config.yaml" "$snap/orig-5"
+    printf '%s' "$prep/lib/mosdns_kit.py" > "$snap/path-6"
+    cp "$ROOT/vm/mosdns_kit.py" "$snap/orig-6"
+    printf '\n# v1 marker\n' >> "$snap/orig-6"
   }
 
   setup_prep_kit modern
@@ -426,6 +430,7 @@ SH
     MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
   grep -Fq '# v1 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc опубликовал неподтверждённый v2 mosdns-ctl"
   grep -Fq '# v1 marker' "$prep/run/common.sh" || fail "prepare_openrc опубликовал неподтверждённый v2 common.sh"
+  grep -Fq '# v1 marker' "$prep/run/mosdns_kit.py" || fail "prepare_openrc опубликовал неподтверждённый v2 mosdns_kit.py"
   grep -Fq '# v1 marker' "$prep/run/start-mosdns.py" || fail "prepare_openrc опубликовал неподтверждённый v2 start-mosdns.py"
   grep -Fq '# v1 marker' "$prep/run/prepare-cache.py" || fail "prepare_openrc опубликовал неподтверждённый v2 prepare-cache.py"
 
@@ -434,6 +439,7 @@ SH
     MOSDNS_LIB_DIR="$prep/lib" MOSDNS_PENDING_ROOT="$prep/sbin" OPENRC_RUNTIME="$prep/run" \
     MOSDNS_LIB="$prep/lib/common.sh" sh "$prep/sbin/mosdns-ctl" openrc-prepare
   grep -Fq '# v2 marker' "$prep/run/mosdns-ctl" || fail "prepare_openrc не сохранил запасной запускатель для старого комплекта"
+  grep -Fq '# v2 marker' "$prep/run/mosdns_kit.py" || fail "prepare_openrc не сохранил запасной mosdns_kit.py для старого комплекта"
 )
 
 # hold_lock в start-mosdns.py не убивает здоровый mosdns, если ready_file не удалось создать
@@ -553,6 +559,10 @@ SH
   done
   grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$qdir/confd" || fail "querylog --for не выключил журнал"
   [ "$(cat "$qdir/sleep.log")" = 300 ] || fail "ожидалась пауза 300 с для --for 5"
+  if PATH="$qdir/bin:$WORK/bin:$PATH" MOSDNS_DIR="$qdir/etc" MOSDNS_CONF_D="$qdir/confd" \
+    RESTART_CMD=true sh "$ROOT/vm/mosdns-ctl.sh" querylog on --for 01 >/dev/null 2>&1; then
+    fail "querylog --for 01 должен отвергаться"
+  fi
 
   # periodic-mosdns-update-lists: джиттер отключён (0) и детерминированный ненулевой
   cron_bin=$WORK/cron-bin

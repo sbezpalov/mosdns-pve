@@ -78,15 +78,33 @@ case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен бы�
 [ "$version" = latest ] || printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$' \
   || die "версия должна быть latest или vX.Y.Z"
 
-case ",$MCP_ACL," in
-  *,0.0.0.0/0,*|*,::/0,*) die "MOSDNS_MCP_ACL не должен содержать 0.0.0.0/0 или ::/0" ;;
-esac
+need_cmd python3 sha256sum uname mktemp cp mv chmod mkdir
+
+MCP_ACL=$(python3 -B - "$MCP_LISTEN" "$MCP_ACL" <<'PY'
+import ipaddress, re, sys
+listen, acl_raw = sys.argv[1], sys.argv[2]
+if not re.fullmatch(r"[A-Za-z0-9._:/\[\]-]+", listen):
+    sys.exit(f"некорректный адрес --listen: {listen}")
+items = [part.strip() for part in acl_raw.split(",")]
+if not items or any(not part for part in items):
+    sys.exit("MOSDNS_MCP_ACL не должен быть пустым или содержать пустые элементы")
+normalized = []
+for part in items:
+    try:
+        net = ipaddress.ip_network(part, strict=False)
+    except ValueError:
+        sys.exit(f"некорректный CIDR в MOSDNS_MCP_ACL: {part}")
+    if net.prefixlen == 0:
+        sys.exit("MOSDNS_MCP_ACL не должен содержать маску /0 (0.0.0.0/0 или ::/0)")
+    normalized.append(str(net))
+print(",".join(normalized))
+PY
+) || die "некорректные параметры --listen или --acl"
+
 if [ -n "$sha256_want" ]; then
   printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' || die "ожидается SHA-256 из 64 шестнадцатеричных цифр"
   sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
 fi
-
-need_cmd python3 sha256sum uname mktemp cp mv chmod mkdir
 
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
@@ -103,7 +121,8 @@ trap 'exit 143' TERM
 tar_path=
 if [ -n "$archive" ]; then
   [ -f "$archive" ] && [ ! -L "$archive" ] || die "некорректный архив: $archive"
-  tar_path=$archive
+  tar_path=$work/archive.tar.gz
+  cp -- "$archive" "$tar_path" || die "не удалось скопировать архив: $archive"
 else
   need_cmd curl jq
   download() {
@@ -115,12 +134,14 @@ else
       || die "не удалось получить список релизов $REPO"
     jq -e '[.[] | select(.prerelease == false and .draft == false)][0]' \
       "$work/releases.json" > "$rel_json" || die "в $REPO не найден стабильный релиз"
+    tag=$(jq -er 'select(.prerelease == false and .draft == false) | .tag_name' "$rel_json") \
+      || die "релиз не является стабильным или не содержит tag_name"
   else
     download 60 "$API/repos/$REPO/releases/tags/$version" "$rel_json" \
       || die "не удалось получить релиз $version"
+    tag=$(jq -er 'select(.draft == false) | .tag_name' "$rel_json") \
+      || die "релиз является черновиком или не содержит tag_name"
   fi
-  tag=$(jq -er 'select(.prerelease == false and .draft == false) | .tag_name' "$rel_json") \
-    || die "релиз не является стабильным или не содержит tag_name"
   [ "$version" = latest ] || [ "$version" = "$tag" ] || die "получен релиз $tag вместо $version"
   ver=${tag#v}
   asset="mosdns-mcp_${ver}_linux_${arch}.tar.gz"
@@ -230,7 +251,8 @@ log "проверен бинарник: $(printf '%s' "$ver_out" | head -n 1)"
 
 bin_dir=$(dirname -- "$MCP_BIN")
 (umask 022; mkdir -p -- "$bin_dir" "$MCP_LOG_DIR" "$MCP_ETC_DIR")
-chmod 0750 "$MCP_ETC_DIR" "$MCP_LOG_DIR"
+chmod 0755 "$MCP_ETC_DIR"
+chmod 0750 "$MCP_LOG_DIR"
 stage_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.XXXXXX")
 cp -f "$pkg_bin" "$stage_bin" && chmod 0755 "$stage_bin" && mv -fT "$stage_bin" "$MCP_BIN"
 
@@ -271,7 +293,13 @@ if [ "$want_tls" -eq 1 ] && is_non_loopback "$MCP_LISTEN"; then
   tls_dir=$MCP_ETC_DIR/tls
   (umask 022; mkdir -p -- "$tls_dir")
   chmod 0755 "$tls_dir"
-  if [ ! -f "$cert_file" ] && [ ! -f "$key_file" ]; then
+  if [ -L "$cert_file" ] || [ -L "$key_file" ]; then
+    die "TLS сертификат или ключ не должен быть симлинком: $tls_dir"
+  fi
+  if { [ -e "$cert_file" ] && [ ! -e "$key_file" ]; } || { [ ! -e "$cert_file" ] && [ -e "$key_file" ]; }; then
+    die "неполное состояние TLS (есть только сертификат или только ключ): $tls_dir"
+  fi
+  if [ ! -e "$cert_file" ] && [ ! -e "$key_file" ]; then
     [ -r "$MCP_GEN_CERT" ] || die "нет скрипта генерации сертификата: $MCP_GEN_CERT"
     need_cmd openssl
     fqdn=$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf 'mosdns')
@@ -288,30 +316,51 @@ if [ "$want_tls" -eq 1 ] && is_non_loopback "$MCP_LISTEN"; then
     fi
     chmod 0644 "$cert_file"
     chmod 0600 "$key_file"
+  elif [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; then
+    die "TLS сертификат и ключ должны быть обычными файлами: $tls_dir"
   fi
-  if [ -f "$cert_file" ]; then
-    use_tls=1
-    fp=$("$MCP_BIN" fingerprint "$cert_file" 2>/dev/null || openssl x509 -in "$cert_file" -noout -fingerprint -sha256)
-    log "TLS сертификат MCP ($cert_file): $fp"
+  use_tls=1
+  if ! fp=$("$MCP_BIN" fingerprint "$cert_file" 2>/dev/null); then
+    need_cmd openssl
+    fp=$(openssl x509 -in "$cert_file" -noout -fingerprint -sha256)
   fi
+  log "TLS сертификат MCP ($cert_file): $fp"
 fi
 
+check_conf_val() {
+  python3 -B - "$1" "$2" <<'PY' || die "недопустимый символ в значении $1"
+import sys
+val = sys.argv[2]
+if any(c in val for c in ("'", "\n", "\r", "\x00")):
+    sys.exit(1)
+PY
+}
+
 if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
+  check_conf_val MOSDNS_MCP_LISTEN "$MCP_LISTEN"
+  check_conf_val MOSDNS_MCP_ACL "$MCP_ACL"
+  check_conf_val MOSDNS_MCP_TOKEN_FILE "$token_file"
+  check_conf_val MOSDNS_MCP_CONFIG_DIR "$MCP_CONFIG_DIR"
+  check_conf_val MOSDNS_MCP_CTL "$MCP_CTL"
+  if [ "$use_tls" -eq 1 ]; then
+    check_conf_val MOSDNS_MCP_TLS_CERT "$cert_file"
+    check_conf_val MOSDNS_MCP_TLS_KEY "$key_file"
+  fi
   (umask 022; mkdir -p -- "$(dirname -- "$MCP_CONFD")")
   conf_tmp=$(mktemp "$(dirname -- "$MCP_CONFD")/.mosdns-mcp-conf.XXXXXX")
   {
     printf '%s\n' "# Сгенерировано mosdns-mcp-install. Секреты хранятся в $MCP_ETC_DIR (0600)."
-    printf '%s\n' "export MOSDNS_MCP_TRANSPORT=http"
-    printf 'export MOSDNS_MCP_LISTEN=%s\n' "$MCP_LISTEN"
-    printf 'export MOSDNS_MCP_ACL=%s\n' "$MCP_ACL"
-    printf 'export MOSDNS_MCP_TOKEN_FILE=%s\n' "$token_file"
+    printf '%s\n' "export MOSDNS_MCP_TRANSPORT='http'"
+    printf "export MOSDNS_MCP_LISTEN='%s'\n" "$MCP_LISTEN"
+    printf "export MOSDNS_MCP_ACL='%s'\n" "$MCP_ACL"
+    printf "export MOSDNS_MCP_TOKEN_FILE='%s'\n" "$token_file"
     if [ "$use_tls" -eq 1 ]; then
-      printf 'export MOSDNS_MCP_TLS_CERT=%s\n' "$cert_file"
-      printf 'export MOSDNS_MCP_TLS_KEY=%s\n' "$key_file"
+      printf "export MOSDNS_MCP_TLS_CERT='%s'\n" "$cert_file"
+      printf "export MOSDNS_MCP_TLS_KEY='%s'\n" "$key_file"
     fi
-    printf 'export MOSDNS_MCP_CONFIG_DIR=%s\n' "$MCP_CONFIG_DIR"
-    printf 'export MOSDNS_MCP_CTL=%s\n' "$MCP_CTL"
-    printf '%s\n' "export MOSDNS_MCP_API_URL=http://127.0.0.1:9099"
+    printf "export MOSDNS_MCP_CONFIG_DIR='%s'\n" "$MCP_CONFIG_DIR"
+    printf "export MOSDNS_MCP_CTL='%s'\n" "$MCP_CTL"
+    printf '%s\n' "export MOSDNS_MCP_API_URL='http://127.0.0.1:9099'"
   } > "$conf_tmp"
   chmod 0600 "$conf_tmp"
   mv -fT "$conf_tmp" "$MCP_CONFD"

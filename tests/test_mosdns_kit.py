@@ -155,6 +155,23 @@ class MosdnsKitTests(unittest.TestCase):
             self.assertEqual((dest / "etc" / "mosdns" / "a.txt").read_bytes(), b"abc\n")
             self.assertEqual(manifest.read_text(encoding="utf-8"), "0644 /etc/mosdns/a.txt\n")
 
+    def test_decode_user_data_rejects_traversal_and_double_slash(self) -> None:
+        for bad_path in ("//tmp/pwn", "/etc/../escape", "/etc/sub\\file", "/etc/."):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ud = root / "user-data"
+                dest = root / "dest"
+                manifest = root / "manifest.txt"
+                ud.write_text(
+                    "write_files:\n"
+                    f"  - path: {bad_path}\n"
+                    "    permissions: '0644'\n"
+                    "    content: YWJjCg==\n",
+                    encoding="utf-8",
+                )
+                rc = mosdns_kit.main(["decode-user-data", str(ud), str(dest), str(manifest)])
+                self.assertEqual(rc, 1, msg=f"path should be rejected: {bad_path}")
+
     def test_stock_manifest_write_and_match(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

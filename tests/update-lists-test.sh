@@ -775,4 +775,29 @@ grep -Fxq 'domain:ti-during-outage.example' "$MOSDNS_DIR/lists/threat-domains.tx
 cmp -s "$WORK/last-update-before" "$MOSDNS_DIR/lists/.last-update" \
   || { printf 'отметка .last-update обновилась при сбое базовых списков\n' >&2; exit 1; }
 
+# 304 ETag-ответ должен учитывать размер кэшированного тела в бюджете BASE_MAX_BYTES
+dlc_bytes=$(wc -c < "$WORK/dlc.tgz")
+ad_bytes=$(wc -c < "$WORK/adguard-rules")
+if BASE_MAX_BYTES=$((dlc_bytes + ad_bytes)) ADGUARD_URLS="$WORK/adguard-rules" USE_ETAG=yes ETAG_WANT='"tag1"' \
+  updater > "$WORK/etag-budget.log" 2>&1; then
+  printf 'ожидался отказ при нехватке бюджета BASE_MAX_BYTES с учётом 304 ETag\n' >&2
+  exit 1
+fi
+
+# Скачанный базовый список меньше MIN_RU_DOMAINS активирует fallback для настроенного TI-фида
+printf 'domain:ru1.example\ndomain:ru2.example\ndomain:ru3.example\ndomain:ru4.example\ndomain:ru5.example\n' > "$MOSDNS_DIR/lists/ru-domains.txt"
+printf 'ti-during-short-base.example\n' > "$WORK/ti-outage.txt"
+if MIN_RU_DOMAINS=3 THREAT_DOMAIN_URLS='https://fixture/ti-outage.txt' \
+  THREAT_HELPER="$ROOT/vm/threat-feeds.py" \
+  THREAT_INCO_CA="$ROOT/vm/inco-enterprise-ca.pem" \
+  THREAT_SYSTEM_CA="$WORK/sys-ca.pem" \
+  THREAT_CURL_OPTS='-fsS' updater > "$WORK/short-base.log" 2>&1; then
+  printf 'усечённый базовый список не должен считаться успешным обновлением базы\n' >&2
+  exit 1
+fi
+grep -Fxq 'domain:ru5.example' "$MOSDNS_DIR/lists/ru-domains.txt" \
+  || { printf 'действующий ru-domains.txt не сохранился при fallback\n' >&2; exit 1; }
+grep -Fxq 'domain:ti-during-short-base.example' "$MOSDNS_DIR/lists/threat-domains.txt" \
+  || { printf 'TI-фид не обновился при базовом списке меньше MIN_RU_DOMAINS\n' >&2; exit 1; }
+
 printf 'Проверка замены и отката списков пройдена.\n'

@@ -257,6 +257,11 @@ prepare_openrc() (
   cp "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/fallback/"
   chmod 0700 "$stage/fallback/mosdns-ctl"
   chmod 0600 "$stage/fallback/common.sh" "$stage/fallback/start-mosdns.py"
+  if [ -r "$MOSDNS_LIB_DIR/mosdns_kit.py" ]; then
+    cp "$MOSDNS_LIB_DIR/mosdns_kit.py" "$stage/fallback/"
+    chmod 0600 "$stage/fallback/mosdns_kit.py"
+    export MOSDNS_KIT_HELPER="$stage/fallback/mosdns_kit.py"
+  fi
   if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
     cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/fallback/"
     chmod 0600 "$stage/fallback/prepare-cache.py"
@@ -275,6 +280,10 @@ prepare_openrc() (
       "$MOSDNS_LIB_DIR/start-mosdns.py" "$stage/active/"
     chmod 0700 "$stage/active/mosdns-ctl"
     chmod 0600 "$stage/active/common.sh" "$stage/active/start-mosdns.py"
+    if [ -r "$MOSDNS_LIB_DIR/mosdns_kit.py" ]; then
+      cp "$MOSDNS_LIB_DIR/mosdns_kit.py" "$stage/active/"
+      chmod 0600 "$stage/active/mosdns_kit.py"
+    fi
     if [ -r "$MOSDNS_LIB_DIR/prepare-cache.py" ]; then
       cp "$MOSDNS_LIB_DIR/prepare-cache.py" "$stage/active/"
       chmod 0600 "$stage/active/prepare-cache.py"
@@ -284,6 +293,11 @@ prepare_openrc() (
   for file in mosdns-ctl common.sh start-mosdns.py; do
     mv -fT "$source_dir/$file" "$openrc_runtime/$file"
   done
+  if [ -f "$source_dir/mosdns_kit.py" ]; then
+    mv -fT "$source_dir/mosdns_kit.py" "$openrc_runtime/mosdns_kit.py"
+  else
+    rm -f -- "$openrc_runtime/mosdns_kit.py"
+  fi
   if [ -f "$source_dir/prepare-cache.py" ]; then
     mv -fT "$source_dir/prepare-cache.py" "$openrc_runtime/prepare-cache.py"
   else
@@ -451,7 +465,7 @@ case "$cmd" in
           [ "$#" -eq 3 ] && [ "${2:-}" = --for ] || usage
           auto_off_mins=$3
           case "$auto_off_mins" in
-            ''|*[!0-9]*|0) die "значение --for должно быть целым числом минут 1..1440" ;;
+            ''|0*|*[!0-9]*) die "значение --for должно быть целым числом минут 1..1440" ;;
           esac
           [ "$auto_off_mins" -le 1440 ] || die "значение --for не должно превышать 1440 минут"
         fi
@@ -465,6 +479,7 @@ case "$cmd" in
     if [ -n "$auto_off_mins" ]; then
       self_script=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
       (
+        trap '' HUP
         sleep "$((auto_off_mins * 60))"
         exec sh "$self_script" querylog off
       ) </dev/null >/dev/null 2>&1 3>&- 5>&- 6>&- 7>&- 8>&- 9>&- &

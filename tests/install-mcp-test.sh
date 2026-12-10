@@ -85,6 +85,12 @@ fi
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 0.0.0.0/0 > "$WORK/badacl.log" 2>&1; then
   fail "принят открытый ACL 0.0.0.0/0"
 fi
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 10.0.0.0/0 > "$WORK/badacl0.log" 2>&1; then
+  fail "принят ACL 10.0.0.0/0 с маской /0"
+fi
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --listen '127.0.0.1:8765;id' > "$WORK/badlisten.log" 2>&1; then
+  fail "принят небезопасный --listen"
+fi
 
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
@@ -96,7 +102,7 @@ if grep -Fq "$token_val" "$WORK/loop.log"; then
   fail "токен попал в лог установщика"
 fi
 [ ! -e "$MOSDNS_MCP_ETC_DIR/tls/cert.pem" ] || fail "для loopback не должен создаваться TLS сертификат"
-grep -Fxq 'export MOSDNS_MCP_LISTEN=127.0.0.1:8765' "$MOSDNS_MCP_CONFD" || fail "не прописан LISTEN в confd"
+grep -Fxq "export MOSDNS_MCP_LISTEN='127.0.0.1:8765'" "$MOSDNS_MCP_CONFD" || fail "не прописан LISTEN в confd"
 if ! grep -Fxq 'rc-update' "$RC_LOG" || ! grep -Fxq 'rc-service' "$RC_LOG"; then
   fail "OpenRC не запущен"
 fi
@@ -114,7 +120,14 @@ sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
 [ -f "$MOSDNS_MCP_ETC_DIR/tls/cert.pem" ] && [ -f "$MOSDNS_MCP_ETC_DIR/tls/key.pem" ] \
   || fail "не сгенерирован TLS для не-loopback адреса"
 grep -Fq 'SHA256 Fingerprint=AA:BB:CC:DD' "$WORK/tls.log" || fail "не выведен отпечаток TLS сертификата"
-grep -Fq "export MOSDNS_MCP_TLS_CERT=$MOSDNS_MCP_ETC_DIR/tls/cert.pem" "$MOSDNS_MCP_CONFD" \
+grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDNS_MCP_CONFD" \
   || fail "TLS не прописан в confd"
+
+# 5. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
+rm -f -- "$MOSDNS_MCP_ETC_DIR/tls/key.pem"
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  --listen 10.10.10.53:8765 --acl 10.10.10.0/24 > "$WORK/half-tls.log" 2>&1; then
+  fail "допущено неполное состояние TLS (cert без key)"
+fi
 
 printf 'Проверка mosdns-mcp-install пройдена.\n'
