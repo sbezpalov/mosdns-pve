@@ -359,6 +359,9 @@ curl -s http://127.0.0.1:9099/metrics | head
 приоритет над файлом. При создании VM укажите профиль для **клона** даже при
 сборке шаблона с тем же флагом. Клон получает собственный cloud-init.
 
+В [установщике Windows](installer/README.md#filter-profile) для `Vm` и `Lxc`
+выберите `security-only` в диалоге или добавьте `-FilterProfile security-only`.
+
 Для проверки плана с заранее настроенным `params.env` выберите команду для VM или LXC.
 
 ```sh

@@ -8,6 +8,9 @@
   Режим Lxc: шаблон Alpine через pveam, контейнер через pct, файлы из lib/render-user-data.sh.
   Режим Upgrade: безопасное обновление комплекта на уже развёрнутой VM/LXC по SSH через mosdns-upgrade с проверкой SHA-256 и откатом.
   Пароль узла запрашивается через Read-Host -AsSecureString и никуда не записывается.
+.PARAMETER FilterProfile
+  Для новой VM или LXC укажите default (штатные настройки) или security-only
+  (HaGeZi TIF Mini и Spamhaus DROP IPv4/IPv6 без автоматической блокировки рекламы).
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -57,7 +60,8 @@ param(
   [switch]$RemoteDryRun,
   [switch]$CleanRemoteStaging,
   [switch]$Force,
-  [switch]$DryRun
+  [switch]$DryRun,
+  [string]$FilterProfile
 )
 
 Set-StrictMode -Version 3.0
@@ -230,6 +234,7 @@ function Read-ExampleDefault {
     ROUTER_DNS           = ''
     PTR_NETS             = '10.10.10.0/24'
     BLOCK_AAAA           = 'no'
+    FILTER_PROFILE       = 'default'
     ENABLE_LAN_ZONE      = 'no'
     HOSTS_FILE           = ''
     ALPINE_BRANCH        = 'latest-stable'
@@ -407,6 +412,9 @@ function Resolve-InstallerSetting {
   $modeValue = Resolve-ModeName $modeValue
 
   if ($modeValue -eq 'Upgrade') {
+    if ($script:Bound.ContainsKey('FilterProfile')) {
+      throw 'Параметр -FilterProfile доступен только для Vm и Lxc. Upgrade сохраняет update-lists.conf на госте.'
+    }
     if (($DryRun -or $WhatIfPreference) -and $RemoteDryRun) {
       throw 'Укажите либо -DryRun (локальный план без SSH), либо -RemoteDryRun (проверка на VM/LXC по SSH).'
     }
@@ -550,6 +558,10 @@ function Resolve-InstallerSetting {
   $cidrValue = Resolve-Setting -Name '-Cidr' -Label 'Маска CIDR' -Current $(if ($script:Bound.ContainsKey('Cidr')) { $Cidr } else { [string]$defaults['VM_CIDR'] }) -Required -WasBound:$script:Bound.ContainsKey('Cidr')
   $gwValue = Resolve-Setting -Name '-Gateway' -Label 'Шлюз' -Current $(if ($script:Bound.ContainsKey('Gateway')) { $Gateway } else { [string]$defaults['GATEWAY'] }) -Required -WasBound:$script:Bound.ContainsKey('Gateway')
   $dnsValue = Resolve-Setting -Name '-LocalDns' -Label 'Локальные DNS через пробел' -Current $(if ($script:Bound.ContainsKey('LocalDns')) { $LocalDns } else { [string]$defaults['LOCAL_DNS'] }) -Required -WasBound:$script:Bound.ContainsKey('LocalDns')
+  $profileValue = Resolve-Setting -Name '-FilterProfile' -Label 'Фильтрация (default — штатная, security-only — фиды угроз без антирекламы)' -Current $(if ($script:Bound.ContainsKey('FilterProfile')) { $FilterProfile } else { [string]$defaults['FILTER_PROFILE'] }) -Required -WasBound:$script:Bound.ContainsKey('FilterProfile')
+  if ($profileValue -cnotin @('default', 'security-only')) {
+    throw 'Для -FilterProfile или FILTER_PROFILE укажите default или security-only.'
+  }
   $hostnameValue = Resolve-Setting -Name '-Hostname' -Label 'Имя узла VM' -Current $(if ($script:Bound.ContainsKey('Hostname')) { $Hostname } else { [string]$defaults['VM_HOSTNAME'] }) -Required -WasBound:$script:Bound.ContainsKey('Hostname')
   $ptrNetsValue = Resolve-Setting -Name '-PtrNets' -Label 'PTR-сети через пробел' -Current $(if ($script:Bound.ContainsKey('PtrNets')) { $PtrNets } else { [string]$defaults['PTR_NETS'] }) -Required -WasBound:$script:Bound.ContainsKey('PtrNets')
   $pubValue = Resolve-Setting -Name '-VmPublicKey' -Label 'Путь к публичному SSH-ключу для VM' -Current $VmPublicKey -Required -WasBound:$script:Bound.ContainsKey('VmPublicKey')
@@ -724,6 +736,7 @@ function Resolve-InstallerSetting {
     Cidr          = $cidrValue
     Gateway       = $gwValue
     LocalDns      = $dnsValue
+    FilterProfile = $profileValue
     RouterDns     = [string]$defaults['ROUTER_DNS']
     PublicKey     = $pubValue
     ParentNic     = $parentValue
@@ -827,6 +840,7 @@ function Show-Plan {
   Write-InstallerLine "Режим $($cfg['Mode']), узел $($cfg['PveHost']):$($cfg['Port']), логин $($cfg['User']), вход: $auth."
   Write-InstallerLine "Идентификатор $($cfg['Vmid']), адрес $($cfg['Ip'])/$($cfg['Cidr']), шлюз $($cfg['Gateway'])."
   Write-InstallerLine "Сеть: $net. Команды комплекта: $commands."
+  Write-InstallerLine "FILTER_PROFILE=$($cfg['FilterProfile'])"
   Add-Check -Name 'Режим' -Value $cfg['Mode'] -Status 'ПЛАН'
   Add-Check -Name $idLabel -Value $cfg['Vmid'] -Status 'ПЛАН'
   Add-Check -Name 'IP' -Value $cfg['Ip'] -Status 'ПЛАН'
@@ -1314,6 +1328,7 @@ function Write-ParamsFile {
     (Format-EnvLine 'ROUTER_DNS' $cfg['RouterDns']),
     (Format-EnvLine 'PTR_NETS' $cfg['PtrNets']),
     (Format-EnvLine 'BLOCK_AAAA' $cfg['BlockAaaa']),
+    (Format-EnvLine 'FILTER_PROFILE' $cfg['FilterProfile']),
     (Format-EnvLine 'ENABLE_LAN_ZONE' $cfg['EnableLan']),
     (Format-EnvLine 'HOSTS_FILE' $cfg['HostsFile']),
     (Format-EnvLine 'ALPINE_BRANCH' $cfg['AlpineBranch']),
@@ -1732,6 +1747,7 @@ function Invoke-LxcProvision {
     LOCAL_DNS            = $cfg['LocalDns']
     ROUTER_DNS           = $cfg['RouterDns']
     BLOCK_AAAA           = $cfg['BlockAaaa']
+    FILTER_PROFILE       = $cfg['FilterProfile']
     ENABLE_LAN_ZONE      = $cfg['EnableLan']
     HOSTS_FILE           = $cfg['HostsFile']
     PVE_FIREWALL             = $cfg['PveFirewall']

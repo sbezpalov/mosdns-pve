@@ -29,6 +29,7 @@ try {
 
   $paramsFile = Join-Path $fixture 'custom.params.env'
   Set-Content -LiteralPath $paramsFile -Value @(
+    'FILTER_PROFILE=security-only',
     'PVE_FIREWALL=yes',
     'PVE_FIREWALL_DNS_CIDRS="10.20.0.0/24"',
     'PVE_FIREWALL_ADMIN_CIDRS="10.20.0.10/32"',
@@ -51,6 +52,44 @@ try {
   foreach ($settings in $cases) {
     & $installer -DryRun @settings
     if ($LASTEXITCODE -ne 0) { throw "Installer dry run $($settings.Mode) exited with status $LASTEXITCODE" }
+  }
+
+  $vm = @{ Mode = 'Vm'; PveHost = '10.0.0.2'; Vmid = 153; TemplateVmid = 9053; VmPublicKey = $publicKey; DryRun = $true }
+  $lxc = @{ Mode = 'Lxc'; PveHost = '10.0.0.2'; Vmid = 154; VmPublicKey = $publicKey; DryRun = $true }
+  $plan = & $installer @vm 6>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $plan -notmatch 'FILTER_PROFILE=default') { throw 'Wrong default profile' }
+  $plan = & $installer @vm -FilterProfile security-only 6>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $plan -notmatch 'FILTER_PROFILE=security-only') { throw 'Missing VM security profile' }
+  $plan = & $installer @lxc -ParamsFile $paramsFile 6>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $plan -notmatch 'FILTER_PROFILE=security-only') { throw 'Missing LXC security profile' }
+  $plan = & $installer @lxc -ParamsFile $paramsFile -FilterProfile default 6>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $plan -notmatch 'FILTER_PROFILE=default') { throw 'Profile override ignored' }
+  & $installer @vm -FilterProfile 'unknown'
+  if ($LASTEXITCODE -ne 1) { throw 'Invalid -FilterProfile accepted' }
+  $badProfile = Join-Path $fixture 'bad-profile.env'
+  Set-Content -LiteralPath $badProfile -Value 'FILTER_PROFILE=unknown' -Encoding Ascii
+  & $installer @lxc -ParamsFile $badProfile
+  if ($LASTEXITCODE -ne 1) { throw 'Invalid FILTER_PROFILE accepted' }
+  & $installer -Mode Upgrade -DryRun -TargetHost 10.10.10.53 -FilterProfile security-only
+  if ($LASTEXITCODE -ne 1) { throw 'Upgrade silently accepted -FilterProfile' }
+
+  & {
+    foreach ($name in @('Get-KitRelativePath', 'Format-EnvLine', 'Write-ParamsFile')) {
+      $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+      }, $false)
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $script:RepoRoot = $repo
+    $script:RemoteFinal = '/tmp/installer-fixture'
+    if ('mosdns/update-lists.security-only.conf' -notin (Get-KitRelativePath)) { throw 'Profile missing from upload' }
+    foreach ($kind in 'Vm', 'Lxc') {
+      $script:Cfg = @{ Mode = $kind; FilterProfile = 'security-only' }
+      $generated = Join-Path $fixture "$kind.params"
+      Write-ParamsFile $generated
+      if ('FILTER_PROFILE=security-only' -notin (Get-Content -LiteralPath $generated)) { throw "Missing $kind profile in staged parameters" }
+    }
   }
 
   $badHash = '0' * 64
