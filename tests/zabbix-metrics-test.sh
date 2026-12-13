@@ -177,6 +177,11 @@ out=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" up)
 [ "$out" = 1 ] || fail "up отклонил ряд с меткой, числом в экспоненциальной форме и временем"
 lld=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" lld)
 [ "$lld" = '{"data":[]}' ] || fail "LLD без корректных метрик upstream должен быть пуст"
+printf '  mosdns_forward_query_total{ upstream = "local_1",\ttag = "forward_local" } 1\n' > "$WORK/metrics.prom"
+printf '%s\n' 'mosdns_forward_query_total{tag="bad tag",upstream="local_2"} 1' >> "$WORK/metrics.prom"
+lld=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" lld)
+[ "$lld" = '{"data":[{"{#TAG}":"forward_local","{#UPSTREAM}":"local_1"}]}' ] ||
+  fail "LLD неверно обработал пробелы между метками или внутри значения: $lld"
 cp "$FIXTURE" "$WORK/metrics.prom"
 
 rport=$(cat "$WORK/redir_port")

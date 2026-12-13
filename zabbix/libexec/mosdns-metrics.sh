@@ -148,13 +148,13 @@ cmd_metrics() {
 cmd_lld() {
   require_metrics || return 1
   PAIRS=$(mktemp)
-  mosdns_samples | while IFS= read -r line || [ -n "$line" ]; do
+  mosdns_samples | while read -r line || [ -n "$line" ]; do
     case $line in
       mosdns_forward_query_total\{*) ;;
       *) continue ;;
     esac
-    tag=$(printf '%s\n' "$line" | sed -n 's/.*[{,]tag="\([^"]*\)".*/\1/p')
-    upstream=$(printf '%s\n' "$line" | sed -n 's/.*[{,]upstream="\([^"]*\)".*/\1/p')
+    tag=$(printf '%s\n' "$line" | sed -n 's/.*[{,][[:blank:]]*tag[[:blank:]]*=[[:blank:]]*"\([^"]*\)".*/\1/p')
+    upstream=$(printf '%s\n' "$line" | sed -n 's/.*[{,][[:blank:]]*upstream[[:blank:]]*=[[:blank:]]*"\([^"]*\)".*/\1/p')
     if [ -z "$tag" ] || [ -z "$upstream" ]; then
       continue
     fi

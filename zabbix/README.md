@@ -31,6 +31,7 @@ API mosdns. Скрипт `libexec/mosdns-metrics.sh` читает только `
 Мастер-элемент `mosdns.metrics` отдаёт сырой текст. Зависимые элементы шаблона разбирают его
 препроцессингом Prometheus. Низкоуровневое обнаружение `mosdns.metrics.lld` строит пары
 меток `tag` и `upstream` по рядам `mosdns_forward_query_total`.
+Допускаются отступы перед именем метрики и пробелы или табуляция вокруг разделителей меток. В самих значениях разрешены латинские буквы, цифры, точка, дефис и подчёркивание.
 
 Имена рядов сверены с исходниками тега [v5.3.4](https://github.com/IrineSistiana/mosdns/tree/v5.3.4)
 (`plugin/executable/cache`, `forward`, `metrics_collector`; общий префикс регистратора `mosdns_`):

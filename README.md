@@ -501,7 +501,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/gen-self-signed-cert-test.sh` | Генерацию самоподписанного сертификата MCP |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации, конфликты пробного порта и восстановление прежних файлов |
 | `bash tests/upgrade-kit-test.sh` | Обновление комплекта на VM (`mosdns-upgrade`), сохранение пользовательских конфигов и откат при сбоях |
-| `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
+| `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD с пробелами между метками, редирект, флаг user-data |
 | `bash tests/zabbix-install-test.sh` | Установку и настройку Zabbix Agent 2 |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика, включая тип хранилища LXC, очистку временных ресурсов и проверку метрик mosdns |
