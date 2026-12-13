@@ -91,6 +91,11 @@ case "$url" in
       exit 22
     fi
     if [ -n "$dump_hdr" ]; then
+      if [ "$url" = "$DLC_URL" ] && [ -n "${DLC_FORCE_304:-}" ]; then
+        printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$DLC_FORCE_304" > "$dump_hdr"
+        : > "$out"
+        exit 0
+      fi
       if [ -n "${ETAG_WANT:-}" ] && [ "$if_none_match" = "$ETAG_WANT" ]; then
         printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$ETAG_WANT" > "$dump_hdr"
         : > "$out"
@@ -213,6 +218,37 @@ unchanged() {
     grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
 }
 
+dlc_cache_key() {
+  printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
+
+check_unexpected_304() {
+  local MOSDNS_DIR="$WORK/unexpected-304" RESTART_STATE="$WORK/unexpected-304-restarts"
+  local cache="$WORK/unexpected-304/lists/.etag-cache" key
+  export MOSDNS_DIR RESTART_STATE
+  prepare
+  mkdir "$cache"
+  key=$(dlc_cache_key)
+  cp "$DLC_URL" "$cache/$key.body"
+  if USE_ETAG=yes DLC_FORCE_304='"v1"' updater > "$WORK/no-tag.log" 2>&1; then
+    printf 'Принят HTTP 304 без условного запроса.\n' >&2
+    exit 1
+  fi
+  grep -Fq 'неподтверждённый ответ HTTP 304' "$WORK/no-tag.log"
+  unchanged
+  printf '"v1"\n' > "$cache/$key.etag"
+  if USE_ETAG=yes DLC_FORCE_304='"v2"' updater > "$WORK/different-tag.log" 2>&1; then
+    printf 'Принят HTTP 304 с чужой меткой.\n' >&2
+    exit 1
+  fi
+  grep -Fq 'неподтверждённый ответ HTTP 304' "$WORK/different-tag.log"
+  unchanged
+  [ ! -e "$MOSDNS_DIR/lists/.last-update" ]
+  USE_ETAG=yes DLC_FORCE_304='W/"v1"' updater
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+}
+check_unexpected_304
+
 check_etag_publication() {
   local MOSDNS_DIR="$WORK/etag-config" RESTART_STATE="$WORK/etag-restarts"
   local cache="$WORK/etag-config/lists/.etag-cache" stage="$WORK/etag-config/lists/.prev.pending/metadata/etag-cache"
@@ -220,7 +256,7 @@ check_etag_publication() {
   export MOSDNS_DIR RESTART_STATE
   prepare
   mkdir -p "$cache"
-  key=$(printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  key=$(dlc_cache_key)
   for scenario in body etag interrupted complete; do
     mkdir -p "$stage"
     printf 'old\n' > "$cache/$key.body"
@@ -254,7 +290,7 @@ check_short_dlc_mirror() {
   grep -Fxq 'domain:other.example' "$MOSDNS_DIR/lists/ru-domains.txt"
   grep -Fxq 'domain:full-ads.example' "$MOSDNS_DIR/lists/ads-domains.txt"
   [ "$(cat "$RESTART_STATE")" = 1 ]
-  key=$(printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  key=$(dlc_cache_key)
   [ ! -e "$MOSDNS_DIR/lists/.etag-cache/$key.etag" ]
 }
 check_short_dlc_mirror

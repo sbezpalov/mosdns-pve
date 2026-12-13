@@ -264,7 +264,7 @@ METADATA="$WORK/metadata"
 mkdir -p "$METADATA/threat-cache" "$METADATA/etag-cache"
 
 etag_key() {
-  printf '%s' "$1" | python3 -B -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  printf '%s' "$1" | python3 -B -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
 etag_http_status() {
@@ -280,7 +280,7 @@ try:
                     code = parts[1]
 except OSError:
     pass
-print(code)
+sys.stdout.write(code)
 PY
 }
 
@@ -299,7 +299,7 @@ try:
 except OSError:
     pass
 if "\n" not in val and "\r" not in val and val:
-    print(val)
+    sys.stdout.write(val)
 PY
 }
 
@@ -358,7 +358,15 @@ fetch_base() { # SOURCE URL OUT
     log "ошибка загрузки $1 (curl $curl_status, остаток бюджета $base_remaining байт)"
     return 1
   }
-  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ] && [ "$(etag_http_status "$fb_hdr")" = 304 ] && [ -n "$fb_body_cache" ] && [ -f "$fb_body_cache" ]; then
+  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ] && [ "$(etag_http_status "$fb_hdr")" = 304 ]; then
+    response_tag=$(etag_header_value "$fb_hdr") || return 1
+    # If-None-Match допускает слабое сравнение. Без условного запроса
+    # оставшееся на диске тело нельзя считать подтверждённым.
+    if [ -z "$fb_etag" ] || [ ! -f "$fb_body_cache" ] || [ -L "$fb_body_cache" ] ||
+      { [ -n "$response_tag" ] && [ "${response_tag#W/}" != "${fb_etag#W/}" ]; }; then
+      log "неподтверждённый ответ HTTP 304 для $1"
+      return 1
+    fi
     if ! received=$(download_size "$fb_body_cache" "$base_remaining"); then
       log "кэшированный ETag для $1 превышает остаток бюджета ($base_remaining байт)"
       return 1
