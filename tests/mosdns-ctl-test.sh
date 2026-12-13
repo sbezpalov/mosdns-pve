@@ -122,6 +122,20 @@ if FAIL_DIG_NAME=wb.home.arpa ctl test > "$WORK/check-queries" 2>&1; then
 fi
 grep -Fq 'doubleclick.net A' "$WORK/check-queries" || fail "ctl test прервал остальные запросы"
 
+# Неверный тип файла не должен приводить к потере локальных записей.
+for bad in hosts-home.txt generated/hosts-node.txt local-records.txt generated/local-names.txt; do
+  broken="$WORK/broken-$bad"
+  mkdir -p "$broken/generated"
+  cp "$MOSDNS_DIR/hosts-home.txt" "$broken/hosts-home.txt"
+  cp "$ptr" "$broken/generated/ptr-home.txt"
+  if [ -f "$broken/$bad" ]; then mv "$broken/$bad" "$broken/old"; fi
+  mkdir "$broken/$bad"
+  if MOSDNS_DIR="$broken" ctl gen-ptr >/dev/null 2>&1; then
+    fail "gen-ptr принял каталог $bad"
+  fi
+  cmp "$WORK/expected-ptr" "$broken/generated/ptr-home.txt"
+done
+
 # Формат снимка MCP совпадает с тем, который читает OpenRC при старте.
 mkdir -p "$pending" "$MOSDNS_DIR/.mcp-backup/last-good.v1"
 printf '%s' "$MOSDNS_DIR/hosts-home.txt" > "$pending/path-1"

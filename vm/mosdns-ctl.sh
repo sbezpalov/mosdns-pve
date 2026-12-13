@@ -39,7 +39,12 @@ gen_ptr() (
   local_records="$MOSDNS_DIR/local-records.txt"
   out="$MOSDNS_DIR/generated/ptr-home.txt"
   names_out="$MOSDNS_DIR/generated/local-names.txt"
-  [ -r "$hosts" ] || die "нет файла $hosts"
+  [ -f "$hosts" ] && [ -r "$hosts" ] || die "нет доступного файла $hosts"
+  for path in "$node_hosts" "$local_records" "$out" "$names_out"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      [ -f "$path" ] || die "ожидался обычный файл $path"
+    fi
+  done
   (umask 022; mkdir -p -- "$MOSDNS_DIR/generated") || die "не удалось создать каталог PTR"
   if [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; then
     if ! printf '# Узловые имена экземпляра (создаётся cloud-init или Docker).\n' > "$node_hosts" || ! chmod 0644 "$node_hosts"; then
