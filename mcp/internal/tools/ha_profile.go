@@ -262,15 +262,10 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		}
 		nextHosts := strings.Join(hLines, "\n") + "\n"
 		changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)})
-		var nodePtr *string
-		if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
-			nextNode := store.SwitchLANMarkers(string(nodeRaw), lanActive)
-			nodePtr = &nextNode
-			changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
-		} else if !errors.Is(nodeErr, os.ErrNotExist) {
-			return nil, nodeErr
+		changes, err = s.appendHostDerived(changes, &lanActive, nextHosts)
+		if err != nil {
+			return nil, err
 		}
-		changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
 
 		// 3. PTR-сети.
 		ptrText := "# Сети для локальных PTR.\n"

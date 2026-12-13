@@ -142,26 +142,47 @@ func (s *Service) ShowHosts(context.Context) (HostView, error) {
 	}, nil
 }
 
-// hostDerivedChanges собирает generated/ptr-home.txt и generated/local-names.txt по hosts и local-records.txt.
-func (s *Service) hostDerivedChanges(nodeOverride *string, hostsHome string) []runtime.Change {
-	var nodeText string
-	if nodeOverride != nil {
-		nodeText = *nodeOverride
-	} else if raw, err := s.read(generatedHostsNode); err == nil {
-		nodeText = string(raw)
+func (s *Service) optionalHostSource(rel string) (string, bool, error) {
+	path := filepath.Join(s.Dir, rel)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
 	}
-	var arbText string
-	if raw, err := s.read("local-records.txt"); err == nil {
-		arbText = string(raw)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", rel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%s: ожидался обычный файл", rel)
+	}
+	data, err := s.read(rel)
+	return string(data), err == nil, err
+}
+
+// appendHostDerived добавляет PTR и локальные имена только после чтения всех источников.
+func (s *Service) appendHostDerived(changes []runtime.Change, switchLAN *bool, hostsHome string) ([]runtime.Change, error) {
+	nodeText, exists, err := s.optionalHostSource(generatedHostsNode)
+	if err != nil {
+		return nil, err
+	}
+	if exists && switchLAN != nil {
+		nodeText = store.SwitchLANMarkers(nodeText, *switchLAN)
+		changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nodeText)})
+	}
+	arbText, _, err := s.optionalHostSource("local-records.txt")
+	if err != nil {
+		return nil, err
 	}
 	combinedHosts := hostsHome
 	if nodeText != "" {
 		combinedHosts = nodeText + "\n" + hostsHome
 	}
-	return []runtime.Change{
-		{Rel: generatedPTR, Data: []byte(store.GeneratePTR(combinedHosts))},
-		{Rel: generatedLocalNames, Data: []byte(store.GenerateLocalNames(nodeText, hostsHome, arbText))},
-	}
+	return append(changes,
+		runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(combinedHosts))},
+		runtime.Change{Rel: generatedLocalNames, Data: []byte(store.GenerateLocalNames(nodeText, hostsHome, arbText))},
+	), nil
 }
 
 // SetHost меняет соответствие имя→IPv4/IPv6 и пересобирает текст PTR и список имён.
@@ -195,8 +216,7 @@ func (s *Service) SetHost(ctx context.Context, action, name, ip string, dryRun, 
 			return nil, err
 		}
 		changes := []runtime.Change{{Rel: "hosts-home.txt", Data: []byte(next)}}
-		changes = append(changes, s.hostDerivedChanges(nil, next)...)
-		return changes, nil
+		return s.appendHostDerived(changes, nil, next)
 	})
 }
 
@@ -990,7 +1010,10 @@ func (s *Service) ApplyBatch(ctx context.Context, spec BatchSpec, dryRun, confir
 				}
 			}
 			changes = append(changes, runtime.Change{Rel: "hosts-home.txt", Data: []byte(cur)})
-			changes = append(changes, s.hostDerivedChanges(nil, cur)...)
+			changes, err = s.appendHostDerived(changes, nil, cur)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		if len(spec.Rules) > 0 {
@@ -1099,15 +1122,7 @@ func (s *Service) SetPolicy(ctx context.Context, aaaa, lan string, dryRun, confi
 				runtime.Change{Rel: "local-zones.txt", Data: []byte(nextZones)},
 				runtime.Change{Rel: "hosts-home.txt", Data: []byte(nextHosts)},
 			)
-			var nodePtr *string
-			if nodeRaw, nodeErr := s.read(generatedHostsNode); nodeErr == nil {
-				nextNode := store.SwitchLANMarkers(string(nodeRaw), enable)
-				nodePtr = &nextNode
-				changes = append(changes, runtime.Change{Rel: generatedHostsNode, Data: []byte(nextNode)})
-			} else if !errors.Is(nodeErr, os.ErrNotExist) {
-				return nil, nodeErr
-			}
-			changes = append(changes, s.hostDerivedChanges(nodePtr, nextHosts)...)
+			return s.appendHostDerived(changes, &enable, nextHosts)
 		}
 		return changes, nil
 	})
