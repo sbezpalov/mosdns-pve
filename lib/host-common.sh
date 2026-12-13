@@ -78,6 +78,7 @@ load_params() {
     [ROUTER_DNS]=""
     [PTR_NETS]=10.10.10.0/24
     [BLOCK_AAAA]=no
+    [FILTER_PROFILE]=default
     [ENABLE_LAN_ZONE]=no
     [HOSTS_FILE]=""
     [ALPINE_BRANCH]=latest-stable
@@ -150,6 +151,7 @@ validate_params() {
     [[ $VLAN_TAG =~ ^[0-9]+$ ]] && [ "$VLAN_TAG" -ge 1 ] && [ "$VLAN_TAG" -le 4094 ] || fail "VLAN_TAG='$VLAN_TAG' должен быть 1..4094 или пустым"
   fi
   case "$BLOCK_AAAA" in yes|no) ;; *) fail "BLOCK_AAAA должен быть yes или no" ;; esac
+  case "$FILTER_PROFILE" in default|security-only) ;; *) fail "FILTER_PROFILE должен быть default или security-only" ;; esac
   case "$ENABLE_LAN_ZONE" in yes|no) ;; *) fail "ENABLE_LAN_ZONE должен быть yes или no" ;; esac
   case "$INSTALL_ZABBIX_AGENT" in yes|no) ;; *) fail "INSTALL_ZABBIX_AGENT должен быть yes или no" ;; esac
   validate_zabbix_servers ZABBIX_SERVER "$ZABBIX_SERVER"
@@ -302,7 +304,7 @@ render_vm_user_data() {
   VM_HOSTNAME="$VM_HOSTNAME" VM_IP="$VM_IP" GATEWAY="$GATEWAY" SSH_PUBKEY_FILE="$SSH_PUBKEY_FILE" \
     VM_NAMESERVER="$VM_NAMESERVER" SEARCH_DOMAIN="$SEARCH_DOMAIN" \
     MOSDNS_VERSION="$MOSDNS_VERSION" LOCAL_DNS="$LOCAL_DNS" ROUTER_DNS="$ROUTER_DNS" PTR_NETS="$PTR_NETS" \
-    BLOCK_AAAA="$BLOCK_AAAA" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" HOSTS_FILE="$HOSTS_FILE" \
+    BLOCK_AAAA="$BLOCK_AAAA" FILTER_PROFILE="$FILTER_PROFILE" ENABLE_LAN_ZONE="$ENABLE_LAN_ZONE" HOSTS_FILE="$HOSTS_FILE" \
     INSTALL_ZABBIX_AGENT="$INSTALL_ZABBIX_AGENT" ZABBIX_SERVER="$ZABBIX_SERVER" \
     ZABBIX_SERVER_ACTIVE="$ZABBIX_SERVER_ACTIVE" ZABBIX_HOSTNAME="$ZABBIX_HOSTNAME" \
     INSTALL_MCP="$INSTALL_MCP" MCP_VERSION="$MCP_VERSION" MCP_LISTEN="$MCP_LISTEN" MCP_ACL="$MCP_ACL" \
@@ -364,6 +366,7 @@ parse_common_flag() {
     --local-dns) LOCAL_DNS=$2 ;;
     --router-dns) ROUTER_DNS=$2 ;;
     --block-aaaa) BLOCK_AAAA=$2 ;;
+    --filter-profile) FILTER_PROFILE=$2 ;;
     --lan-zone) ENABLE_LAN_ZONE=$2 ;;
     --hosts-file) HOSTS_FILE=$2 ;;
     --install-zabbix-agent) INSTALL_ZABBIX_AGENT=$2 ;;

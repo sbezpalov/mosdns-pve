@@ -17,6 +17,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; OUT=$2; shift 2 ;;
     --params) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; PARAMS_FILE=$2; shift 2 ;;
+    --filter-profile) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; FILTER_PROFILE=$2; shift 2 ;;
     --hostname) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; VM_HOSTNAME=$2; shift 2 ;;
     --ip) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; VM_IP=$2; shift 2 ;;
     --gw) [ $# -ge 2 ] || fail "флагу $1 нужно значение"; GATEWAY=$2; shift 2 ;;
@@ -162,9 +163,19 @@ add_file "$STAGE/ptr-nets.txt" /etc/mosdns/ptr-nets.txt 0644
 for f in allow-domains ads-exceptions bogus-ips extra-allow extra-block extra-ru force-block hosts-override lan-clients local-records private-nets ad-zones; do
   add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
 done
-add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644
+update_conf=$ROOT/mosdns/update-lists.conf
+ads_list=$ROOT/mosdns/lists/ads-domains.txt
+if [ "$FILTER_PROFILE" = security-only ]; then
+  update_conf=$ROOT/mosdns/update-lists.security-only.conf
+  # До первой удачной загрузки списков статус тоже должен отражать выбранный режим.
+  ads_list=$STAGE/ads-domains.txt
+  printf '# ADS_FILTER=off\n' > "$ads_list"
+fi
+add_file "$update_conf" /etc/mosdns/update-lists.conf 0644
 for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
-  add_file "$ROOT/mosdns/lists/$f.txt" "/etc/mosdns/lists/$f.txt" 0644
+  src_list=$ROOT/mosdns/lists/$f.txt
+  if [ "$f" = ads-domains ]; then src_list=$ads_list; fi
+  add_file "$src_list" "/etc/mosdns/lists/$f.txt" 0644
 done
 add_file "$ROOT/vm/common.sh" /usr/local/lib/mosdns/common.sh 0644
 add_file "$ROOT/vm/mosdns_kit.py" /usr/local/lib/mosdns/mosdns_kit.py 0644

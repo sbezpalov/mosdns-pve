@@ -20,6 +20,7 @@ MOSDNS_VERSION=v5.1.2
 LOCAL_DNS="192.0.2.1 tcp://192.0.2.2"
 PTR_NETS="192.0.2.0/24 198.51.100.0/24"
 BLOCK_AAAA=yes
+FILTER_PROFILE=security-only
 ENABLE_LAN_ZONE=yes
 VLAN_TAG=20
 VM_NAMESERVER=192.0.2.53
@@ -144,6 +145,10 @@ dry_run() {
     || fail "dry-run вызвал PVE или изменил файлы"
 }
 dry_run "$ROOT/build-template.sh"
+if deploy --dry-run --filter-profile ../security-only 2>"$WORK/profile.err"; then
+  fail "принят неизвестный профиль фильтрации"
+fi
+grep -Fq FILTER_PROFILE "$WORK/profile.err" || fail "не указана причина отказа профиля"
 dry_run "$ROOT/deploy-clone.sh" --vmid 153 --start
 grep -Fq '[dry-run] qm start 153' "$WORK/preview" || fail "не показан запуск VM"
 
@@ -278,9 +283,14 @@ extract /etc/init.d/mosdns | cmp "$ROOT/vm/openrc-mosdns" - \
   || fail "в cloud-init нет актуальной службы OpenRC"
 grep -Eq '^wb\.lan[[:space:]]' <<< "$(extract /etc/mosdns/hosts-home.txt)" || fail "не включена зона .lan из --params"
 
+extract /etc/mosdns/update-lists.conf | cmp "$ROOT/mosdns/update-lists.security-only.conf" - \
+  || fail "потерян FILTER_PROFILE из --params"
+extract /etc/mosdns/lists/ads-domains.txt | grep -Fxq '# ADS_FILTER=off' || fail "нет маркера отключения рекламы"
 printf 'custom.home.arpa 198.51.100.7' > "$WORK/custom-hosts"
 deploy --mosdns-version v5.3.4 --block-aaaa no --local-dns 203.0.113.1 --hosts-file "$WORK/custom-hosts" \
-  --bridge vmbr2 --vlan '' --nameserver 203.0.113.53 --ip 192.0.2.53
+  --bridge vmbr2 --vlan '' --nameserver 203.0.113.53 --ip 192.0.2.53 --filter-profile default
+extract /etc/mosdns/update-lists.conf | cmp "$ROOT/mosdns/update-lists.conf" - || fail "флаг профиля не переопределил --params"
+extract /etc/mosdns/lists/ads-domains.txt | cmp "$ROOT/mosdns/lists/ads-domains.txt" - || fail "утечка настроек security-only"
 grep -Eq -- '--net0 virtio=02:00:00:00:00:53,firewall=1,mtu=1450,bridge=vmbr2$' "$MOCK_PVE_CALLS" \
   || fail "флаги моста и пустого VLAN не применены"
 grep -Fq '"v5.3.4"' "$snippet" || fail "флаг версии не переопределил --params"
@@ -533,14 +543,14 @@ roundtrip_out=$(
     eval "$(sed -n "/^write_env_kv()/,/^}/p" "$1/deploy-lxc.sh")"
     source "$1/lib/host-common.sh"
     tmp_env=$2/lxc-roundtrip.env
-    {
-      write_env_kv LOCAL_DNS "77.88.8.8 77.88.8.1"
-      write_env_kv ROUTER_DNS ""
-    } > "$tmp_env"
-    unset LOCAL_DNS ROUTER_DNS
-    load_params "$tmp_env"
-    printf "LOCAL=%s|ROUTER=%s\n" "$LOCAL_DNS" "$ROUTER_DNS"
+    LOCAL_DNS="192.0.2.1 192.0.2.2"
+    ROUTER_DNS=""
+    FILTER_PROFILE=security-only
+    eval "$(sed -n -E "/^  write_env_kv (LOCAL_DNS|ROUTER_DNS|FILTER_PROFILE) /p" "$1/deploy-lxc.sh")" > "$tmp_env"
+    unset LOCAL_DNS ROUTER_DNS FILTER_PROFILE
+    PARAMS_FILE="$tmp_env" load_params
+    printf "LOCAL=%s|ROUTER=%s|PROFILE=%s\n" "$LOCAL_DNS" "$ROUTER_DNS" "$FILTER_PROFILE"
   ' _ "$ROOT" "$WORK"
 )
-[ "$roundtrip_out" = "LOCAL=77.88.8.8 77.88.8.1|ROUTER=" ] || fail "сломан round-trip write_env_kv -> load_params: $roundtrip_out"
+[ "$roundtrip_out" = "LOCAL=192.0.2.1 192.0.2.2|ROUTER=|PROFILE=security-only" ] || fail "сломан round-trip write_env_kv -> load_params: $roundtrip_out"
 printf 'Проверка cloud-init пройдена.\n'

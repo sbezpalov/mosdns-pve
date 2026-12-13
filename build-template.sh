@@ -14,7 +14,7 @@
 #   --params FILE --vmid N --storage S --snippet-storage S --bridge B --vlan N
 #   --ip A.B.C.D --cidr N --gw A.B.C.D --hostname NAME --nameserver A.B.C.D
 #   --ssh-key-file ПУТЬ_К_ПУБЛИЧНОМУ_КЛЮЧУ --mosdns-version vX.Y.Z|latest --local-dns "IP IP"
-#   --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --alpine-branch latest-stable|v3.25
+#   --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --alpine-branch latest-stable|v3.25 --filter-profile default|security-only
 #   --dry-run   только показать команды qm (без изменений на хосте)
 set -euo pipefail
 

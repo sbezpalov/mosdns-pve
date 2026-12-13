@@ -13,7 +13,7 @@
 #   --parent-nic IFACE   физический интерфейс для macvlan (пусто = автоопределение или veth)
 #   --disk-gb N          размер rootfs в ГБ (по умолчанию из DISK_SIZE)
 #   --params --ip --cidr --gw --hostname --nameserver --bridge --vlan --ssh-key-file
-#   --mosdns-version --alpine-arch --local-dns --router-dns --block-aaaa --lan-zone --hosts-file
+#   --mosdns-version --alpine-arch --local-dns --router-dns --block-aaaa --lan-zone --hosts-file --filter-profile default|security-only
 #   --pve-firewall yes|no --pve-firewall-dns-cidrs CIDRS --pve-firewall-admin-cidrs CIDRS
 #   --dry-run            проверить параметры и показать план без создания контейнера
 set -euo pipefail
@@ -115,6 +115,7 @@ write_env_kv() {
   write_env_kv ROUTER_DNS "$ROUTER_DNS"
   write_env_kv PTR_NETS "$PTR_NETS"
   write_env_kv BLOCK_AAAA "$BLOCK_AAAA"
+  write_env_kv FILTER_PROFILE "$FILTER_PROFILE"
   write_env_kv ENABLE_LAN_ZONE "$ENABLE_LAN_ZONE"
   write_env_kv HOSTS_FILE "$HOSTS_FILE"
   write_env_kv INSTALL_ZABBIX_AGENT "$INSTALL_ZABBIX_AGENT"

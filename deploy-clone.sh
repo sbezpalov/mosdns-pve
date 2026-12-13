@@ -12,7 +12,7 @@
 #   --hostname NAME     имя узла внутри VM (по умолчанию = --name)
 #   --target-storage S  хранилище для полного клона (по умолчанию — как у шаблона)
 #   --ip --cidr --gw --nameserver --bridge --vlan --ssh-key-file --mosdns-version
-#   --local-dns "IP IP" --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --params FILE
+#   --local-dns "IP IP" --block-aaaa yes|no --lan-zone yes|no --hosts-file FILE --params FILE --filter-profile default|security-only
 #   --start             запустить VM после создания
 #   --wait-ready        при --start дождаться Guest Agent и ответа DNS перед --onboot 1
 #   --defer-onboot      оставить автозапуск выключенным для последующей проверки VM

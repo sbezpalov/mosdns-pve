@@ -57,6 +57,18 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$url" ] && [ -n "$out" ] || exit 2
 case "$url" in
+  https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt)
+    [ "$has_cacert:$has_k" = 1:0 ] || exit 5
+    printf '# Threat Intelligence Feeds\nunsafe.example\n' > "$out"
+    ;;
+  https://www.spamhaus.org/drop/drop.txt)
+    [ "$has_cacert:$has_k" = 1:0 ] || exit 5
+    printf '; DROP IPv4\n93.184.216.0/24 ; test\n10.0.0.0/8\n' > "$out"
+    ;;
+  https://www.spamhaus.org/drop/dropv6.txt)
+    [ "$has_cacert:$has_k" = 1:0 ] || exit 5
+    printf '; DROP IPv6\n2606:4700::/32 ; test\n' > "$out"
+    ;;
   https://mirror-fixture.invalid/invalid-geo6\?*)
     dd if="$FIXTURE_DIR/geo6-wrong-family" of="$out" bs=1024 2>/dev/null
     ;;
@@ -257,6 +269,26 @@ check_ads_filter() {
   grep -Fxq 'domain:extra-ad.example' "$ads"
 }
 check_ads_filter
+
+check_security_profile() {
+  local MOSDNS_DIR RESTART_STATE MOSDNS_UPDATE_CONF BASE_CURL_TRACE ADS_ROOT THREAT_SYSTEM_CA THREAT_INCO_CA
+  export MOSDNS_DIR="$WORK/security-profile" RESTART_STATE="$WORK/security-restarts"
+  export MOSDNS_UPDATE_CONF="$ROOT/mosdns/update-lists.security-only.conf"
+  export BASE_CURL_TRACE="$WORK/security-downloads" ADS_ROOT=missing
+  export THREAT_SYSTEM_CA="$WORK/profile-ca.pem" THREAT_INCO_CA="$WORK/absent.pem"
+  cp "$ROOT/vm/inco-enterprise-ca.pem" "$THREAT_SYSTEM_CA"
+  mkdir "$BASE_CURL_TRACE"
+  prepare
+  updater
+  grep -Fxq '# ADS_FILTER=off' "$MOSDNS_DIR/lists/ads-domains.txt"
+  [ ! -e "$BASE_CURL_TRACE/adguard" ] && [ ! -e "$BASE_CURL_TRACE/extra-ads" ] || exit 1
+  grep -Fxq '1 1' "$MOSDNS_DIR/lists/.threat-enabled"
+  grep -Fxq 'domain:unsafe.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+  grep -Fxq '93.184.216.0/24' "$MOSDNS_DIR/lists/threat-ips.txt"
+  grep -Fxq '2606:4700::/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  [ "$(wc -l < "$MOSDNS_DIR/lists/threat-ips.txt")" -eq 2 ]
+}
+check_security_profile
 
 check_unexpected_304() {
   local MOSDNS_DIR="$WORK/unexpected-304" RESTART_STATE="$WORK/unexpected-304-restarts"
