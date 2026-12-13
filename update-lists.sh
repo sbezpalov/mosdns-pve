@@ -409,10 +409,16 @@ fetch_dlc() { # fetch_dlc URL...
     if fetch_base "$label" "$u" "$WORK/dlc.tgz"; then
       if python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
         "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt"; then
-        rm -f -- "$WORK/dlc.tgz"
-        return 0
+        # Только DLC формирует RU, поэтому порог можно проверить до выбора зеркала.
+        n_ru=$(count "$WORK/ru-domains.txt") || return 1
+        if [ "$n_ru" -ge "$MIN_RU_DOMAINS" ]; then
+          rm -f -- "$WORK/dlc.tgz"
+          return 0
+        fi
+        log "$label вернуло слишком мало доменов RU ($n_ru/$MIN_RU_DOMAINS)"
+      else
+        log "$label вернуло некорректный архив"
       fi
-      log "$label вернуло некорректный архив"
     fi
     [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$WORK/dlc.tgz"

@@ -210,6 +210,24 @@ unchanged() {
     grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
 }
 
+check_short_dlc_mirror() {
+  local MOSDNS_DIR="$WORK/short-dlc-config" RESTART_STATE="$WORK/short-dlc-restarts" limit key
+  export MOSDNS_DIR RESTART_STATE
+  prepare
+  mkdir -p "$WORK/full/fixture/data"
+  printf 'ru.example\nother.example\n' > "$WORK/full/fixture/data/category-ru"
+  printf 'full-ads.example\n' > "$WORK/full/fixture/data/category-ads-all"
+  tar -czf "$WORK/full.tgz" -C "$WORK/full" fixture
+  limit=$(cat "$WORK/full.tgz" "$ADGUARD_URL" "$EXTRA_ADS_URLS" "$WORK/geo4" "$WORK/geo6" | wc -c | tr -d ' ')
+  DLC_URLS="$DLC_URL $WORK/full.tgz" MIN_RU_DOMAINS=2 USE_ETAG=yes BASE_MAX_BYTES=$limit updater
+  grep -Fxq 'domain:other.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+  grep -Fxq 'domain:full-ads.example' "$MOSDNS_DIR/lists/ads-domains.txt"
+  [ "$(cat "$RESTART_STATE")" = 1 ]
+  key=$(printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  [ ! -e "$MOSDNS_DIR/lists/.etag-cache/$key.etag" ]
+}
+check_short_dlc_mirror
+
 # Все источники по отдельности укладываются в бюджет, но вместе превышают
 # его. Подставной curl записывает ответ, не применяя --max-filesize.
 check_base_budget() {
