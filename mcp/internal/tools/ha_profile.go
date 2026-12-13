@@ -405,8 +405,12 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 			dotUps := byGroup["dot"]
 			if len(dohUps) > 0 || len(dotUps) > 0 {
 				if len(dohUps) == 0 || len(dotUps) == 0 {
-					if curForeign, err := s.read("conf.d/forward-foreign.yaml"); err == nil {
-						curUps, _ := store.ReadUpstreams(curForeign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
+					const foreignFile = "conf.d/forward-foreign.yaml"
+					if curForeign, err := s.read(foreignFile); err == nil {
+						curUps, err := store.ReadUpstreams(curForeign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", foreignFile, err)
+						}
 						for _, u := range curUps {
 							if u.Group == "doh" && len(byGroup["doh"]) == 0 {
 								dohUps = append(dohUps, u)
@@ -414,6 +418,8 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 								dotUps = append(dotUps, u)
 							}
 						}
+					} else if !errors.Is(err, os.ErrNotExist) {
+						return nil, err
 					}
 				}
 				var fb strings.Builder
