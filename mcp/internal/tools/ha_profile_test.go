@@ -15,6 +15,25 @@ func testProfile() HAProfile {
 	}
 }
 
+func TestProfileRejectsAmbiguousHosts(t *testing.T) {
+	files := profileFiles()
+	files["hosts-home.txt"] = "cam.home.arpa 10.10.10.18\nCAM.home.arpa. 10.10.10.19\n"
+	source := explainFixture(t, files)
+	if _, err := source.ExportProfile(t.Context()); err == nil {
+		t.Error("exported two records for one name")
+	}
+	p := testProfile()
+	p.Hosts = []store.HostRecord{
+		{Name: "cam.home.arpa", IPs: []string{"10.10.10.18"}},
+		{Name: "CAM.home.arpa.", IPs: []string{"10.10.10.19"}},
+	}
+	target := explainFixture(t, profileFiles())
+	result, err := target.ImportProfile(t.Context(), p, true, false, false)
+	if err == nil {
+		t.Fatalf("silently selected a record: %q", result.Preview["hosts-home.txt"])
+	}
+}
+
 func TestProfileRejectsUnrepresentableHosts(t *testing.T) {
 	for _, line := range []string{"domain:home.arpa 10.10.10.20", "#lan: keyword:cam 10.10.10.21"} {
 		files := profileFiles()

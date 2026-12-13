@@ -39,6 +39,28 @@ func isNodeSelfHost(name string) bool {
 	return n == "dns.home.arpa" || n == "dns.lan"
 }
 
+func sharedProfileHosts(hosts []store.HostRecord) ([]store.HostRecord, error) {
+	shared := make([]store.HostRecord, 0, len(hosts))
+	seen := make(map[string]bool)
+	for _, rec := range hosts {
+		name, err := validate.HostName(rec.Name)
+		if err != nil {
+			return nil, fmt.Errorf("hosts: %w", err)
+		}
+		if isNodeSelfHost(name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return nil, fmt.Errorf("hosts: повторное имя %s, укажите все адреса в одной записи", name)
+		}
+		seen[key] = true
+		rec.Name = name
+		shared = append(shared, rec)
+	}
+	return shared, nil
+}
+
 // ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
 func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	hostsData, err := s.read("hosts-home.txt")
@@ -49,12 +71,9 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	if err != nil {
 		return HAProfile{}, err
 	}
-	var sharedHosts []store.HostRecord
-	for _, rec := range hosts {
-		if isNodeSelfHost(rec.Name) {
-			continue
-		}
-		sharedHosts = append(sharedHosts, rec)
+	sharedHosts, err := sharedProfileHosts(hosts)
+	if err != nil {
+		return HAProfile{}, err
 	}
 	ptrData, err := s.read("ptr-nets.txt")
 	if err != nil {
@@ -113,7 +132,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 
 	profile := HAProfile{
 		SchemaVersion: 1,
-		Hosts:         ensureEmptyHostSlice(sharedHosts),
+		Hosts:         sharedHosts,
 		PTRNets:       ensureEmptySlice(store.ListPTRNets(string(ptrData))),
 		LocalZones:    ensureEmptyZoneSlice(store.ParseZones(string(zonesData))),
 		ForwardZones:  ensureEmptySlice(adZones),
@@ -242,16 +261,12 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				hLines = append(hLines, fmt.Sprintf("%s  %s%s", selfRec.Name, strings.Join(allIPs, " "), comment))
 			}
 		}
-		seenHosts := map[string]bool{}
-		for _, rec := range prof.Hosts {
-			checkedName, err := validate.HostName(rec.Name)
-			if err != nil {
-				return nil, fmt.Errorf("hosts: %w", err)
-			}
-			if isNodeSelfHost(checkedName) || seenHosts[strings.ToLower(checkedName)] {
-				continue
-			}
-			seenHosts[strings.ToLower(checkedName)] = true
+		sharedHosts, err := sharedProfileHosts(prof.Hosts)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range sharedHosts {
+			checkedName := rec.Name
 			var validIPs []string
 			for _, rawIP := range append(append([]string(nil), rec.IPs...), rec.IPv6s...) {
 				normIP, _, err := validate.IPAddr(rawIP)
@@ -486,13 +501,6 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 func ensureEmptySlice(s []string) []string {
 	if s == nil {
 		return []string{}
-	}
-	return s
-}
-
-func ensureEmptyHostSlice(s []store.HostRecord) []store.HostRecord {
-	if s == nil {
-		return []store.HostRecord{}
 	}
 	return s
 }
