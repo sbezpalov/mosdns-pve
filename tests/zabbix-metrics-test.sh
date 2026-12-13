@@ -180,6 +180,14 @@ lld=$(MOSDNS_METRICS_URL="$base" "$SCRIPT" lld)
 cp "$FIXTURE" "$WORK/metrics.prom"
 
 rport=$(cat "$WORK/redir_port")
+if command -v curl >/dev/null 2>&1; then
+  mkdir "$WORK/curl-home"
+  printf 'location\n' > "$WORK/curl-home/.curlrc"
+  cp "$WORK/curl-home/.curlrc" "$WORK/curl-home/_curlrc"
+  curl_home=$(python3 -c 'import os,sys; sys.stdout.write(os.path.abspath(sys.argv[1]))' "$WORK/curl-home")
+  out=$(CURL_HOME="$curl_home" MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" up)
+  [ "$out" = 0 ] || fail "настройки curl включили переход по редиректу"
+fi
 out=$(MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" up)
 [ "$out" = 0 ] || fail "редирект не должен считаться живым API, получено: $out"
 if MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" metrics >"$WORK/redir-body" 2>"$WORK/redir-err"; then

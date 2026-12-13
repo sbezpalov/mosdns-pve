@@ -77,7 +77,8 @@ valid_url() {
 fetch() {
   BODY=$(mktemp)
   if command -v curl >/dev/null 2>&1; then
-    code=$(curl -s --max-time "$TIMEOUT" --proto '=http' --noproxy '*' \
+    # -q должен быть первым аргументом, чтобы curl не читал .curlrc агента.
+    code=$(curl -q -s --max-time "$TIMEOUT" --proto '=http' --noproxy '*' \
       -o "$BODY" -w '%{http_code}' -- "$URL" 2>/dev/null) || return 1
     [ "$code" = 200 ] || return 1
     [ -s "$BODY" ] || return 1
