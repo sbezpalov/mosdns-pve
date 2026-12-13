@@ -36,3 +36,16 @@ check_status 0 0 0
 check_status 23 0 23
 check_status 0 42 42
 check_status 23 42 23
+
+cat > "$work/sleep" <<'SH'
+#!/bin/sh
+echo "$1" > "$DELAY_FILE"
+SH
+chmod +x "$work/sleep"
+export DELAY_FILE="$work/delay" MOSDNS_JITTER_SEED=mosdns-1
+# cksum("mosdns-1") = 3055690008. Проверяем десятичный делитель и нулевую задержку.
+MOSDNS_CRON_JITTER_SEC=000 check_status 0 0 0
+MOSDNS_CRON_JITTER_SEC=08 check_status 0 0 0
+[ ! -e "$DELAY_FILE" ]
+MOSDNS_CRON_JITTER_SEC=010 check_status 0 0 0
+grep -Fxq 8 "$DELAY_FILE"

@@ -306,7 +306,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
 | Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
 | Сбросить кеш | `mosdns-ctl flush` (`cache_main` и `cache_servfail`) |
-| Обновить списки сейчас | `mosdns-update-lists`. Ежедневное задание `/etc/periodic/daily/mosdns-update-lists` выбирает задержку по имени узла (`MOSDNS_CRON_JITTER_SEC`). Оно возвращает код ошибки обновления, а при успехе — код `logger`. Журнал доступен через `logread \| grep mosdns-update-lists`. |
+| Обновить списки сейчас | `mosdns-update-lists`. Журнал доступен через `logread \| grep mosdns-update-lists`. |
 | Добавить свой allow/block/RU или Split-Horizon | `/etc/mosdns/extra-allow.txt`, `extra-block.txt`, `extra-ru.txt`, `hosts-override.txt`, `local-records.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |
 | Сменить локальные или PTR-резолверы | `/etc/mosdns/conf.d/forward-local.yaml` или `forward-router.yaml`, затем `mosdns-ctl reload` |
@@ -315,6 +315,11 @@ curl -s http://127.0.0.1:9099/metrics | head
 Команды `aaaa`, `lan` и `querylog` восстанавливают затронутые файлы, если проверка конфигурации,
 перезапуск или контрольный запрос завершаются ошибкой. Если процесс был принудительно завершён, OpenRC восстанавливает файлы перед повторным запуском службы. На работающем госте `mosdns-ctl recover` завершает откат сразу. Если перезапуск уже начался, команда также перезапускает службу с прежними файлами и сохраняет снимок до успешной проверки DNS. Для ручных правок сохраняйте копию файлов перед редактированием.
 Команды `aaaa` и `querylog` заменяют управляемый путь целиком. Если это символическая ссылка, файл по ней сохраняется, а откат восстанавливает ссылку.
+
+Ежедневное задание `/etc/periodic/daily/mosdns-update-lists` выбирает задержку по имени узла.
+Значение переменной окружения `MOSDNS_CRON_JITTER_SEC` читается как десятичное число секунд даже с ведущими нулями.
+По умолчанию задержка составляет от 0 до 899 секунд, `010` даёт от 0 до 9 секунд, а `0` отключает ожидание.
+Задание возвращает код ошибки обновления, а при успехе — код `logger`.
 
 Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter с поддержкой `@@||domain^` и `$important`), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`. Для `DLC_URLS`, `ADGUARD_URLS` и `GEOIP_RU_*_URLS` можно указать несколько зеркал через пробел, а флаг `USE_ETAG=yes` включает HTTP-кэш `If-None-Match` (`304 Not Modified`). При сбое загрузки базовых списков настроенные TI-фиды продолжают обновляться поверх действующей базы, не сбрасывая отметку свежести `.last-update`.
 Скрипт читает категории v2fly из архива через Python 3 (до 32 МиБ после декомпрессии);

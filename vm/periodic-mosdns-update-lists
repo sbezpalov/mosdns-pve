@@ -6,6 +6,10 @@ set -eu
 jitter=${MOSDNS_CRON_JITTER_SEC:-900}
 case "$jitter" in
   ''|*[!0-9]*) jitter=900 ;;
+  0*)
+    # В арифметике sh ведущий ноль задаёт восьмеричную систему.
+    jitter=${jitter#"${jitter%%[!0]*}"}
+    jitter=${jitter:-0} ;;
 esac
 if [ "$jitter" -gt 0 ]; then
   seed=${MOSDNS_JITTER_SEED:-$(uname -n 2>/dev/null || printf 'mosdns')}
