@@ -509,10 +509,12 @@ func isDigits(s string) bool {
 	return true
 }
 
+var rejectNoData = regexp.MustCompile(`\breject\s+0\b`)
+
 func (s *Service) isAAAABlocked() bool {
 	blocked := false
 	scanRegularLines(filepath.Join(s.Dir, "conf.d", "aaaa-policy.yaml"), func(_ int, cleaned string) bool {
-		if strings.Contains(cleaned, "reject 0") {
+		if rejectNoData.MatchString(cleaned) {
 			blocked = true
 			return false
 		}

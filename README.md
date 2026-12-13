@@ -315,6 +315,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 `/etc/mosdns/extra-allow.txt` (системный `/etc/mosdns/allow-domains.txt` тоже остаётся), либо в `extra-ru.txt`, выполните `mosdns-ctl reload`.
 
 В файлах hosts и списках доменов и IP команда `explain` игнорирует комментарии с `#`. В `local-records.txt` и `generated/ptr-home.txt` действует синтаксис BIND, где комментарий начинается с `;` вне кавычек.
+При объяснении запроса AAAA CLI и MCP распознают `reject 0` и с несколькими пробелами между аргументами.
 
 Для имени из `hosts-override.txt` вне локальных зон запросы A и AAAA завершаются до пересылки в AD и блокировок. Если указан только IPv4, запрос AAAA получает пустой `NOERROR`, и наоборот. В `mosdns-ctl explain` и MCP-инструменте `mosdns_explain` это видно по вердикту `SPLIT_HORIZON` и пояснению `NODATA`. Запросы других типов, например HTTPS, обрабатываются дальше.
 

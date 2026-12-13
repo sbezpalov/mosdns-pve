@@ -21,6 +21,14 @@ func explainFixture(t *testing.T, files map[string]string) *Service {
 	return &Service{Dir: dir}
 }
 
+func TestExplainAAAAPolicySpacing(t *testing.T) {
+	s := explainFixture(t, map[string]string{"conf.d/aaaa-policy.yaml": blockPolicy})
+	got, err := s.Explain(t.Context(), "world.example", "AAAA", "")
+	if err != nil || got.Verdict != "AAAA_BLOCKED" {
+		t.Fatalf("AAAA policy: %+v, %v", got, err)
+	}
+}
+
 func TestExplainLocalZoneRecords(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"local-zones.txt":           "home.arpa\n",
