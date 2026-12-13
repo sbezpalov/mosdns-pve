@@ -345,13 +345,16 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 			byGroup := map[string][]store.Upstream{}
 			seenUp := map[string]map[string]bool{}
 			for _, up := range prof.Upstreams {
-				if _, err := validate.Tag(up.Tag); err != nil {
+				up.Tag, err = validate.Tag(up.Tag)
+				if err != nil {
 					return nil, err
 				}
-				if _, err := validate.UpstreamAddr(up.Group, up.Addr); err != nil {
+				up.Addr, err = validate.UpstreamAddr(up.Group, up.Addr)
+				if err != nil {
 					return nil, err
 				}
-				if _, err := validate.DialAddr(up.DialAddr); err != nil {
+				up.DialAddr, err = validate.DialAddr(up.DialAddr)
+				if err != nil {
 					return nil, err
 				}
 				if seenUp[up.Group] == nil {

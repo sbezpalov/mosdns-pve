@@ -15,6 +15,27 @@ func testProfile() HAProfile {
 	}
 }
 
+func TestProfileUsesValidatedUpstreams(t *testing.T) {
+	s := explainFixture(t, map[string]string{
+		"hosts-home.txt":               "",
+		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
+	})
+	p := testProfile()
+	p.Upstreams = []store.Upstream{{Group: "local", Tag: " local_1 ", Addr: " 192.0.2.1 ", DialAddr: "  "}}
+	result, err := s.ImportProfile(t.Context(), p, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := result.Preview["conf.d/forward-local.yaml"]
+	if strings.Contains(doc, "dial_addr:") || !strings.Contains(doc, "tag: local_1\n") || !strings.Contains(doc, "addr: 192.0.2.1\n") {
+		t.Errorf("noncanonical upstream: %q", doc)
+	}
+	p.Upstreams = append(p.Upstreams, store.Upstream{Group: "local", Tag: "LOCAL_1", Addr: "192.0.2.2"})
+	if _, err := s.ImportProfile(t.Context(), p, true, false, false); err == nil {
+		t.Fatal("duplicate tag accepted after trimming")
+	}
+}
+
 func TestProfilePartialForeignUpstreams(t *testing.T) {
 	const file = "conf.d/forward-foreign.yaml"
 	p := testProfile()
