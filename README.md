@@ -105,6 +105,7 @@ tests/local-test.sh      локальный прогон конфигураци�
 | [`.ai/README.md`](.ai/README.md) | слой для ИИ-инструментов (Cursor, Claude, Gemini, Copilot) и индекс артефактов |
 | [`docs/roadmap.md`](docs/roadmap.md) | порядок работ: MCP, Zabbix Agent 2, Docker Compose и развёртывание VM на PVE 9.2.32/9.2.24 |
 | [`docs/adr/0001-mcp-api-auth-and-tls.md`](docs/adr/0001-mcp-api-auth-and-tls.md) | принятое решение: авторизация на уровне MCP и TLS для удалённого OpenClaw |
+| [ADR 0002](docs/adr/0002-independent-ads-and-threat-filtering.md) | предложение о независимом отключении рекламы и сохранении фидов угроз на примере Яндекс Метрики |
 | [`installer/README.md`](installer/README.md) | Установщик для Windows (PowerShell 5.1 и 7): режимы VM и LXC, параметры и диагностика |
 | [`mcp/README.md`](mcp/README.md) | MCP-сервер для OpenClaw: инструменты, установка на гостевую Alpine, ACL, токен и TLS |
 | [`zabbix/README.md`](zabbix/README.md) | Zabbix Agent 2: метрики хоста и API mosdns, установка на Alpine, шаблон, макросы, триггеры |
