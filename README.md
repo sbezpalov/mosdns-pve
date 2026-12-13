@@ -481,6 +481,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/test-dns-release.sh` | Скачивание закреплённой сборки mosdns с проверкой SHA-256 и запуск того же DNS-набора под Linux, macOS или Windows Git Bash |
 
 На Windows без cgo вместо `go test -race` запустите `go test -count=1 ./...` из каталога `mcp/`.
+Если команды `yamllint` нет в `PATH`, тест Docker запускает `python3 -m yamllint`. Установите модуль в тот же Python, что и `PyYAML`.
 
 Для офлайн-проверок под Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, а для `mcp/` — Go 1.25. На Windows DNS-тест можно
 запускать напрямую с `mosdns.exe`, а shell-тесты запускать через Git Bash с `python3` и `jq` в PATH.

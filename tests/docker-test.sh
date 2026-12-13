@@ -37,8 +37,12 @@ else
   printf 'пропуск: hadolint не установлен\n'
 fi
 
-command -v yamllint >/dev/null 2>&1 || fail "нет yamllint"
-yamllint -c "$ROOT/.yamllint.yaml" \
+if command -v yamllint >/dev/null 2>&1; then
+  lint=(yamllint)
+else
+  lint=(python3 -m yamllint)
+fi
+"${lint[@]}" -c "$ROOT/.yamllint.yaml" \
   "$ROOT/docker/docker-compose.yml" \
   "$ROOT/docker/docker-compose.bridge.yml" \
   "$ROOT/docker/docker-compose.zabbix.yml"
