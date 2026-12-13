@@ -595,6 +595,12 @@ SH
   status_out=$(ctl status)
   printf '%s\n' "$status_out" | grep -Fq 'журнал запросов включён' || fail "mosdns-ctl status не предупредил о включённом querylog"
   printf '%s\n' "$status_out" | grep -Eq 'ru-domains[[:space:]]+2 правил,' || fail "mosdns-ctl status неверно посчитал активные правила: $status_out"
+  printf '# ADS_FILTER=off\n' > "$WORK/config/lists/ads-domains.txt"
+  status_out=$(ctl status)
+  printf '%s\n' "$status_out" | grep -Eq 'ads-domains[[:space:]]+ADS_FILTER=off' || fail "не показан выключенный фильтр"
+  : > "$WORK/config/lists/ads-domains.txt"
+  status_out=$(ctl status)
+  printf '%s\n' "$status_out" | grep -Eq 'ads-domains[[:space:]]+0 правил,' || fail "пустой файл принят за отключение"
 
   cat > "$WORK/bin/curl" <<'SH'
 #!/bin/sh

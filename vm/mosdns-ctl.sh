@@ -440,6 +440,10 @@ case "$cmd" in
     for f in ru-domains ads-domains geoip-ru threat-domains threat-ips; do
       p="$MOSDNS_DIR/lists/$f.txt"
       if [ -e "$p" ]; then
+        if [ "$f" = ads-domains ] && printf '%s\n' '# ADS_FILTER=off' | cmp -s - "$p"; then
+          printf '%-14s ADS_FILTER=off\n' "$f"
+          continue
+        fi
         stamp=$p
         case "$f" in
           ru-domains|ads-domains|geoip-ru)
