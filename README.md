@@ -306,7 +306,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
 | Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
 | Сбросить кеш | `mosdns-ctl flush` (`cache_main` и `cache_servfail`) |
-| Обновить списки сейчас | `mosdns-update-lists` (ежедневно само: `/etc/periodic/daily/mosdns-update-lists` со случайным для узла сдвигом `MOSDNS_CRON_JITTER_SEC`, журнал `logread \| grep mosdns-update-lists`) |
+| Обновить списки сейчас | `mosdns-update-lists`. Ежедневное задание `/etc/periodic/daily/mosdns-update-lists` выбирает задержку по имени узла (`MOSDNS_CRON_JITTER_SEC`). Оно возвращает код ошибки обновления, а при успехе — код `logger`. Журнал доступен через `logread \| grep mosdns-update-lists`. |
 | Добавить свой allow/block/RU или Split-Horizon | `/etc/mosdns/extra-allow.txt`, `extra-block.txt`, `extra-ru.txt`, `hosts-override.txt`, `local-records.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |
 | Сменить локальные или PTR-резолверы | `/etc/mosdns/conf.d/forward-local.yaml` или `forward-router.yaml`, затем `mosdns-ctl reload` |
@@ -465,6 +465,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `python3 -B tests/test_prepare_cache.py` | Подготовку дискового кеша при изменениях конфигурации и списков |
 | `python3 -B tests/test_threat_feeds.py` | Нормализация доменных/IP TI-фидов (`drop_private`), проверка URL/токена `0600` и пин `INCO Enterprise Root`. Зависший вспомогательный процесс завершает тест с именем команды и тайм-аутом |
 | `bash tests/update-lists-test.sh` | Обновление списков с локальными источниками и откат при сбоях |
+| `bash tests/periodic-test.sh` | Передачу вывода в syslog и коды завершения ежедневного обновления |
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
 | `bash tests/install-mcp-test.sh` | Установку MCP-сервера с локальными фикстурами |
 | `bash tests/gen-self-signed-cert-test.sh` | Генерацию самоподписанного сертификата MCP |

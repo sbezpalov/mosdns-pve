@@ -18,4 +18,13 @@ if [ "$jitter" -gt 0 ]; then
 fi
 
 cmd=${MOSDNS_UPDATE_CMD:-/usr/local/sbin/mosdns-update-lists}
-"$cmd" --quiet 2>&1 | logger -t mosdns-update-lists -p daemon.notice
+# POSIX sh возвращает только статус logger. Через fd 3 передаём код
+# обновления отдельно, сохраняя потоковую запись stdout и stderr в syslog.
+log_status=0
+update_status=$(
+  {
+    { "$cmd" --quiet 3>&- 2>&1 || printf '%s' "$?" >&3; } |
+      logger -t mosdns-update-lists -p daemon.notice 3>&-
+  } 3>&1
+) || log_status=$?
+exit "${update_status:-$log_status}"

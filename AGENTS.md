@@ -109,6 +109,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   python3 -B tests/test_explain_domain.py
   python3 -B tests/test_prepare_cache.py
   bash tests/update-lists-test.sh
+  bash tests/periodic-test.sh
   bash tests/install-mosdns-test.sh
   bash tests/install-mcp-test.sh
   bash tests/mosdns-ctl-test.sh
