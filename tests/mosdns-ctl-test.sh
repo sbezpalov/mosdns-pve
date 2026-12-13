@@ -246,6 +246,15 @@ grep -Fxq 'export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
 ctl querylog off
 grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD"
 
+# Отступ и табуляция в конфигурации OpenRC не должны мешать отключению.
+printf '  export\t MOSDNS_QUERY_LOG=1\nexport OTHER_SETTING=1\n' > "$MOSDNS_CONFD"
+ctl querylog off
+grep -Fxq '#export MOSDNS_QUERY_LOG=1' "$MOSDNS_CONFD" || fail "querylog off пропустил export с отступом"
+grep -Fxq 'export OTHER_SETTING=1' "$MOSDNS_CONFD"
+if grep -Eq '^[[:space:]]*export[[:space:]]+MOSDNS_QUERY_LOG=' "$MOSDNS_CONFD"; then
+  fail "после querylog off осталась активная настройка"
+fi
+
 # Откат восстанавливает ссылку, а переключение меняет только управляемый путь.
 cp "$aaaa" "$WORK/linked-policy.yaml"
 cp "$aaaa" "$WORK/policy-before.yaml"

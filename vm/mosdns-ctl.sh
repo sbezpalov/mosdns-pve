@@ -191,11 +191,12 @@ switch_lan() {
 }
 
 switch_querylog() (
+  querylog_export='export[[:blank:]]+MOSDNS_QUERY_LOG='
   case "${1:-}" in
     on)
       stage_switch_file "$confd"
-      if [ -e "$switch_stage/file" ] && grep -q '^#\{0,1\}export MOSDNS_QUERY_LOG=' "$switch_stage/file"; then
-        sed -i 's/^#\{0,1\}export MOSDNS_QUERY_LOG=.*/export MOSDNS_QUERY_LOG=1/' "$switch_stage/file"
+      if [ -e "$switch_stage/file" ] && grep -Eq "^[[:blank:]]*#?[[:blank:]]*$querylog_export" "$switch_stage/file"; then
+        sed -E -i "s/^[[:blank:]]*#?[[:blank:]]*$querylog_export.*/export MOSDNS_QUERY_LOG=1/" "$switch_stage/file"
       else
         printf '%s\n' 'export MOSDNS_QUERY_LOG=1' >> "$switch_stage/file"
       fi
@@ -204,7 +205,7 @@ switch_querylog() (
     off)
       if [ -e "$confd" ]; then
         stage_switch_file "$confd"
-        sed -i 's/^export MOSDNS_QUERY_LOG=.*/#export MOSDNS_QUERY_LOG=1/' "$switch_stage/file"
+        sed -E -i "s/^[[:blank:]]*$querylog_export.*/#export MOSDNS_QUERY_LOG=1/" "$switch_stage/file"
         mv -fT "$switch_stage/file" "$confd"
       fi
       log "журнал запросов выключен" ;;
