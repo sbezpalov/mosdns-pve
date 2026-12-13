@@ -43,7 +43,7 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_apply_batch` | атомарная пакетная правка хостов, правил, сетей PTR и зон AD за один `check`/`reload` |
 | `mosdns_set_policy` | переключение политики `aaaa` (`block`/`pass`) и зоны `.lan` (`on`/`off`) |
 | `mosdns_export_profile` | выгрузка канонического профиля и SHA-256 отпечатка для сверки пары HA |
-| `mosdns_import_profile` | синхронизация общего профиля на ведомый узел с сохранением его `generated/hosts-node.txt`, `generated/local-names.txt` и `config.yaml` |
+| `mosdns_import_profile` | сохраняет адреса ведомого узла и `config.yaml`, переключает метки `.lan`, пересобирает PTR и локальные имена. Требует непустой шаблон выбранной политики AAAA. |
 | `mosdns_update_lists` | запуск `mosdns-update-lists` для обновления базовых списков и фидов с откатом |
 | `mosdns_reload` | `mosdns-ctl check`, затем `mosdns-ctl reload`, затем повторный `GET /metrics` |
 

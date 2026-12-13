@@ -1078,6 +1078,21 @@ func (s *Service) ApplyBatch(ctx context.Context, spec BatchSpec, dryRun, confir
 	})
 }
 
+func (s *Service) aaaaPolicyChange(block bool) (runtime.Change, error) {
+	name := "conf.d/aaaa-policy.pass.yaml"
+	if block {
+		name = "conf.d/aaaa-policy.block.yaml"
+	}
+	data, err := s.read(name)
+	if err != nil {
+		return runtime.Change{}, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return runtime.Change{}, fmt.Errorf("пустой шаблон %s", name)
+	}
+	return runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: data}, nil
+}
+
 // SetPolicy переключает политику AAAA (block|pass) и/или зону .lan (on|off).
 func (s *Service) SetPolicy(ctx context.Context, aaaa, lan string, dryRun, confirm, reload bool) (ChangeResult, error) {
 	if aaaa == "" && lan == "" {
@@ -1096,15 +1111,11 @@ func (s *Service) SetPolicy(ctx context.Context, aaaa, lan string, dryRun, confi
 	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
 		var changes []runtime.Change
 		if aaaa != "" {
-			tmplName := "conf.d/aaaa-policy.pass.yaml"
-			if aaaa == "block" {
-				tmplName = "conf.d/aaaa-policy.block.yaml"
-			}
-			tmplData, err := s.read(tmplName)
+			policy, err := s.aaaaPolicyChange(aaaa == "block")
 			if err != nil {
 				return nil, err
 			}
-			changes = append(changes, runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: tmplData})
+			changes = append(changes, policy)
 		}
 		if lan != "" {
 			enable := lan == "on"

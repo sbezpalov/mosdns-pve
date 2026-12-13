@@ -15,6 +15,26 @@ func testProfile() HAProfile {
 	}
 }
 
+func TestProfileRequiresRequestedAAAATemplate(t *testing.T) {
+	p := testProfile()
+	p.AAAABlocked = true
+	const template = "conf.d/aaaa-policy.block.yaml"
+	for _, file := range []string{"unrelated", template + "/child", template} {
+		s := explainFixture(t, map[string]string{
+			"hosts-home.txt":          "",
+			"conf.d/aaaa-policy.yaml": "pass",
+			file:                      "",
+		})
+		result, err := s.ImportProfile(t.Context(), p, true, false, false)
+		if err == nil || !strings.Contains(err.Error(), template) || len(result.Preview) != 0 {
+			t.Errorf("fixture %s: preview=%v err=%v", file, result.Preview, err)
+		}
+		if _, err := s.SetPolicy(t.Context(), "block", "", true, false, false); err == nil {
+			t.Errorf("set_policy accepted invalid template %s", file)
+		}
+	}
+}
+
 func TestProfileUsesValidatedUpstreams(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",

@@ -332,13 +332,11 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		}
 
 		// 6. Политика AAAA.
-		tmplName := "conf.d/aaaa-policy.pass.yaml"
-		if prof.AAAABlocked {
-			tmplName = "conf.d/aaaa-policy.block.yaml"
+		policy, err := s.aaaaPolicyChange(prof.AAAABlocked)
+		if err != nil {
+			return nil, err
 		}
-		if tmplBytes, err := s.read(tmplName); err == nil {
-			changes = append(changes, runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: tmplBytes})
-		}
+		changes = append(changes, policy)
 
 		// 7. Upstreams (если заданы в профиле).
 		if len(prof.Upstreams) > 0 {
