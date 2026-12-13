@@ -126,6 +126,24 @@ func TestReadyStopsSlowProbeAtReadinessDeadline(t *testing.T) {
 	}
 }
 
+func TestFlushCacheAllowsOnlyMissingSecondaryCache(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusFound, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/plugins/cache_servfail/flush" {
+					w.WriteHeader(status)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client := &Client{BaseURL: srv.URL}
+			err := client.FlushCache(context.Background())
+			if (err == nil) != (status == http.StatusNotFound) {
+				t.Fatalf("cache_servfail HTTP %d: %v", status, err)
+			}
+		})
+	}
+}
+
 func TestFlushCacheCallsLoopbackPluginsAndRejectsRemote(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

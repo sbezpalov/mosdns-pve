@@ -37,7 +37,7 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_list_rules` | домены списка `allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru` (и read-only `threat_*`) |
 | `mosdns_set_rule` | добавить или удалить домен в одном из редактируемых списков (`allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru`) |
 | `mosdns_explain` | трассировка решения для домена или IP без включения `querylog` |
-| `mosdns_flush_cache` | сброс кеша (`cache_main` и `cache_servfail`) по loopback API при `confirm=true` |
+| `mosdns_flush_cache` | сброс `cache_main` и `cache_servfail` по loopback API при `confirm=true`. Ожидается HTTP 200, только для `cache_servfail` допускается также 404. |
 | `mosdns_rollback` | откат конфигурации к снимку `last-good.v1` или `previous` (`dry_run` / `confirm`) |
 | `mosdns_recover` | завершение прерванного отката через `mosdns-ctl recover` при `confirm=true` |
 | `mosdns_apply_batch` | атомарная пакетная правка хостов, правил, сетей PTR и зон AD за один `check`/`reload` |

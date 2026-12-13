@@ -537,12 +537,22 @@ SH
   cat > "$WORK/bin/curl" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$WORK/curl-calls.log"
-exit 0
+case "$*" in
+  */cache_main/flush) printf '%s' "${MAIN_CODE:-200}" ;;
+  */cache_servfail/flush) printf '%s' "${SERVFAIL_CODE:-200}"; exit "${SERVFAIL_EXIT:-0}" ;;
+  *) exit 1 ;;
+esac
 SH
   chmod +x "$WORK/bin/curl"
   WORK="$WORK" ctl flush >/dev/null
   grep -Fq 'cache_main/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_main"
   grep -Fq 'cache_servfail/flush' "$WORK/curl-calls.log" || fail "ctl flush не сбросил cache_servfail"
+  if WORK="$WORK" SERVFAIL_CODE=500 ctl flush >/dev/null 2>&1; then fail "flush принял HTTP 500 второго кеша"; fi
+  if WORK="$WORK" SERVFAIL_EXIT=28 ctl flush >/dev/null 2>&1; then fail "flush проигнорировал таймаут"; fi
+  if WORK="$WORK" MAIN_CODE=302 ctl flush >/dev/null 2>&1; then fail "flush принял редирект"; fi
+  if WORK="$WORK" MAIN_CODE=404 ctl flush >/dev/null 2>&1; then fail "flush принял отсутствие cache_main"; fi
+  WORK="$WORK" SERVFAIL_CODE=404 ctl flush >/dev/null
+  if grep -qv '^-q ' "$WORK/curl-calls.log"; then fail "flush читает пользовательский curlrc"; fi
 
   # Docker-ограничение для querylog и флаг --for N
   if MOSDNS_CONFD=/etc/conf.d/mosdns RESTART_CMD=/usr/local/sbin/mosdns-restart ctl querylog on 2>"$WORK/docker-qlog.log"; then

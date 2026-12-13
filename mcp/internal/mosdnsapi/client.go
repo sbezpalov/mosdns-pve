@@ -17,7 +17,7 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
 )
 
-// Client ходит только на loopback и только за /metrics.
+// Client читает метрики и сбрасывает кеш через loopback API.
 type Client struct {
 	BaseURL  string
 	HTTP     *http.Client
@@ -135,7 +135,7 @@ func (c *Client) Ready(ctx context.Context) error {
 	return fmt.Errorf("API mosdns не подтвердил /metrics: %w", last)
 }
 
-// FlushCache сбрасывает cache_main (обязательно) и cache_servfail (по возможности) на loopback API.
+// FlushCache допускает отсутствие cache_servfail в старых конфигурациях.
 func (c *Client) FlushCache(ctx context.Context) error {
 	if c == nil || c.BaseURL == "" {
 		return fmt.Errorf("адрес API mosdns не задан")
@@ -147,8 +147,7 @@ func (c *Client) FlushCache(ctx context.Context) error {
 	if err := c.getOK(ctx, base+"/plugins/cache_main/flush", false); err != nil {
 		return err
 	}
-	_ = c.getOK(ctx, base+"/plugins/cache_servfail/flush", true)
-	return nil
+	return c.getOK(ctx, base+"/plugins/cache_servfail/flush", true)
 }
 
 func (c *Client) getOK(ctx context.Context, target string, allowNotFound bool) error {

@@ -506,8 +506,15 @@ case "$cmd" in
     ;;
   flush)
     need_cmd curl
-    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_main/flush" >/dev/null || exit 1
-    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 10 "http://127.0.0.1:9099/plugins/cache_servfail/flush" >/dev/null 2>&1 || true
+    for cache in cache_main cache_servfail; do
+      code=$(curl -q -sS --noproxy '*' --connect-timeout 3 --max-time 10 \
+        -o /dev/null -w '%{http_code}' "http://127.0.0.1:9099/plugins/$cache/flush") ||
+        die "не удалось сбросить $cache"
+      case "$cache:$code" in
+        *:200|cache_servfail:404) ;;
+        *) die "сброс $cache вернул HTTP $code" ;;
+      esac
+    done
     echo "кеш сброшен"
     ;;
   test)
