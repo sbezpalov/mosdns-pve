@@ -22,7 +22,8 @@ func ParseZones(content string) []Zone {
 			trim = strings.TrimSpace(strings.TrimPrefix(trim, "#lan:"))
 		}
 		token, ok := ruleToken(trim)
-		if !ok || strings.Contains(token, ":") {
+		token = strings.TrimPrefix(token, "domain:")
+		if !ok || token == "" || strings.Contains(token, ":") {
 			continue
 		}
 		out = append(out, Zone{Name: strings.TrimSuffix(token, "."), Active: active})

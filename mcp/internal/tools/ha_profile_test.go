@@ -189,6 +189,20 @@ func TestProfilePartialForeignUpstreams(t *testing.T) {
 	}
 }
 
+func TestProfileExplicitSuffixZone(t *testing.T) {
+	files := profileFiles()
+	files["local-zones.txt"] = "domain:home.arpa\n#lan: domain:lan\n"
+	s := explainFixture(t, files)
+	p, err := s.ExportProfile(t.Context())
+	if err != nil || len(p.LocalZones) != 2 || p.LocalZones[0].Name != "home.arpa" ||
+		!p.LocalZones[0].Active || p.LocalZones[1].Name != "lan" || p.LocalZones[1].Active {
+		t.Errorf("zones=%v err=%v", p.LocalZones, err)
+	}
+	if _, err := s.SetHost(t.Context(), "add", "cam.home.arpa", "10.10.10.18", true, false, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProfileConflictingZoneStates(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",
