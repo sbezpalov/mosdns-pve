@@ -48,6 +48,17 @@ class ExplainDomainTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_hash_comments_outside_bind_records(self):
+        (self.dir / "hosts-home.txt").write_text(
+            "wb.home.arpa 10.10.10.2 # old 10.10.10.99 2001:db8::1\n", encoding="ascii"
+        )
+        self.assertEqual(MOD.explain(self.dir, "wb.home.arpa")["matched"]["answers"], ["10.10.10.2"])
+        self.assertEqual(MOD.explain(self.dir, "wb.home.arpa", "AAAA")["verdict"], "LOCAL_NODATA")
+        (self.dir / "extra-block.txt").write_text("ads.test#comment\n", encoding="ascii")
+        self.assertEqual(MOD.explain(self.dir, "ads.test")["verdict"], "BLOCKED_ADS")
+        (self.dir / "lists/threat-ips.txt").write_text("198.51.100.77#comment\n", encoding="ascii")
+        self.assertEqual(MOD.explain(self.dir, "feed.test", resp_ip="198.51.100.77")["verdict"], "BLOCKED_THREAT_IP")
+
     def test_local_host_and_ptr(self):
         res = MOD.explain(self.dir, "wb.home.arpa")
         self.assertEqual(res["verdict"], "LOCAL_HOST")

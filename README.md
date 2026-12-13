@@ -297,6 +297,8 @@ curl -s http://127.0.0.1:9099/metrics | head
 посмотрите `/var/log/mosdns/mosdns.log` (строки вида `q {"qname": "...", "rcode": ...}`) и добавьте нужный домен в
 `/etc/mosdns/extra-allow.txt` (системный `/etc/mosdns/allow-domains.txt` тоже остаётся), либо в `extra-ru.txt`, выполните `mosdns-ctl reload`.
 
+В файлах hosts и списках доменов и IP команда `explain` игнорирует комментарии с `#`. В `local-records.txt` и `generated/ptr-home.txt` действует синтаксис BIND, где комментарий начинается с `;` вне кавычек.
+
 ## Управление
 
 | Задача | Команда на VM |

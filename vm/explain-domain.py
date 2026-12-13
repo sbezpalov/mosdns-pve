@@ -95,7 +95,7 @@ def find_domain_match(config_dir: Path, rel_files, qname: str):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_zone_comment(raw)
+            cleaned = strip_comment(raw)
             if not cleaned or cleaned.startswith("$"):
                 continue
             token = cleaned.split()[0]
@@ -108,7 +108,7 @@ def find_ip_match(config_dir: Path, rel_files, ip_obj):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_zone_comment(raw)
+            cleaned = strip_comment(raw)
             if not cleaned or cleaned.startswith("$"):
                 continue
             token = cleaned.split()[0]
@@ -125,7 +125,7 @@ def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
-            cleaned = strip_zone_comment(raw)
+            cleaned = strip_comment(raw)
             if not cleaned or cleaned.startswith("$"):
                 continue
             parts = cleaned.split()
