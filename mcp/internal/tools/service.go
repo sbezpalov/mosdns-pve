@@ -133,12 +133,16 @@ func (s *Service) ShowHosts(context.Context) (HostView, error) {
 	if err != nil {
 		return HostView{}, err
 	}
+	node, _, err := s.optionalHostSource(generatedHostsNode)
+	if err != nil {
+		return HostView{}, err
+	}
 	return HostView{
 		Hosts:      store.ParseHosts(string(hosts)),
 		Zones:      store.ParseZones(string(zonesText)),
 		PTRNets:    store.ListPTRNets(string(nets)),
-		PTRPreview: store.GeneratePTR(string(hosts)),
-		Note:       "PTR в generated/ptr-home.txt собирается из hosts-home.txt. Строки #lan в PTR не входят, пока зона выключена. Запись применяется после reload.",
+		PTRPreview: store.GeneratePTR(node + "\n" + string(hosts)),
+		Note:       "PTR учитывает сначала generated/hosts-node.txt, затем hosts-home.txt. Строки #lan в PTR не входят, пока зона выключена. Запись применяется после reload.",
 	}, nil
 }
 
@@ -175,12 +179,8 @@ func (s *Service) appendHostDerived(changes []runtime.Change, switchLAN *bool, h
 	if err != nil {
 		return nil, err
 	}
-	combinedHosts := hostsHome
-	if nodeText != "" {
-		combinedHosts = nodeText + "\n" + hostsHome
-	}
 	return append(changes,
-		runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(combinedHosts))},
+		runtime.Change{Rel: generatedPTR, Data: []byte(store.GeneratePTR(nodeText + "\n" + hostsHome))},
 		runtime.Change{Rel: generatedLocalNames, Data: []byte(store.GenerateLocalNames(nodeText, hostsHome, arbText))},
 	), nil
 }

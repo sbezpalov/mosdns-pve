@@ -25,7 +25,7 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_status` | состояние службы (`mosdns-ctl status`) и размеры файлов конфигурации |
 | `mosdns_health` | жив ли API: `GET /metrics` |
 | `mosdns_metrics` | сводка Prometheus: запросы, кеш, ошибки и задержка upstream |
-| `mosdns_show_hosts` | записи `hosts-home.txt`, зоны, сети PTR и текст PTR |
+| `mosdns_show_hosts` | записи `hosts-home.txt`, зоны, сети PTR и предпросмотр PTR с приоритетом имён из `generated/hosts-node.txt` |
 | `mosdns_set_host` | добавить, заменить или удалить имя→IP в локальной зоне (сохраняя IPv6) и пересобрать PTR (включая `.ip6.arpa.`) |
 | `mosdns_set_ptr_net` | добавить или удалить IPv4 CIDR в `ptr-nets.txt` |
 | `mosdns_show_listen` | адреса DNS (UDP/TCP) и `api.http` |
