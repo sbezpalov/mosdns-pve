@@ -159,7 +159,7 @@ add_file "$STAGE/hosts-home.txt" /etc/mosdns/hosts-home.txt 0644
 add_file "$STAGE/hosts-node.txt" /etc/mosdns/generated/hosts-node.txt 0644
 add_file "$STAGE/local-zones.txt" /etc/mosdns/local-zones.txt 0644
 add_file "$STAGE/ptr-nets.txt" /etc/mosdns/ptr-nets.txt 0644
-for f in allow-domains bogus-ips extra-allow extra-block extra-ru force-block hosts-override lan-clients local-records private-nets ad-zones; do
+for f in allow-domains ads-exceptions bogus-ips extra-allow extra-block extra-ru force-block hosts-override lan-clients local-records private-nets ad-zones; do
   add_file "$ROOT/mosdns/$f.txt" "/etc/mosdns/$f.txt" 0644
 done
 add_file "$ROOT/mosdns/update-lists.conf" /etc/mosdns/update-lists.conf 0644

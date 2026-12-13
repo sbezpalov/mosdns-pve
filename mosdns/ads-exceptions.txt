@@ -1,0 +1,3 @@
+# Только точные имена, по одному на строку. Пример для кабинета Метрики:
+# full:metrika.yandex.ru
+# Не отменяет force-block, extra-block и фиды угроз. Применить: mosdns-ctl reload

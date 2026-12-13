@@ -11,7 +11,7 @@
 #   4. зоны из ad-zones.txt -> напрямую AD DNS (conf.d/forward-ad.yaml), до фильтров блокировки и AAAA;
 #   5. политика AAAA (conf.d/aaaa-policy.yaml);
 #   6. блокировка рекламы/трекеров и фидов безопасности (кроме allow-domains.txt и extra-allow.txt;
-#      force-block.txt блокируется всегда);
+#      force-block.txt блокируется всегда, ads-exceptions.txt влияет только на рекламу);
 #   7. кеш ответов обычных апстримов с lazy cache;
 #   8. домены из российских списков -> локальные резолверы (conf.d/forward-local.yaml);
 #      остальные -> DoH (Cloudflare + Quad9) с fallback на DoT (conf.d/forward-foreign.yaml);
@@ -111,8 +111,19 @@ plugins:
     type: domain_set
     args:
       files:
-        - lists/ads-domains.txt
         - extra-block.txt
+
+  - tag: ads_domains
+    type: domain_set
+    args:
+      files:
+        - lists/ads-domains.txt
+
+  - tag: ads_exceptions
+    type: domain_set
+    args:
+      files:
+        - ads-exceptions.txt
 
   - tag: ru_domains
     type: domain_set
@@ -363,6 +374,11 @@ plugins:
       - matches:
           - qname $block_domains
           - "!qname $allow_domains"
+        exec: reject 3
+      - matches:
+          - qname $ads_domains
+          - "!qname $allow_domains"
+          - "!qname $ads_exceptions"
         exec: reject 3
 
       - exec: $seq_public_resolve

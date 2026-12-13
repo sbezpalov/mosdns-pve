@@ -369,6 +369,41 @@ class RoutingTest(unittest.TestCase):
         # обратная ad-зона вне ptr-nets (частная сеть) тоже уходит на AD DNS
         self.assertEqual(query(self.port, "1.55.16.172.in-addr.arpa", 12), (0, ["ad55.ad.test"]))
 
+    def test_ads_exception_syntax(self):
+        import runpy
+        validate = runpy.run_path(str(ROOT / "vm/start-mosdns.py"))["validate_ads_exceptions"]
+        with self.restart_fixture() as tree:
+            path = tree / "ads-exceptions.txt"
+            path.write_text("# comment\nfull:metrika.yandex.ru # work\n", encoding="ascii")
+            validate(path)
+            for rule in ("yandex.ru", "domain:yandex.ru", "regexp:.*", "full:*.ru", "full:x..ru", "full:ru"):
+                path.write_text(rule, encoding="ascii")
+                with self.assertRaises(ValueError, msg=rule):
+                    validate(path)
+
+    def test_ads_modes_keep_security_and_manual_rules(self):
+        ui, counter = "metrika.yandex.ru", "mc.yandex.ru"
+        manual = ["blocked.test", "forced.test"]
+        threats = ["malware.test", "bad-ip.test"]
+        names = [ui, counter, "sub." + ui] + manual + threats
+        answers = dict.fromkeys(names, "203.0.113.20")
+        answers["bad-ip.test"] = "198.51.100.77"
+        for mode in ("stock", "except", "off"):
+            with self.subTest(mode=mode), self.restart_fixture() as tree, upstream(answers) as up:
+                write_foreign_upstreams(tree, up, up)
+                ads = "# ADS_FILTER=off\n" if mode == "off" else "".join(
+                    f"domain:{name}\n" for name in [ui, counter] + manual + threats)
+                (tree / "lists/ads-domains.txt").write_text(ads, encoding="ascii")
+                exceptions = [] if mode == "stock" else [ui] + manual + threats
+                (tree / "ads-exceptions.txt").write_text(
+                    "".join(f"full:{name}\n" for name in exceptions), encoding="ascii")
+                with router(self.binary, tree) as (port, _):
+                    for tcp in (False, True, False, True):
+                        for name in names:
+                            allowed = (mode == "off" and name in names[:3]) or (mode == "except" and name == ui)
+                            expected = (0, [answers[name]]) if allowed else (3, [])
+                            self.assertEqual(query(port, name, tcp=tcp), expected, (name, tcp))
+
     def test_ad_ptr_unreachable_returns_servfail(self):
         with socket.socket(type=socket.SOCK_DGRAM) as closed_udp:
             closed_udp.bind(("127.0.0.1", 0))

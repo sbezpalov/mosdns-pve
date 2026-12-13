@@ -4,7 +4,7 @@
 import errno
 import json
 import os
-import pwd
+import re
 import select
 import shutil
 import signal
@@ -66,7 +66,24 @@ def hold_lock(pidfd, fifo, stage, ready_file):
         os._exit(0)
 
 
+def validate_ads_exceptions(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{path}: требуется обычный файл")
+    label = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?", re.I | re.ASCII)
+    with path.open(encoding="utf-8") as lines:
+        for number, line in enumerate(lines, 1):
+            rule = line.partition("#")[0].strip()
+            if not rule:
+                continue
+            name = rule.removeprefix("full:")
+            if (not rule.startswith("full:") or len(name) > 253 or "." not in name
+                    or not all(label.fullmatch(part) for part in name.split("."))):
+                raise ValueError(f"{path}:{number}: ожидается full:имя.домен")
+
+
 def start(binary, directory, config, trial_port=None, ready_file=None):
+    import pwd
+
     os.fstat(STARTUP_FD)
     config = config.absolute()
     expected_api = "127.0.0.1:9099"
@@ -84,6 +101,8 @@ def start(binary, directory, config, trial_port=None, ready_file=None):
             check=True, stdout=subprocess.DEVNULL, timeout=STARTUP_TIMEOUT,
         )
         data = json.loads(runtime_config.read_text(encoding="utf-8"))
+        if any(plugin.get("tag") == "ads_exceptions" for plugin in data.get("plugins") or []):
+            validate_ads_exceptions(Path(directory) / "ads-exceptions.txt")
         api = data.get("api")
         if not isinstance(api, dict) or api.get("http") != expected_api:
             raise ValueError(f"API mosdns должен слушать только {expected_api}")

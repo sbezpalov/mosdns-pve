@@ -555,7 +555,7 @@ if [ -f "$stock_manifest" ] && [ ! -L "$stock_manifest" ] &&
 fi
 add_plan "$allow_policy" 0644 "$SRC/mosdns/allow-domains.txt" "$MOSDNS_DIR/allow-domains.txt" etc
 
-for f in bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
+for f in ads-exceptions bogus-ips extra-allow extra-block extra-ru force-block hosts-home hosts-override lan-clients local-records local-zones private-nets ptr-nets; do
   if [ -e "$SRC/mosdns/$f.txt" ] || [ -L "$SRC/mosdns/$f.txt" ]; then
     add_plan missing 0644 "$SRC/mosdns/$f.txt" "$MOSDNS_DIR/$f.txt" etc
   fi
