@@ -70,7 +70,7 @@ func MutateHosts(content, action, name, ip string, disabled bool) (string, error
 	var matches []int
 	for i, line := range lines {
 		parsed, ok := parseHostLine(line)
-		if ok && strings.EqualFold(parsed.name, checkedName) {
+		if ok && strings.EqualFold(strings.TrimSuffix(parsed.name, "."), checkedName) {
 			matches = append(matches, i)
 		}
 	}
