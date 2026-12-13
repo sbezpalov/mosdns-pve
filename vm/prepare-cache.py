@@ -232,6 +232,8 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns", 
     try:
         write_digest(stamp, current)
     except OSError as error:
+        # A later rollback must not trust a new dump under the previous stamp.
+        stamp.unlink(missing_ok=True)
         print(f"Не удалось сохранить отпечаток маршрутизации DNS: {error}", file=sys.stderr)
 
 

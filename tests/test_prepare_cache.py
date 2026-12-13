@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +64,25 @@ class PrepareCacheTests(unittest.TestCase):
             ],
         }
         (root / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def test_failed_stamp_write_cannot_revalidate_cache_after_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "state"
+            state.mkdir()
+            dump = state / "public-cache.dump"
+            stamp = state / "cache-routes.sha256"
+            with patch.object(MOD, "route_digest", side_effect=[b"A", b"B", b"A"]):
+                MOD.prepare_cache(root)
+                dump.write_bytes(b"answers from A")
+                with patch.object(MOD.os, "replace", side_effect=OSError("disk full")):
+                    MOD.prepare_cache(root)
+                self.assertFalse(dump.exists())
+                self.assertFalse(stamp.exists())
+                dump.write_bytes(b"answers from B")
+                MOD.prepare_cache(root)
+                self.assertFalse(dump.exists())
+                self.assertEqual(stamp.read_bytes(), b"A")
 
     def test_default_invalidates_on_auto_lists(self):
         with tempfile.TemporaryDirectory() as td:
