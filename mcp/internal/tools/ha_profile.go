@@ -179,10 +179,13 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				return nil, fmt.Errorf("local_zones: %w", err)
 			}
 			key := strings.ToLower(checked)
-			if seenZone[key] {
+			if active, seen := seenZone[key]; seen {
+				if active != z.Active {
+					return nil, fmt.Errorf("local_zones: зона %s одновременно включена и выключена", key)
+				}
 				continue
 			}
-			seenZone[key] = true
+			seenZone[key] = z.Active
 			if key == "lan" {
 				lanActive = z.Active
 			}

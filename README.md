@@ -119,6 +119,7 @@ tests/local-test.sh      локальный прогон конфигураци�
 3. Развёртывание на PVE 9.2.32/9.2.24 установщиком [`installer/Install-MosdnsPve.ps1`](installer/Install-MosdnsPve.ps1) — подтверждено в режиме Vm; прогон режима Lxc на живом узле ещё не делался.
 
 MCP-сервер для OpenClaw реализован и слит в main: [`mcp/README.md`](mcp/README.md).
+При импорте HA-профиля MCP сверяет локальные зоны без учёта регистра. Если одна зона одновременно включена и выключена, импорт завершается до записи файлов.
 Граница доступа принята и не менялась:
 [`docs/adr/0001-mcp-api-auth-and-tls.md`](docs/adr/0001-mcp-api-auth-and-tls.md).
 
