@@ -130,6 +130,15 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		return HAProfile{}, err
 	}
 
+	const policyFile = "conf.d/aaaa-policy.yaml"
+	policy, err := s.read(policyFile)
+	if err != nil {
+		return HAProfile{}, err
+	}
+	blocked, err := store.ReadAAAAPolicy(policy)
+	if err != nil {
+		return HAProfile{}, fmt.Errorf("%s: %w", policyFile, err)
+	}
 	profile := HAProfile{
 		SchemaVersion: 1,
 		Hosts:         sharedHosts,
@@ -142,7 +151,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		ExtraBlock:    extraBlock,
 		ExtraRU:       extraRU,
 		Upstreams:     ensureEmptyUpstreamSlice(routes.Upstreams),
-		AAAABlocked:   s.isAAAABlocked(),
+		AAAABlocked:   blocked,
 	}
 	fp, err := profileFingerprint(profile)
 	if err != nil {

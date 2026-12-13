@@ -7,6 +7,25 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
+const passPolicy = "plugins: [{tag: aaaa_policy, type: sequence, args: [{exec: return}]}]"
+const blockPolicy = "plugins: [{tag: aaaa_policy, type: sequence, args: [{matches: qtype 28, exec: 'reject   0'}]}]"
+
+func TestProfileReadsEffectiveAAAAPolicy(t *testing.T) {
+	const file = "conf.d/aaaa-policy.yaml"
+	for _, invalid := range []string{"", "plugins: [", "plugins: []"} {
+		files := profileFiles()
+		files[file] = invalid
+		if _, err := explainFixture(t, files).ExportProfile(t.Context()); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf("export accepted invalid AAAA policy %q: %v", invalid, err)
+		}
+	}
+	files := profileFiles()
+	files[file] = blockPolicy
+	if p, err := explainFixture(t, files).ExportProfile(t.Context()); err != nil || !p.AAAABlocked {
+		t.Errorf("blocked=%v err=%v", p.AAAABlocked, err)
+	}
+}
+
 func testProfile() HAProfile {
 	return HAProfile{
 		SchemaVersion: 1,
@@ -61,8 +80,8 @@ func profileFiles() map[string]string {
 		"extra-ru.txt":                 "",
 		"conf.d/forward-local.yaml":    localFixture,
 		"conf.d/forward-foreign.yaml":  "plugins: []",
-		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
-		"conf.d/aaaa-policy.yaml":      "plugins: []",
+		"conf.d/aaaa-policy.pass.yaml": passPolicy,
+		"conf.d/aaaa-policy.yaml":      passPolicy,
 	}
 }
 
