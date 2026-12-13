@@ -73,6 +73,12 @@ class FlattenDlcTest(unittest.TestCase):
         self.assertFalse((self.directory / "unexpected.txt").exists())
         self.assertFalse((self.directory / "fixture").exists())
 
+    def test_ru_only_without_ads_category(self):
+        self.write_archive({"category-ru": "ru.example\n"})
+        subprocess.run([sys.executable, str(SCRIPT), str(self.archive), "category-ru", str(self.ru)], check=True)
+        self.assertEqual(self.ru.read_bytes(), b"domain:ru.example\n")
+        self.assertFalse(self.ads.exists())
+
     def test_invalid_ads_include_preserves_both_outputs(self):
         self.ru.write_bytes(b"domain:old.ru\n")
         self.ads.write_bytes(b"domain:old.ads\n")

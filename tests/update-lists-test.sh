@@ -223,6 +223,41 @@ dlc_cache_key() {
   printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
+check_ads_filter() {
+  local MOSDNS_DIR RESTART_STATE MOSDNS_UPDATE_CONF BASE_CURL_TRACE ads
+  local THREAT_DOMAIN_URLS THREAT_IP_URLS THREAT_SYSTEM_CA
+  export MOSDNS_DIR="$WORK/ads-switch" RESTART_STATE="$WORK/ads-restarts"
+  export MOSDNS_UPDATE_CONF="$WORK/ads.conf" BASE_CURL_TRACE="$WORK/ads-downloads"
+  export THREAT_DOMAIN_URLS=https://fixture/filter-domains THREAT_IP_URLS=https://fixture/filter-ips
+  export THREAT_SYSTEM_CA="$WORK/filter-ca.pem"
+  cp "$ROOT/vm/inco-enterprise-ca.pem" "$THREAT_SYSTEM_CA"
+  printf 'unsafe.example\n' > "$WORK/filter-domains"
+  printf '93.184.216.34\n' > "$WORK/filter-ips"
+  mkdir "$BASE_CURL_TRACE"
+  prepare
+  ads="$MOSDNS_DIR/lists/ads-domains.txt"
+  printf 'domain:old.example\n' > "$ads"
+  printf 'ADS_FILTER=invalid\n' > "$MOSDNS_UPDATE_CONF"
+  if updater; then exit 1; fi
+  printf 'ADS_FILTER=off\n' > "$MOSDNS_UPDATE_CONF"
+  if RESTART_SCENARIO=fail updater; then exit 1; fi
+  grep -Fxq 'domain:old.example' "$ads"
+  ADS_ROOT=missing updater
+  grep -Fxq '# ADS_FILTER=off' "$ads"
+  [ ! -e "$BASE_CURL_TRACE/adguard" ] && [ ! -e "$BASE_CURL_TRACE/extra-ads" ] || exit 1
+  grep -Fxq 'domain:unsafe.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+  grep -Fxq '93.184.216.34/32' "$MOSDNS_DIR/lists/threat-ips.txt"
+  printf 'ADS_FILTER=on\n' > "$MOSDNS_UPDATE_CONF"
+  printf 'changed.example\n' > "$WORK/filter-domains"
+  if MIN_ADS_DOMAINS=999 updater; then exit 1; fi
+  grep -Fxq '# ADS_FILTER=off' "$ads"
+  grep -Fxq 'domain:changed.example' "$MOSDNS_DIR/lists/threat-domains.txt"
+  updater
+  grep -Fxq 'domain:tracker.example' "$ads"
+  grep -Fxq 'domain:extra-ad.example' "$ads"
+}
+check_ads_filter
+
 check_unexpected_304() {
   local MOSDNS_DIR="$WORK/unexpected-304" RESTART_STATE="$WORK/unexpected-304-restarts"
   local cache="$WORK/unexpected-304/lists/.etag-cache" key

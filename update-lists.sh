@@ -45,6 +45,12 @@ ADS_ROOT=${ADS_ROOT:-category-ads-all} # корневая категория р�
 RU_ROOT=${RU_ROOT:-category-ru}        # корневая категория российских доменов в v2fly
 MIN_RU_DOMAINS=${MIN_RU_DOMAINS:-1000}
 MIN_ADS_DOMAINS=${MIN_ADS_DOMAINS:-3000}
+ADS_FILTER=${ADS_FILTER-on}
+case "$ADS_FILTER" in
+  on|off) ;;
+  *) die "ADS_FILTER должен быть on или off" ;;
+esac
+ads_disabled='# ADS_FILTER=off'
 MIN_GEOIP_RANGES=${MIN_GEOIP_RANGES:-1000}
 THREAT_DOMAIN_URLS=${THREAT_DOMAIN_URLS:-}
 THREAT_IP_URLS=${THREAT_IP_URLS:-}
@@ -420,6 +426,14 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
   return 1
 }
 
+convert_dlc() (
+  set -- "$WORK/dlc.tgz" "$RU_ROOT" "$WORK/ru-domains.txt"
+  if [ "$ADS_FILTER" = on ]; then
+    set -- "$@" "$ADS_ROOT" "$WORK/ads-dlc.txt"
+  fi
+  python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$@"
+)
+
 fetch_dlc() { # fetch_dlc URL...
   available=$base_remaining
   mirror_index=0
@@ -428,8 +442,7 @@ fetch_dlc() { # fetch_dlc URL...
     label="domain-list-community"
     [ "$#" -eq 1 ] || label="domain-list-community, зеркало №$mirror_index"
     if fetch_base "$label" "$u" "$WORK/dlc.tgz"; then
-      if python3 "$(dirname "$MOSDNS_LIB")/flatten-dlc.py" "$WORK/dlc.tgz" \
-        "$RU_ROOT" "$WORK/ru-domains.txt" "$ADS_ROOT" "$WORK/ads-dlc.txt"; then
+      if convert_dlc; then
         # Только DLC формирует RU, поэтому порог можно проверить до выбора зеркала.
         n_ru=$(count "$WORK/ru-domains.txt") || return 1
         if [ "$n_ru" -ge "$MIN_RU_DOMAINS" ]; then
@@ -666,7 +679,11 @@ info "загрузка domain-list-community"
 if ! fetch_dlc $DLC_URLS; then
   base_failed=1
 fi
-if [ "$base_failed" -eq 0 ]; then
+if [ "$ADS_FILTER" = off ]; then
+  # Маркер и содержимое публикуются и откатываются одним rename.
+  printf '%s\n' "$ads_disabled" > "$WORK/ads-domains.txt"
+  info "автоматический фильтр рекламы отключён"
+elif [ "$base_failed" -eq 0 ]; then
   info "загрузка AdGuard DNS filter"
   # shellcheck disable=SC2086
   if ! fetch_adguard $ADGUARD_URLS || ! fetch_extra_ads_all; then
@@ -690,7 +707,7 @@ if [ "$base_failed" -eq 0 ]; then
   n_ru=$(count "$WORK/ru-domains.txt")
   n_ads=$(count "$WORK/ads-domains.txt")
   n_geo=$(count "$WORK/geoip-ru.txt")
-  if [ "$n_ru" -lt "$MIN_RU_DOMAINS" ] || [ "$n_ads" -lt "$MIN_ADS_DOMAINS" ] || [ "$n_geo" -lt "$MIN_GEOIP_RANGES" ]; then
+  if [ "$n_ru" -lt "$MIN_RU_DOMAINS" ] || { [ "$ADS_FILTER" = on ] && [ "$n_ads" -lt "$MIN_ADS_DOMAINS" ]; } || [ "$n_geo" -lt "$MIN_GEOIP_RANGES" ]; then
     log "ПРЕДУПРЕЖДЕНИЕ: скачанные базовые списки меньше порога (ru=$n_ru/$MIN_RU_DOMAINS, ads=$n_ads/$MIN_ADS_DOMAINS, geoip=$n_geo/$MIN_GEOIP_RANGES)"
     base_failed=1
   fi
@@ -706,7 +723,8 @@ if [ "$base_failed" -eq 1 ]; then
   if [ "$ti_configured" -eq 1 ] &&
     [ -f "$LISTS_DIR/ru-domains.txt" ] && [ -f "$LISTS_DIR/ads-domains.txt" ] && [ -f "$LISTS_DIR/geoip-ru.txt" ] &&
     [ "$(count "$LISTS_DIR/ru-domains.txt")" -ge "$MIN_RU_DOMAINS" ] &&
-    [ "$(count "$LISTS_DIR/ads-domains.txt")" -ge "$MIN_ADS_DOMAINS" ] &&
+    { printf '%s\n' "$ads_disabled" | cmp -s - "$LISTS_DIR/ads-domains.txt" ||
+      [ "$(count "$LISTS_DIR/ads-domains.txt")" -ge "$MIN_ADS_DOMAINS" ]; } &&
     [ "$(count "$LISTS_DIR/geoip-ru.txt")" -ge "$MIN_GEOIP_RANGES" ]; then
     log "ПРЕДУПРЕЖДЕНИЕ: не удалось обновить базовые списки; сохраняются действующие базовые списки и выполняется обновление TI-фидов"
     cp "$LISTS_DIR/ru-domains.txt" "$WORK/ru-domains.txt"
@@ -730,7 +748,9 @@ n_td=$(count "$WORK/threat-domains.txt")
 n_ti=$(count "$WORK/threat-ips.txt")
 info "получено: ru-domains=$n_ru ads-domains=$n_ads geoip-ru=$n_geo threat-domains=$n_td threat-ips=$n_ti"
 [ "$n_ru" -ge "$MIN_RU_DOMAINS" ] || die "ru-domains: $n_ru записей < $MIN_RU_DOMAINS, списки не заменены"
-[ "$n_ads" -ge "$MIN_ADS_DOMAINS" ] || die "ads-domains: $n_ads записей < $MIN_ADS_DOMAINS, списки не заменены"
+if ! printf '%s\n' "$ads_disabled" | cmp -s - "$WORK/ads-domains.txt"; then
+  [ "$n_ads" -ge "$MIN_ADS_DOMAINS" ] || die "ads-domains: $n_ads записей < $MIN_ADS_DOMAINS, списки не заменены"
+fi
 [ "$n_geo" -ge "$MIN_GEOIP_RANGES" ] || die "geoip-ru: $n_geo диапазонов < $MIN_GEOIP_RANGES, списки не заменены"
 
 changed=0

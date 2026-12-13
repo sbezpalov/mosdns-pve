@@ -111,14 +111,15 @@ def flatten(entries, includes, root):
 
 
 def main(argv):
-    if len(argv) != 6:
-        raise SystemExit(f"Usage: {argv[0]} ARCHIVE RU_CATEGORY RU_OUTPUT ADS_CATEGORY ADS_OUTPUT")
-    _, filename, ru_category, ru_output, ads_category, ads_output = argv
+    if len(argv) not in (4, 6):
+        raise SystemExit(f"Usage: {argv[0]} ARCHIVE RU_CATEGORY RU_OUTPUT [ADS_CATEGORY ADS_OUTPUT]")
+    _, filename, ru_category, ru_output = argv[:4]
     try:
         entries, includes = parse_categories(read_categories(filename))
-        ru_rules = flatten(entries, includes, ru_category)
-        ads_rules = flatten(entries, includes, ads_category)
-        for rules, output in ((ru_rules, ru_output), (ads_rules, ads_output)):
+        outputs = [(flatten(entries, includes, ru_category), ru_output)]
+        if len(argv) == 6:
+            outputs.append((flatten(entries, includes, argv[4]), argv[5]))
+        for rules, output in outputs:
             with Path(output).open("w", encoding="utf-8", newline="\n") as result:
                 result.writelines(f"{rule}\n" for rule in rules)
     except (ValueError, OSError, EOFError, RecursionError, tarfile.TarError) as error:
