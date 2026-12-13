@@ -244,6 +244,10 @@ emit_list_json() {
   if [ -f "$path" ] && [ -r "$path" ]; then
     present=1
     rules=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n + 0 }' "$path")
+    if [ "$file_base" = ads-domains ] && [ "$rules" -eq 0 ] &&
+       printf '%s\n' '# ADS_FILTER=off' | cmp -s - "$path"; then
+      enabled=0
+    fi
     if mtime=$(file_mtime "$age_path") || { [ "$age_path" != "$path" ] && mtime=$(file_mtime "$path"); }; then
       age=$((now - mtime))
       [ "$age" -ge 0 ] || age=0

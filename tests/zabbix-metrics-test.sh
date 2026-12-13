@@ -312,6 +312,22 @@ assert d["threat_domains"]["enabled"] == 0 and d["threat_domains"]["rules"] == 0
 assert d["threat_ips"]["enabled"] == 0 and d["threat_ips"]["rules"] == 0, d["threat_ips"]
 PY
 
+ads_etc="$lists_etc/ads-test"
+mkdir -p "$ads_etc/lists"
+printf 'ADS_FILTER=off\n' > "$ads_etc/update-lists.conf"
+for state in missing empty disabled; do
+  case "$state" in
+    empty) : > "$ads_etc/lists/ads-domains.txt" ;;
+    disabled) printf '# ADS_FILTER=off\n' > "$ads_etc/lists/ads-domains.txt" ;;
+  esac
+  ads_json=$(MOSDNS_DIR="$ads_etc" "$SCRIPT" lists)
+  python3 - "$ads_json" "$state" <<'PY'
+import json, sys
+ads = json.loads(sys.argv[1])["lists"]["ads_domains"]
+assert ads["rules"] == 0 and ads["enabled"] == int(sys.argv[2] != "disabled"), ads
+PY
+done
+
 # Включён только THREAT_DOMAIN_URLS, а возраст должен браться из .threat-cache
 cat > "$lists_etc/update-lists.conf" <<'CONF'
 THREAT_DOMAIN_URLS="https://hub.mscs.ru/feeds/domain-blocklist"

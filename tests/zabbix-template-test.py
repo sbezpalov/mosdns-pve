@@ -73,6 +73,7 @@ REQUIRED_KEYS = {
     "mosdns.lists",
     "mosdns.lists.ru_domains.rules",
     "mosdns.lists.ru_domains.age",
+    "mosdns.lists.ads_domains.enabled",
     "mosdns.lists.ads_domains.rules",
     "mosdns.lists.ads_domains.age",
     "mosdns.lists.geoip_ru.rules",
@@ -252,6 +253,13 @@ def main():
         expr = trig["expression"]
         if "Mosdns PVE by Zabbix agent 2" not in expr and "{$MOSDNS." not in expr:
             fail(f"триггер без шаблона: {trig['name']}")
+
+    for metric in ("age", "rules"):
+        key = f"mosdns.lists.ads_domains.{metric}"
+        item = next(item for item in items if item["key"] == key)
+        guard = f"last(/{template['template']}/mosdns.lists.ads_domains.enabled)=1 and "
+        if not item.get("triggers") or not all(t["expression"].startswith(guard) for t in item["triggers"]):
+            fail(f"триггер {key} должен учитывать отключение рекламы")
 
     for protocol, key in DNS_PROBE_KEYS.items():
         item = next(item for item in items if item["key"] == key)

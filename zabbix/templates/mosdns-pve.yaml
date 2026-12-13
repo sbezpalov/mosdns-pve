@@ -16,7 +16,7 @@ zabbix_export:
         Элементы Docker выключены: их включают на варианте compose вместе с макросом {$MOSDNS.DOCKER.MONITOR}.
       vendor:
         name: mosdns-pve
-        version: 7.0-4
+        version: 7.0-5
       groups:
         - name: Templates/Applications
       tags:
@@ -849,6 +849,20 @@ zabbix_export:
               description: 'Список ru-domains.txt не обновлялся дольше {$MOSDNS.LISTS.STALE.SEC} с.'
               manual_close: 'YES'
 
+        - uuid: 7b4c9e10a2f34d81b560c0de00000024
+          name: 'mosdns: автоматический рекламный фильтр включён'
+          type: DEPENDENT
+          key: 'mosdns.lists.ads_domains.enabled'
+          delay: '0'
+          value_type: UNSIGNED
+          description: '0 только при опубликованном маркере ADS_FILTER=off.'
+          master_item:
+            key: 'mosdns.lists'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.lists.ads_domains.enabled
+
         - uuid: 7b4c9e10a2f34d81b560c0de00000004
           name: 'mosdns: число правил ads-domains'
           type: DEPENDENT
@@ -864,7 +878,7 @@ zabbix_export:
                 - $.lists.ads_domains.rules
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000013
-              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.rules)=0'
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.rules)=0'
               name: 'mosdns: список ads-domains пуст или отсутствует'
               priority: WARNING
               description: 'Файл /etc/mosdns/lists/ads-domains.txt пуст или отсутствует.'
@@ -886,7 +900,7 @@ zabbix_export:
                 - $.lists.ads_domains.age_sec
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000014
-              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
+              expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
               name: 'mosdns: список ads-domains устарел'
               priority: WARNING
               description: 'Список ads-domains.txt не обновлялся дольше {$MOSDNS.LISTS.STALE.SEC} с.'
