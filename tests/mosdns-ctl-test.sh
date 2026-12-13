@@ -223,12 +223,14 @@ printf 'wb.home.arpa 10.10.10.2 fd00::2\r\n#lan: wb.lan 10.10.10.2\r\n' > "$MOSD
 printf 'dns.home.arpa 10.10.10.54\r\n#lan: dns.lan 10.10.10.54\r\n' > "$MOSDNS_DIR/generated/hosts-node.txt"
 cp "$ROOT/mosdns/local-records.txt" "$MOSDNS_DIR/local-records.txt"
 printf '_mqtt._tcp.home.arpa. 300 IN TXT "a;b" ; comment\n' >> "$MOSDNS_DIR/local-records.txt"
+printf 'short.home.arpa. TXT "ok"\n' >> "$MOSDNS_DIR/local-records.txt"
 ctl gen-ptr
 grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq '2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq 'full:dns.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
 grep -Fxq 'full:wb.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
 grep -Fxq 'full:_mqtt._tcp.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
+grep -Fxq 'full:short.home.arpa' "$MOSDNS_DIR/generated/local-names.txt" || fail "пропущена TXT-запись без TTL и IN"
 if grep -Fq 'full:;' "$MOSDNS_DIR/generated/local-names.txt"; then exit 1; fi
 if grep -Fq 'local-records-stub.invalid' "$MOSDNS_DIR/generated/local-names.txt"; then exit 1; fi
 ctl lan on

@@ -126,7 +126,7 @@ if arb_path.is_file():
         if not line or line.startswith("$"):
             continue
         fields = line.split()
-        if len(fields) >= 4:
+        if len(fields) >= 3:  # owner, type, data (TTL and class are optional)
             add_name(fields[0])
 
 if not ptr_lines:

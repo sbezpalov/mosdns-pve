@@ -70,6 +70,7 @@ mosdns/                  файлы, которые попадают в /etc/mos
   hosts-home.txt         общие локальные имена (wb, ha, ...)
   hosts-override.txt     локальные переопределения доменов (Split-Horizon) до блокировки
   local-records.txt      произвольные локальные DNS-записи (TXT/SRV/MX/CNAME и др.)
+                         TTL и IN необязательны, например short.home.arpa. TXT "ok"
   generated/             hosts-node.txt (dns.home.arpa/dns.lan узла), local-names.txt и PTR
   ad-zones.txt           зоны условной пересылки на AD DNS (пусто = выключено)
   allow-domains.txt      белый список (Aqara, Xiaomi, Tuya, Apple, WB, NTP)

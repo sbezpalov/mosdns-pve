@@ -109,13 +109,12 @@ func GenerateLocalNames(hostsNode, hostsHome, localRecords string) string {
 		}
 	}
 	for _, raw := range strings.Split(localRecords, "\n") {
-		if idx := strings.IndexByte(raw, '#'); idx >= 0 {
-			raw = raw[:idx]
-		}
 		fields := strings.Fields(raw)
-		if len(fields) >= 4 {
-			addToken(fields[0])
+		// Owner, type and data suffice. TTL and class are optional.
+		if len(fields) < 3 || strings.IndexByte(";$#", fields[0][0]) >= 0 {
+			continue
 		}
+		addToken(fields[0])
 	}
 	if len(out) == 0 {
 		return "# empty\n"
