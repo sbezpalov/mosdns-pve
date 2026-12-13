@@ -458,21 +458,29 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 
 | Команда | Что проверяет |
 |---|---|
+| `python3 -B tests/test_mosdns_kit.py` | Общие функции комплекта в `vm/mosdns_kit.py` |
 | `bash tests/render-user-data-test.sh` | `--dry-run`, сборку и клонирование с подставными командами PVE, сверку SHA-512, настройки сети и cloud-init |
 | `python3 -B tests/test_flatten_dlc.py` | Чтение архива v2fly, фильтрацию включений и обработку некорректных категорий |
+| `python3 -B tests/test_explain_domain.py` | Объяснение маршрута DNS-запроса без журнала запросов |
+| `python3 -B tests/test_prepare_cache.py` | Подготовку дискового кеша при изменениях конфигурации и списков |
 | `python3 -B tests/test_threat_feeds.py` | Нормализация доменных/IP TI-фидов (`drop_private`), проверка URL/токена `0600` и пин `INCO Enterprise Root`. Зависший вспомогательный процесс завершает тест с именем команды и тайм-аутом |
 | `bash tests/update-lists-test.sh` | Обновление списков с локальными источниками и откат при сбоях |
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
+| `bash tests/install-mcp-test.sh` | Установку MCP-сервера с локальными фикстурами |
+| `bash tests/gen-self-signed-cert-test.sh` | Генерацию самоподписанного сертификата MCP |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации, конфликты пробного порта и восстановление прежних файлов |
 | `bash tests/upgrade-kit-test.sh` | Обновление комплекта на VM (`mosdns-upgrade`), сохранение пользовательских конфигов и откат при сбоях |
 | `bash tests/zabbix-metrics-test.sh` | Скрипт метрик Zabbix: loopback, фикстура `/metrics`, LLD, редирект, флаг user-data |
+| `bash tests/zabbix-install-test.sh` | Установку и настройку Zabbix Agent 2 |
 | `python3 -B tests/zabbix-template-test.py` | Шаблон Zabbix 7.0: yamllint, схема триггеров/расчётных элементов и имена рядов mosdns v5.3.4 |
 | `bash tests/installer-remote-test.sh` | Удалённые скрипты установщика, включая тип хранилища LXC, очистку временных ресурсов и проверку метрик mosdns |
 | `pwsh -NoProfile -File tests/installer-powershell-test.ps1` | Синтаксис, кодировку, `-DryRun`, SHA-256 и изоляцию временных каталогов установщика |
 | `bash tests/docker-test.sh` | Рендеринг и итоговая конфигурация Compose. При доступном демоне проверяет образ, DNS из соседнего контейнера, API на loopback, подготовку SSH и жизненный цикл службы OpenRC на Alpine |
-| `( cd mcp && gofmt -l . && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
+| `( cd mcp && unformatted=$(gofmt -l .) && test -z "$unformatted" && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |
 | `bash tests/test-dns-release.sh` | Скачивание закреплённой сборки mosdns с проверкой SHA-256 и запуск того же DNS-набора под Linux, macOS или Windows Git Bash |
+
+На Windows без cgo вместо `go test -race` запустите `go test -count=1 ./...` из каталога `mcp/`.
 
 Для офлайн-проверок под Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, а для `mcp/` — Go 1.25. На Windows DNS-тест можно
 запускать напрямую с `mosdns.exe`, а shell-тесты запускать через Git Bash с `python3` и `jq` в PATH.
