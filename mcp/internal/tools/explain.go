@@ -283,6 +283,10 @@ func stripLineComment(line string) string {
 }
 
 func scanRegularLines(path string, visit func(lineno int, cleaned string) bool) {
+	scanCleanLines(path, stripLineComment, visit)
+}
+
+func scanCleanLines(path string, clean func(string) string, visit func(lineno int, cleaned string) bool) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return
@@ -297,7 +301,7 @@ func scanRegularLines(path string, visit func(lineno int, cleaned string) bool) 
 	lineno := 0
 	for scanner.Scan() {
 		lineno++
-		cleaned := stripLineComment(scanner.Text())
+		cleaned := clean(scanner.Text())
 		if cleaned == "" {
 			continue
 		}
@@ -441,45 +445,50 @@ func (s *Service) findHostMatch(rels []string, qname, qtype string) (ExplainMatc
 	return ExplainMatch{}, false
 }
 
+func stripZoneComment(line string) string {
+	quoted, escaped := false, false
+	for i, ch := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case ch == '\\':
+			escaped = true
+		case ch == '"':
+			quoted = !quoted
+		case ch == ';' && !quoted:
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func nextZoneField(line string) (string, string) {
+	if i := strings.IndexAny(line, " \t"); i >= 0 {
+		return line[:i], strings.TrimLeft(line[i:], " \t")
+	}
+	return line, ""
+}
+
 func (s *Service) findArbitraryMatch(rels []string, qname, qtype string) (ExplainMatch, bool) {
-	targetFQDN := qname + "."
 	var found ExplainMatch
 	var matched bool
 	for _, rel := range rels {
-		scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
-			fields := strings.Fields(cleaned)
-			if len(fields) < 4 {
+		scanCleanLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), stripZoneComment, func(lineno int, cleaned string) bool {
+			owner, rest := nextZoneField(cleaned)
+			if strings.HasPrefix(owner, "$") || normalizeExplainName(owner) != qname {
 				return true
 			}
-			owner := strings.ToLower(fields[0])
-			if !strings.HasSuffix(owner, ".") {
-				owner += "."
+			// TTL and class can appear in either order. Keep quoted RDATA intact.
+			rtype, data := nextZoneField(rest)
+			for i := 0; i < 2 && (isDigits(rtype) || strings.EqualFold(rtype, "IN")); i++ {
+				rtype, data = nextZoneField(data)
 			}
-			if owner != targetFQDN {
+			if data == "" || !strings.EqualFold(rtype, qtype) {
 				return true
 			}
-			idx := 1
-			if idx < len(fields) && isDigits(fields[idx]) {
-				idx++
-			}
-			if idx < len(fields) && strings.EqualFold(fields[idx], "IN") {
-				idx++
-			}
-			if idx >= len(fields) {
-				return true
-			}
-			rtype := strings.ToUpper(fields[idx])
-			if qtype == "ANY" || rtype == qtype || rtype == "CNAME" {
-				found = ExplainMatch{
-					File:  rel,
-					Line:  lineno,
-					Rule:  rtype,
-					RData: strings.Join(fields[idx+1:], " "),
-				}
-				matched = true
-				return false
-			}
-			return true
+			found = ExplainMatch{File: rel, Line: lineno, Rule: qtype, RData: data}
+			matched = true
+			return false
 		})
 		if matched {
 			return found, true
