@@ -15,6 +15,40 @@ func testProfile() HAProfile {
 	}
 }
 
+func TestProfileRoundTripWithAttachedComments(t *testing.T) {
+	files := map[string]string{
+		"hosts-home.txt":               "wb.home.arpa 10.10.10.2#node\n",
+		"local-zones.txt":              "home.arpa#local\n#lan: lan#optional\n",
+		"ptr-nets.txt":                 "10.10.10.0/24#home\n",
+		"ad-zones.txt":                 "corp.example#ad\n",
+		"allow-domains.txt":            "time.example#clock\n",
+		"force-block.txt":              "",
+		"extra-block.txt":              "",
+		"extra-ru.txt":                 "",
+		"conf.d/forward-local.yaml":    localFixture,
+		"conf.d/forward-foreign.yaml":  "plugins: []",
+		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
+		"conf.d/aaaa-policy.yaml":      "plugins: []",
+	}
+	source := explainFixture(t, files)
+	p, err := source.ExportProfile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := source.ImportProfile(t.Context(), p, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range change.Preview {
+		files[name] = data
+	}
+	target := explainFixture(t, files)
+	after, err := target.ExportProfile(t.Context())
+	if err != nil || after.Fingerprint != p.Fingerprint {
+		t.Fatalf("profile changed: before=%+v after=%+v err=%v", p, after, err)
+	}
+}
+
 func TestProfileRequiresRequestedAAAATemplate(t *testing.T) {
 	p := testProfile()
 	p.AAAABlocked = true

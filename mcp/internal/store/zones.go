@@ -21,11 +21,11 @@ func ParseZones(content string) []Zone {
 			active = false
 			trim = strings.TrimSpace(strings.TrimPrefix(trim, "#lan:"))
 		}
-		fields := strings.Fields(trim)
-		if len(fields) == 0 || strings.Contains(fields[0], ":") {
+		token, ok := ruleToken(trim)
+		if !ok || strings.Contains(token, ":") {
 			continue
 		}
-		out = append(out, Zone{Name: strings.TrimSuffix(fields[0], "."), Active: active})
+		out = append(out, Zone{Name: strings.TrimSuffix(token, "."), Active: active})
 	}
 	return out
 }

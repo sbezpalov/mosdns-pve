@@ -9,18 +9,7 @@ import (
 
 // ListPTRNets возвращает CIDR из ptr-nets.txt.
 func ListPTRNets(content string) []string {
-	var out []string
-	for _, line := range strings.Split(content, "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
-		}
-		fields := strings.Fields(trim)
-		if len(fields) > 0 {
-			out = append(out, fields[0])
-		}
-	}
-	return out
+	return ListRules(content)
 }
 
 // MutatePTRNet добавляет или удаляет сеть, для которой mosdns отвечает на PTR.
@@ -35,11 +24,10 @@ func MutatePTRNet(content, action, cidr string) (string, error) {
 	lines := splitLines(content)
 	var matches []int
 	for i, line := range lines {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
+		tok, ok := ruleToken(line)
+		if !ok {
 			continue
 		}
-		tok := strings.Fields(trim)[0]
 		if canon, err := validate.CIDRv4(tok); err == nil {
 			tok = canon
 		}

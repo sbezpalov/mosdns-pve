@@ -121,11 +121,8 @@ func filterOutLines(lines []string, indices []int) []string {
 }
 
 func ruleToken(line string) (string, bool) {
-	trim := strings.TrimSpace(line)
-	if trim == "" || strings.HasPrefix(trim, "#") {
-		return "", false
-	}
-	fields := strings.Fields(trim)
+	data, _, _ := strings.Cut(line, "#")
+	fields := strings.Fields(data)
 	if len(fields) == 0 {
 		return "", false
 	}
