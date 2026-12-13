@@ -139,6 +139,16 @@ class ExplainDomainTests(unittest.TestCase):
         self.assertEqual(MOD.explain(self.dir, "missing.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NXDOMAIN")
         self.assertEqual(MOD.explain(self.dir, "1.55.16.172.in-addr.arpa", qtype="TXT")["verdict"], "PRIVATE_PTR")
 
+    def test_optional_zone_fields_and_quoted_spaces(self):
+        for header in ("", "300 ", "IN ", "300 IN ", "IN 300 "):
+            with self.subTest(header=header):
+                (self.dir / "local-records.txt").write_text(
+                    f'text.home.arpa. {header}TXT "a  b;#c" ; note\n', encoding="ascii"
+                )
+                res = MOD.explain(self.dir, "text.home.arpa", "TXT")
+                self.assertEqual(res["verdict"], "LOCAL_RECORD")
+                self.assertEqual(res["matched"]["rdata"], '"a  b;#c"')
+
     def test_ru_foreign_and_resp_ip_notes(self):
         ru = MOD.explain(self.dir, "mail.ya.ru", resp_ip="10.0.0.1")
         self.assertEqual(ru["verdict"], "ROUTE_RU")

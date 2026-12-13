@@ -160,23 +160,23 @@ def find_arbitrary_match(config_dir: Path, rel_files, qname: str, qtype: str):
             cleaned = strip_zone_comment(raw)
             if not cleaned or cleaned.startswith("$"):
                 continue
-            parts = cleaned.split()
-            if len(parts) < 4:
+            fields = cleaned.split(None, 1)
+            if len(fields) != 2:
                 continue
-            owner = parts[0].lower()
+            owner = fields[0].lower()
             if not owner.endswith("."):
                 owner += "."
             if owner != target_fqdn:
                 continue
-            idx = 1
-            if idx < len(parts) and parts[idx].isdigit():
-                idx += 1
-            if idx < len(parts) and parts[idx].upper() == "IN":
-                idx += 1
-            if idx >= len(parts):
+            # TTL and class are optional in either order. Keep RDATA intact.
+            fields = fields[1].split(None, 1)
+            for _ in range(2):
+                if len(fields) != 2 or not (fields[0].isdigit() or fields[0].upper() == "IN"):
+                    break
+                fields = fields[1].split(None, 1)
+            if len(fields) != 2:
                 continue
-            rtype = parts[idx].upper()
-            rdata = " ".join(parts[idx + 1:])
+            rtype, rdata = fields[0].upper(), fields[1]
             if qtype == "ANY" or rtype == qtype or rtype == "CNAME":
                 return {"file": rel, "line": lineno, "type": rtype, "rdata": rdata}
     return None
