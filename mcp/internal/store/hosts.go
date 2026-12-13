@@ -28,10 +28,26 @@ type hostLine struct {
 
 // ParseHosts читает hosts-home.txt. Комментарии и строки #lan сохраняются при правке отдельно.
 func ParseHosts(content string) []HostRecord {
+	records, _ := parseHosts(content, false)
+	return records
+}
+
+// ParseProfileHosts запрещает пропускать записи при полной замене hosts-home.txt.
+func ParseProfileHosts(content string) ([]HostRecord, error) {
+	return parseHosts(content, true)
+}
+
+func parseHosts(content string, strict bool) ([]HostRecord, error) {
 	var out []HostRecord
-	for _, line := range splitLines(content) {
+	for i, line := range splitLines(content) {
 		parsed, ok := parseHostLine(line)
 		if !ok {
+			if strict {
+				record := strings.TrimPrefix(strings.TrimSpace(line), "#lan:")
+				if _, present := ruleToken(record); present {
+					return nil, fmt.Errorf("hosts-home.txt:%d: запись не представима в HA-профиле версии 1", i+1)
+				}
+			}
 			continue
 		}
 		out = append(out, HostRecord{
@@ -41,7 +57,7 @@ func ParseHosts(content string) []HostRecord {
 			Disabled: parsed.disabled,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // MutateHosts добавляет, заменяет или удаляет соответствие имя→IPv4/IPv6.

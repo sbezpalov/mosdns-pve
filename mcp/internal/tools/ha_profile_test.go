@@ -15,8 +15,23 @@ func testProfile() HAProfile {
 	}
 }
 
-func TestProfileRoundTripWithAttachedComments(t *testing.T) {
-	files := map[string]string{
+func TestProfileRejectsUnrepresentableHosts(t *testing.T) {
+	for _, line := range []string{"domain:home.arpa 10.10.10.20", "#lan: keyword:cam 10.10.10.21"} {
+		files := profileFiles()
+		files["hosts-home.txt"] = "# comment\n" + line + "\n"
+		s := explainFixture(t, files)
+		if _, err := s.ExportProfile(t.Context()); err == nil || !strings.Contains(err.Error(), "hosts-home.txt:2") {
+			t.Errorf("export did not identify unsupported line: %v", err)
+		}
+		change, err := s.ImportProfile(t.Context(), testProfile(), true, false, false)
+		if err == nil || !strings.Contains(err.Error(), "hosts-home.txt:2") || len(change.Preview) != 0 {
+			t.Errorf("import would replace %q with %q, err=%v", line, change.Preview["hosts-home.txt"], err)
+		}
+	}
+}
+
+func profileFiles() map[string]string {
+	return map[string]string{
 		"hosts-home.txt":               "wb.home.arpa 10.10.10.2#node\n",
 		"local-zones.txt":              "home.arpa#local\n#lan: lan#optional\n",
 		"ptr-nets.txt":                 "10.10.10.0/24#home\n",
@@ -30,6 +45,10 @@ func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
 		"conf.d/aaaa-policy.yaml":      "plugins: []",
 	}
+}
+
+func TestProfileRoundTripWithAttachedComments(t *testing.T) {
+	files := profileFiles()
 	source := explainFixture(t, files)
 	p, err := source.ExportProfile(t.Context())
 	if err != nil {

@@ -45,8 +45,12 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	if err != nil {
 		return HAProfile{}, err
 	}
+	hosts, err := store.ParseProfileHosts(string(hostsData))
+	if err != nil {
+		return HAProfile{}, err
+	}
 	var sharedHosts []store.HostRecord
-	for _, rec := range store.ParseHosts(string(hostsData)) {
+	for _, rec := range hosts {
 		if isNodeSelfHost(rec.Name) {
 			continue
 		}
@@ -206,8 +210,12 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		if err != nil {
 			return nil, err
 		}
+		currentHosts, err := store.ParseProfileHosts(string(curHostsData))
+		if err != nil {
+			return nil, err
+		}
 		var selfHosts []store.HostRecord
-		for _, rec := range store.ParseHosts(string(curHostsData)) {
+		for _, rec := range currentHosts {
 			if isNodeSelfHost(rec.Name) {
 				selfHosts = append(selfHosts, rec)
 			}
