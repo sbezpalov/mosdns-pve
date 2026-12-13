@@ -444,11 +444,16 @@ grep -Fq 'TRIAL_PORT должен быть целым числом' "$WORK/trial
   "$REAL_SLEEP" 0 &
   dead_pid=$!
   wait "$dead_pid" || true
+  mosdns_listener_verification_plan() {
+    : > "$WORK/dead-watch-plan"
+    return 1
+  }
   start_ts=$(date +%s)
   if wait_for_config_dns 10 "$WORK/custom-listen.yaml" "$dead_pid" 2>"$WORK/dead-watch.log"; then
     fail "wait_for_config_dns должен завершиться ошибкой при смерти процесса"
   fi
   elapsed=$(( $(date +%s) - start_ts ))
+  [ ! -e "$WORK/dead-watch-plan" ] || fail "запрошен план проверки для завершившегося процесса"
   [ "$elapsed" -lt 3 ] || fail "wait_for_config_dns ждал слишком долго ($elapsed с) после смерти процесса"
   grep -Fq "процесс mosdns ($dead_pid) завершился" "$WORK/dead-watch.log"
 )

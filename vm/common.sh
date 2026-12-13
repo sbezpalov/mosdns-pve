@@ -603,25 +603,26 @@ wait_for_config_dns() (
   attempts=$1
   watch_pid=${3:-}
   [ "$attempts" -gt 0 ] || exit 1
+  check_watched_process() {
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
+      exit 1
+    fi
+  }
+  check_watched_process
   plan=$(mosdns_listener_verification_plan "${2:-$MOSDNS_DIR/config.yaml}") || {
     log "не удалось подготовить проверку DNS"
     exit 1
   }
   while [ "$attempts" -gt 0 ]; do
-    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
-      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
-      exit 1
-    fi
+    check_watched_process
     if startup_read_lock "$MOSDNS_DIR"; then
       if failed=$(probe_dns_plan "$plan"); then exit 0; fi
     else
       failed="mosdns ещё загружает конфигурацию"
     fi
     unlock_startup
-    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
-      log "процесс mosdns ($watch_pid) завершился до подтверждения DNS"
-      exit 1
-    fi
+    check_watched_process
     attempts=$((attempts - 1))
     [ "$attempts" -eq 0 ] || sleep 1
   done
