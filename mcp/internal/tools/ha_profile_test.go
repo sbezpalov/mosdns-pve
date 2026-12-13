@@ -106,6 +106,23 @@ func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 	}
 }
 
+func TestProfileRejectsReversedTemplates(t *testing.T) {
+	files := profileFiles()
+	files["conf.d/aaaa-policy.pass.yaml"] = blockPolicy
+	files["conf.d/aaaa-policy.block.yaml"] = passPolicy
+	s := explainFixture(t, files)
+	for _, mode := range []string{"block", "pass"} {
+		p := testProfile()
+		p.AAAABlocked = mode == "block"
+		if _, err := s.ImportProfile(t.Context(), p, true, false, false); err == nil {
+			t.Errorf("import accepted reversed %s template", mode)
+		}
+		if _, err := s.SetPolicy(t.Context(), mode, "", true, false, false); err == nil {
+			t.Errorf("set_policy accepted reversed %s template", mode)
+		}
+	}
+}
+
 func TestProfileRequiresRequestedAAAATemplate(t *testing.T) {
 	p := testProfile()
 	p.AAAABlocked = true
@@ -129,7 +146,7 @@ func TestProfileRequiresRequestedAAAATemplate(t *testing.T) {
 func TestProfileUsesValidatedUpstreams(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",
-		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
+		"conf.d/aaaa-policy.pass.yaml": passPolicy,
 	})
 	p := testProfile()
 	p.Upstreams = []store.Upstream{{Group: "local", Tag: " local_1 ", Addr: " 192.0.2.1 ", DialAddr: "  "}}
@@ -158,7 +175,7 @@ func TestProfilePartialForeignUpstreams(t *testing.T) {
 		}
 		s := explainFixture(t, map[string]string{
 			"hosts-home.txt":               "",
-			"conf.d/aaaa-policy.pass.yaml": "plugins: []",
+			"conf.d/aaaa-policy.pass.yaml": passPolicy,
 			file:                           current,
 		})
 		result, err := s.ImportProfile(t.Context(), p, true, false, false)
@@ -175,7 +192,7 @@ func TestProfilePartialForeignUpstreams(t *testing.T) {
 func TestProfileConflictingZoneStates(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",
-		"conf.d/aaaa-policy.pass.yaml": "plugins: []",
+		"conf.d/aaaa-policy.pass.yaml": passPolicy,
 	})
 	p := testProfile()
 	p.LocalZones = []store.Zone{{Name: "lan", Active: false}, {Name: "LAN", Active: true}}

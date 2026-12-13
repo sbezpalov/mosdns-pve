@@ -1087,8 +1087,12 @@ func (s *Service) aaaaPolicyChange(block bool) (runtime.Change, error) {
 	if err != nil {
 		return runtime.Change{}, err
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return runtime.Change{}, fmt.Errorf("пустой шаблон %s", name)
+	blocked, err := store.ReadAAAAPolicy(data)
+	if err != nil {
+		return runtime.Change{}, fmt.Errorf("%s: %w", name, err)
+	}
+	if blocked != block {
+		return runtime.Change{}, fmt.Errorf("шаблон %s задаёт противоположную политику AAAA", name)
 	}
 	return runtime.Change{Rel: "conf.d/aaaa-policy.yaml", Data: data}, nil
 }
