@@ -10,6 +10,36 @@ import (
 const passPolicy = "plugins: [{tag: aaaa_policy, type: sequence, args: [{exec: return}]}]"
 const blockPolicy = "plugins: [{tag: aaaa_policy, type: sequence, args: [{matches: qtype 28, exec: 'reject   0'}]}]"
 
+func TestProfileComparesAdsPolicy(t *testing.T) {
+	files := profileFiles()
+	const file = "ads-exceptions.txt"
+	files[file] = "full:REPORT.example#ui\nfull:report.example\n"
+	p, err := explainFixture(t, files).ExportProfile(t.Context())
+	if err != nil || p.AdsFilter != "on" || strings.Join(p.AdsExceptions, ",") != "full:report.example" {
+		t.Fatalf("export: %+v, %v", p, err)
+	}
+	files[file] = "full:report.example\n"
+	if _, err := explainFixture(t, files).ImportProfile(t.Context(), p, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{file, "lists/ads-domains.txt"} {
+		files[key] = "# ADS_FILTER=off\n"
+		change, err := explainFixture(t, files).ImportProfile(t.Context(), p, true, false, false)
+		if err == nil || !strings.Contains(err.Error(), "ADS_FILTER") || len(change.Preview) != 0 {
+			t.Fatalf("accepted mismatch %s: %+v, %v", key, change, err)
+		}
+		files[file] = "full:report.example\n"
+	}
+	off, err := explainFixture(t, files).ExportProfile(t.Context())
+	if err != nil || off.AdsFilter != "off" || off.Fingerprint == p.Fingerprint {
+		t.Fatalf("disabled: %+v, %v", off, err)
+	}
+	files[file] = "domain:example.org\n"
+	if _, err := explainFixture(t, files).ExportProfile(t.Context()); err == nil {
+		t.Fatal("accepted broad exception")
+	}
+}
+
 func TestProfileReadsEffectiveAAAAPolicy(t *testing.T) {
 	const file = "conf.d/aaaa-policy.yaml"
 	for _, invalid := range []string{"", "plugins: [", "plugins: []"} {

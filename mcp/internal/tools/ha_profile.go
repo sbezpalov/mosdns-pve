@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
@@ -28,10 +29,41 @@ type HAProfile struct {
 	ExtraAllow    []string           `json:"extra_allow"`
 	ForceBlock    []string           `json:"force_block"`
 	ExtraBlock    []string           `json:"extra_block"`
+	AdsFilter     string             `json:"ads_filter,omitempty"`
+	AdsExceptions []string           `json:"ads_exceptions,omitempty"`
 	ExtraRU       []string           `json:"extra_ru"`
 	Upstreams     []store.Upstream   `json:"upstreams"`
 	AAAABlocked   bool               `json:"aaaa_blocked"`
 	Note          string             `json:"note,omitempty"`
+}
+
+// Сверяем опубликованный режим и точные правила без переноса update-lists.conf.
+func (s *Service) adsPolicy() (string, []string, error) {
+	mode := "on"
+	if s.adsDisabled() {
+		mode = "off"
+	}
+	const file = "ads-exceptions.txt"
+	body, _, err := s.optionalHostSource(file)
+	if err != nil {
+		return "", nil, err
+	}
+	var rules []string
+	for i, line := range strings.Split(body, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		rule := strings.TrimSpace(line)
+		if rule == "" {
+			continue
+		}
+		name, ok := strings.CutPrefix(rule, "full:")
+		checked, err := validate.HostName(name)
+		if !ok || err != nil || name != checked {
+			return "", nil, fmt.Errorf("%s:%d: ожидается full:имя.домен", file, i+1)
+		}
+		rules = append(rules, strings.ToLower(rule))
+	}
+	slices.Sort(rules)
+	return mode, slices.Compact(rules), nil
 }
 
 func isNodeSelfHost(name string) bool {
@@ -143,7 +175,13 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	if err != nil {
 		return HAProfile{}, fmt.Errorf("%s: %w", policyFile, err)
 	}
+	mode, exceptions, err := s.adsPolicy()
+	if err != nil {
+		return HAProfile{}, err
+	}
 	profile := HAProfile{
+		AdsFilter:     mode,
+		AdsExceptions: exceptions,
 		SchemaVersion: 1,
 		Hosts:         sharedHosts,
 		PTRNets:       ensureEmptySlice(store.ListPTRNets(string(ptrData))),
@@ -199,6 +237,15 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 	}
 
 	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
+		if prof.AdsFilter != "" || len(prof.AdsExceptions) != 0 {
+			mode, rules, err := s.adsPolicy()
+			if err != nil {
+				return nil, err
+			}
+			if mode != prof.AdsFilter || !slices.Equal(rules, prof.AdsExceptions) {
+				return nil, fmt.Errorf("согласуйте ADS_FILTER и ads-exceptions.txt на обоих узлах перед импортом")
+			}
+		}
 		var changes []runtime.Change
 
 		// 1. Локальные зоны + маркер .lan
