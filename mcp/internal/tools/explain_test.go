@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,31 @@ func explainFixture(t *testing.T, files map[string]string) *Service {
 		}
 	}
 	return &Service{Dir: dir}
+}
+
+func TestExplainAdsPolicy(t *testing.T) {
+	files := map[string]string{
+		"lists/ads-domains.txt": "domain:ads.example\n",
+		"extra-block.txt":       "full:manual.ads.example\n",
+		"ads-exceptions.txt":    "full:ads.example\nfull:manual.ads.example\n",
+		"lists/threat-ips.txt":  "198.51.100.77/32\n",
+	}
+	s := explainFixture(t, files)
+	got, err := s.Explain(t.Context(), "ads.example", "A", "198.51.100.77")
+	if err != nil || got.Verdict != "BLOCKED_THREAT_IP" || !strings.Contains(strings.Join(got.Notes, " "), "ads-exceptions.txt:1") {
+		t.Fatalf("exception: %+v, %v", got, err)
+	}
+	for name, route := range map[string]string{"child.ads.example": "ads_domains", "manual.ads.example": "block_domains"} {
+		got, err = s.Explain(t.Context(), name, "A", "")
+		if err != nil || got.Route != route {
+			t.Fatalf("%s: %+v, %v", name, got, err)
+		}
+	}
+	files["lists/ads-domains.txt"] = "# ADS_FILTER=off\n"
+	got, err = explainFixture(t, files).Explain(t.Context(), "child.ads.example", "A", "")
+	if err != nil || !strings.Contains(strings.Join(got.Notes, " "), "ADS_FILTER=off") {
+		t.Fatalf("off: %+v, %v", got, err)
+	}
 }
 
 func TestExplainAAAAPolicySpacing(t *testing.T) {

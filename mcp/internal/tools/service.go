@@ -146,6 +146,17 @@ func (s *Service) ShowHosts(context.Context) (HostView, error) {
 	}, nil
 }
 
+func (s *Service) adsDisabled() bool {
+	const marker = "# ADS_FILTER=off\n"
+	const rel = "lists/ads-domains.txt"
+	info, err := os.Lstat(filepath.Join(s.Dir, rel))
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(marker)) {
+		return false
+	}
+	data, err := s.read(rel)
+	return err == nil && string(data) == marker
+}
+
 func (s *Service) optionalHostSource(rel string) (string, bool, error) {
 	path := filepath.Join(s.Dir, rel)
 	info, err := os.Lstat(path)
@@ -327,8 +338,9 @@ func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
 		view.Rules = append(view.Rules, RuleSummary{List: kind, File: rel, Count: len(store.ListRules(string(body))), Editable: true})
 	}
 	tdEnabled, tiEnabled := s.threatFeedFlags()
+	adsEnabled := !s.adsDisabled()
 	for _, item := range []RuleSummary{
-		{List: "ads", File: "lists/ads-domains.txt", Editable: false},
+		{List: "ads", File: "lists/ads-domains.txt", Editable: false, Enabled: &adsEnabled},
 		{List: "ru", File: "lists/ru-domains.txt", Editable: false},
 		{List: "geoip_ru", File: "lists/geoip-ru.txt", Editable: false},
 		{List: "threat_domains", File: "lists/threat-domains.txt", Editable: false, Enabled: &tdEnabled},

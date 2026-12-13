@@ -59,6 +59,16 @@ class ExplainDomainTests(unittest.TestCase):
         (self.dir / "lists/threat-ips.txt").write_text("198.51.100.77#comment\n", encoding="ascii")
         self.assertEqual(MOD.explain(self.dir, "feed.test", resp_ip="198.51.100.77")["verdict"], "BLOCKED_THREAT_IP")
 
+    def test_ads_policy(self):
+        (self.dir / "ads-exceptions.txt").write_text("full:ads.example\nfull:track.example\n", encoding="ascii")
+        result = MOD.explain(self.dir, "ads.example", resp_ip="198.51.100.77")
+        self.assertIn("ads-exceptions.txt:1", " ".join(result["notes"]))
+        self.assertEqual(result["verdict"], "BLOCKED_THREAT_IP")
+        self.assertEqual(MOD.explain(self.dir, "child.ads.example")["route"], "ads_domains")
+        self.assertEqual(MOD.explain(self.dir, "track.example")["route"], "block_domains")
+        (self.dir / "lists/ads-domains.txt").write_bytes(b"# ADS_FILTER=off\n")
+        self.assertIn("ADS_FILTER=off", MOD.explain(self.dir, "child.ads.example")["notes"])
+
     def test_local_host_and_ptr(self):
         res = MOD.explain(self.dir, "wb.home.arpa")
         self.assertEqual(res["verdict"], "LOCAL_HOST")

@@ -341,15 +341,29 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
             result.update(verdict="BLOCKED_THREAT", route="threat_domains", rcode="NXDOMAIN", matched=threat_match)
             return result
 
-    ads_match = find_domain_match(config_dir, ["lists/ads-domains.txt", "extra-block.txt"], qname)
+    ads_path = config_dir / "lists/ads-domains.txt"
+    marker = b"# ADS_FILTER=off\n"
+    try:
+        if ads_path.is_file() and ads_path.stat().st_size == len(marker) and ads_path.read_bytes() == marker:
+            result["notes"].append("ADS_FILTER=off")
+    except OSError:
+        pass
+    ads_match = find_domain_match(config_dir, ["extra-block.txt", "lists/ads-domains.txt"], qname)
     if ads_match:
+        manual = ads_match["file"] == "extra-block.txt"
+        exception = None if manual else find_domain_match(config_dir, ["ads-exceptions.txt"], qname)
         if allow_match:
             result["notes"].append(
                 f"Разблокировано белым списком {allow_match['file']}:{allow_match['line']} ({allow_match['rule']}) "
                 f"поверх {ads_match['file']}:{ads_match['line']} ({ads_match['rule']})"
             )
+        elif exception and exception["rule"].lower() == "full:" + qname:
+            result["notes"].append(f"Исключение для рекламы ads-exceptions.txt:{exception['line']} ({exception['rule']})")
         else:
-            result.update(verdict="BLOCKED_ADS", route="block_domains", rcode="NXDOMAIN", matched=ads_match)
+            if manual:
+                result["notes"].append("Ручной запрет extra-block.txt")
+            route = "block_domains" if manual else "ads_domains"
+            result.update(verdict="BLOCKED_ADS", route=route, rcode="NXDOMAIN", matched=ads_match)
             return result
 
     # 7. Upstream routing (RU vs Foreign)

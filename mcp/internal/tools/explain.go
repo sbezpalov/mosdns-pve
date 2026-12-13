@@ -218,15 +218,26 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 		}
 		view.Notes = append(view.Notes, fmt.Sprintf("Разблокировано белым списком %s:%d (%s) поверх %s:%d (%s)", allowMatch.File, allowMatch.Line, allowMatch.Rule, threatMatch.File, threatMatch.Line, threatMatch.Rule))
 	}
-	if adsMatch, ok := s.findDomainMatch([]string{"lists/ads-domains.txt", "extra-block.txt"}, qname); ok {
-		if !allowOK {
+	if s.adsDisabled() {
+		view.Notes = append(view.Notes, "ADS_FILTER=off")
+	}
+	if adsMatch, ok := s.findDomainMatch([]string{"extra-block.txt", "lists/ads-domains.txt"}, qname); ok {
+		manual := adsMatch.File == "extra-block.txt"
+		if allowOK {
+			view.Notes = append(view.Notes, fmt.Sprintf("Разблокировано белым списком %s:%d (%s) поверх %s:%d (%s)", allowMatch.File, allowMatch.Line, allowMatch.Rule, adsMatch.File, adsMatch.Line, adsMatch.Rule))
+		} else if ex, found := s.findDomainMatch([]string{"ads-exceptions.txt"}, qname); !manual && found && strings.EqualFold(ex.Rule, "full:"+qname) {
+			view.Notes = append(view.Notes, fmt.Sprintf("Исключение для рекламы ads-exceptions.txt:%d (%s)", ex.Line, ex.Rule))
+		} else {
 			view.Verdict = "BLOCKED_ADS"
-			view.Route = "block_domains"
+			view.Route = "ads_domains"
+			if manual {
+				view.Route = "block_domains"
+				view.Notes = append(view.Notes, "Ручной запрет extra-block.txt")
+			}
 			view.RCode = "NXDOMAIN"
 			view.Matched = &adsMatch
 			return view, nil
 		}
-		view.Notes = append(view.Notes, fmt.Sprintf("Разблокировано белым списком %s:%d (%s) поверх %s:%d (%s)", allowMatch.File, allowMatch.Line, allowMatch.Rule, adsMatch.File, adsMatch.Line, adsMatch.Rule))
 	}
 
 	// 7. Маршрут upstream (RU vs Foreign).
