@@ -198,6 +198,20 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns", 
     if not state.is_dir():
         return
 
+    # The state directory may point at a volume. The dump itself must be
+    # a regular file, even when its routing stamp still matches.
+    cache = config_dir / CACHE_DUMP
+    try:
+        mode = cache.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if stat.S_ISLNK(mode):
+            cache.unlink()
+            print("Удалена символическая ссылка вместо файла DNS-кеша.", file=sys.stderr)
+        elif not stat.S_ISREG(mode):
+            raise ValueError("public-cache.dump должен быть обычным файлом")
+
     if preserve_auto_lists is None:
         preserve_auto_lists = should_preserve_auto_lists(config_dir)
 
@@ -221,7 +235,6 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns", 
             pass
 
     # Remove the old data before publishing the new digest.
-    cache = config_dir / CACHE_DUMP
     if cache.is_symlink() or cache.is_file():
         cache.unlink(missing_ok=True)
         print("Сброшен сохранённый DNS-кэш для изменившейся маршрутизации.", file=sys.stderr)

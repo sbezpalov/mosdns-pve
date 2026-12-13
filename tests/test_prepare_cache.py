@@ -16,6 +16,37 @@ SPEC.loader.exec_module(MOD)
 
 
 class PrepareCacheTests(unittest.TestCase):
+    def test_matching_stamp_does_not_authorize_dump_link(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "state"
+            state.mkdir()
+            (state / "cache-routes.sha256").write_bytes(b"A")
+            target = root / "operator-file"
+            target.write_bytes(b"untouched")
+            dump = root / MOD.CACHE_DUMP
+            try:
+                dump.symlink_to(target)
+            except OSError as exc:
+                if sys.platform == "win32" and exc.winerror == 1314:
+                    self.skipTest("Windows symlink privilege unavailable")
+                raise
+            with patch.object(MOD, "route_digest", return_value=b"A"):
+                MOD.prepare_cache(root)
+            self.assertFalse(dump.is_symlink())
+            self.assertEqual(target.read_bytes(), b"untouched")
+
+    def test_non_regular_dump_stops_startup_without_removing_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dump = root / MOD.CACHE_DUMP
+            dump.mkdir(parents=True)
+            (dump.parent / "cache-routes.sha256").write_bytes(b"A")
+            with patch.object(MOD, "route_digest", return_value=b"A"):
+                with self.assertRaises(ValueError):
+                    MOD.prepare_cache(root)
+            self.assertTrue(dump.is_dir())
+
     def _make_fake_mosdns(self, work: Path) -> Path:
         script = work / "fake_mosdns.py"
         script.write_text(
