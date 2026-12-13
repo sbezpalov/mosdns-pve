@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -24,7 +25,7 @@ def should_preserve_auto_lists(config_dir: Path) -> bool:
             text = stream.read().decode("utf-8", errors="replace")
     except OSError:
         return False
-    value = None
+    preserve = False
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -36,16 +37,12 @@ def should_preserve_auto_lists(config_dir: Path) -> bool:
         key, raw_val = line.split("=", 1)
         if key.strip() != "FLUSH_CACHE_ON_LIST_UPDATE":
             continue
-        val = raw_val.strip()
-        if len(val) >= 2 and val[0] in ("'", '"'):
-            quote = val[0]
-            end = val.find(quote, 1)
-            if end != -1 and (end == len(val) - 1 or val[end + 1 :].lstrip().startswith("#")):
-                val = val[1:end]
-        elif "#" in val:
-            val = val.split("#", 1)[0].strip()
-        value = val.strip().lower()
-    return value == "no"
+        # In a shell assignment, an adjacent '#' belongs to the value.
+        # Only a literal opt-out may relax the default invalidation policy.
+        preserve = key == key.strip() and re.fullmatch(
+            r"""(?:no|'no'|"no")(?:[ \t]+#.*)?""", raw_val, re.IGNORECASE
+        ) is not None
+    return preserve
 
 
 def open_regular(path):

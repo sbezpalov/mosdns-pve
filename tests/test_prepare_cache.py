@@ -165,6 +165,19 @@ class PrepareCacheTests(unittest.TestCase):
             MOD.prepare_cache(root, root / "config.yaml", str(binary))
             self.assertFalse(dump.exists())
 
+    def test_only_explicit_shell_assignment_preserves_auto_lists(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            conf = root / "update-lists.conf"
+            for value in ("no#typo", '"no"#typo', "' no '", " no", "no extra", "yes", ""):
+                with self.subTest(value=value):
+                    conf.write_text("FLUSH_CACHE_ON_LIST_UPDATE=" + value + "\n", encoding="utf-8")
+                    self.assertFalse(MOD.should_preserve_auto_lists(root))
+            for value in ("no", "'no'", '"no"', "no  # comment", "'no'\t# comment"):
+                with self.subTest(value=value):
+                    conf.write_text("export FLUSH_CACHE_ON_LIST_UPDATE=" + value + "\n", encoding="utf-8")
+                    self.assertTrue(MOD.should_preserve_auto_lists(root))
+
     def test_preserve_quoted_comment_in_update_lists_conf(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
