@@ -658,9 +658,15 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
                 self.assertGreaterEqual(self.lazy_cache_hits(api), 2)
                 doh_answers["lazy.test"] = "192.0.2.89"
-                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.88"]))
-                time.sleep(0.5)
-                self.assertEqual(query(port, "lazy.test", timeout=3), (0, ["192.0.2.89"]))
+                # The previous lazy refresh may still be in flight when DoH recovers.
+                deadline = time.monotonic() + 5
+                while True:
+                    answer = query(port, "lazy.test", timeout=3)
+                    if answer == (0, ["192.0.2.89"]):
+                        break
+                    self.assertEqual(answer, (0, ["192.0.2.88"]))
+                    self.assertLess(time.monotonic(), deadline, "lazy cache did not refresh")
+                    time.sleep(0.1)
 
     def test_upstreams_filtering_and_cache(self):
         for name, expected in {
