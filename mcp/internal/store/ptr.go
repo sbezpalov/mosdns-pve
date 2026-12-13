@@ -7,18 +7,15 @@ import (
 )
 
 // GeneratePTR собирает PTR-записи (in-addr.arpa и ip6.arpa) из hosts-home.txt.
-// Строки с «#» пропускаются, первое имя для адреса побеждает.
+// Текст с первого «#» пропускается, первое имя для адреса побеждает.
 // Пустой результат заменяется служебной записью, потому что плагин arbitrary
 // не принимает пустой файл.
 func GeneratePTR(hosts string) string {
 	seen := map[string]struct{}{}
 	var b strings.Builder
 	for _, line := range strings.Split(hosts, "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
-		}
-		fields := strings.Fields(trim)
+		data, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(data)
 		if len(fields) < 2 {
 			continue
 		}
@@ -31,9 +28,6 @@ func GeneratePTR(hosts string) string {
 		}
 		name = strings.TrimSuffix(name, ".")
 		for _, field := range fields[1:] {
-			if strings.HasPrefix(field, "#") {
-				break
-			}
 			ip := net.ParseIP(field)
 			if ip == nil {
 				continue

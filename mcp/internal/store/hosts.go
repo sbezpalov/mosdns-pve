@@ -162,15 +162,10 @@ func parseHostLine(line string) (hostLine, bool) {
 		rest = strings.TrimSpace(strings.TrimPrefix(rest, "#lan:"))
 	}
 	comment := ""
-	idxSpace := strings.Index(rest, " #")
-	idxTab := strings.Index(rest, "\t#")
-	idx := idxSpace
-	if idx < 0 || (idxTab >= 0 && idxTab < idx) {
-		idx = idxTab
-	}
-	if idx >= 0 {
-		comment = rest[idx:]
-		rest = strings.TrimSpace(rest[:idx])
+	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
+		data := strings.TrimRight(rest[:idx], " \t")
+		comment = rest[len(data):]
+		rest = data
 	}
 	fields := strings.Fields(rest)
 	if len(fields) < 2 {
