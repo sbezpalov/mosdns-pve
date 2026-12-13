@@ -73,6 +73,16 @@ class FlattenDlcTest(unittest.TestCase):
         self.assertFalse((self.directory / "unexpected.txt").exists())
         self.assertFalse((self.directory / "fixture").exists())
 
+    def test_invalid_ads_include_preserves_both_outputs(self):
+        self.ru.write_bytes(b"domain:old.ru\n")
+        self.ads.write_bytes(b"domain:old.ads\n")
+        self.write_archive({"category-ru": "new.ru\n", "category-ads-all": "include:missing\n"})
+        result = self.convert()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown category", result.stderr)
+        self.assertEqual(self.ru.read_bytes(), b"domain:old.ru\n")
+        self.assertEqual(self.ads.read_bytes(), b"domain:old.ads\n")
+
     def test_missing_and_cyclic_includes_fail(self):
         for rule, expected_error in (
             ("include:missing", "unknown category"),

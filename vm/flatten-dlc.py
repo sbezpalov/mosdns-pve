@@ -116,8 +116,9 @@ def main(argv):
     _, filename, ru_category, ru_output, ads_category, ads_output = argv
     try:
         entries, includes = parse_categories(read_categories(filename))
-        for category, output in ((ru_category, ru_output), (ads_category, ads_output)):
-            rules = flatten(entries, includes, category)
+        ru_rules = flatten(entries, includes, ru_category)
+        ads_rules = flatten(entries, includes, ads_category)
+        for rules, output in ((ru_rules, ru_output), (ads_rules, ads_output)):
             with Path(output).open("w", encoding="utf-8", newline="\n") as result:
                 result.writelines(f"{rule}\n" for rule in rules)
     except (ValueError, OSError, EOFError, RecursionError, tarfile.TarError) as error:
