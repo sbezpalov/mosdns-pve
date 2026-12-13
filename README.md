@@ -288,6 +288,9 @@ nslookup wb.home.arpa 10.10.10.53
 ```sh
 mosdns-ctl status        # версия, состояние службы, возраст и размеры списков, querylog
 mosdns-ctl explain ya.ru # трассировка маршрута домена или IP по файлам без querylog
+mosdns-ctl explain example.com A 192.0.2.1 --json
+# Тот же запрос с именованными параметрами
+mosdns-ctl explain example.com --type A --resp-ip 192.0.2.1 --json
 mosdns-ctl test          # контрольные запросы
 mosdns-ctl check         # пробный запуск текущей конфигурации на 127.0.0.1:15353
 curl -s http://127.0.0.1:9099/metrics | head

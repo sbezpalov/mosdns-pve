@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,6 +190,22 @@ class ExplainDomainTests(unittest.TestCase):
         tip_allow = MOD.explain(self.dir, "allowed.example", resp_ip="198.51.100.77")
         self.assertEqual(tip_allow["verdict"], "ROUTE_FOREIGN")
         self.assertEqual(tip_allow["rcode"], "UPSTREAM")
+
+    def test_cli_documented_positional_arguments(self):
+        def run(*args):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(MOD.main([str(self.dir), "world.example", *args, "--json"]), 0)
+            return json.loads(buf.getvalue())
+
+        self.assertEqual(run("TXT"), run("--type", "TXT"))
+        ip = "198.51.100.77"
+        self.assertEqual(run("A", ip), run("-t", "A", "--resp-ip", ip))
+        self.assertEqual(run("A", ip)["verdict"], "BLOCKED_THREAT_IP")
+        for args in (("A", "-t", "AAAA"), ("A", ip, "--resp-ip", ip)):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                run(*args)
+            self.assertEqual(error.exception.code, 2)
 
     def test_cli_json_and_errors(self):
         buf = io.StringIO()

@@ -417,13 +417,20 @@ def main(argv=None) -> int:
     )
     parser.add_argument("config_dir", help="каталог конфигурации mosdns (/etc/mosdns)")
     parser.add_argument("target", help="доменное имя или IP-адрес (для PTR)")
-    parser.add_argument("--type", "-t", default="A", dest="qtype", help="тип записи: A, AAAA, PTR, SRV, TXT, HTTPS")
+    parser.add_argument("record_type", nargs="?", help="тип записи (по умолчанию A)")
+    parser.add_argument("answer_ip", nargs="?", help="IP из ответа для проверки по спискам")
+    parser.add_argument("--type", "-t", dest="qtype", help="тип записи: A, AAAA, PTR, SRV, TXT, HTTPS")
     parser.add_argument("--resp-ip", default=None, help="проверить ответный IP по geoip-ru, bogus-ips и threat-ips")
     parser.add_argument("--json", action="store_true", dest="as_json", help="вывести результат в JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
+    if args.record_type is not None and args.qtype is not None:
+        parser.error("тип записи указан дважды")
+    if args.answer_ip is not None and args.resp_ip is not None:
+        parser.error("IP из ответа указан дважды")
 
     try:
-        res = explain(Path(args.config_dir), args.target, qtype=args.qtype, resp_ip=args.resp_ip)
+        res = explain(Path(args.config_dir), args.target, qtype=args.qtype or args.record_type or "A",
+                      resp_ip=args.resp_ip or args.answer_ip)
     except ValueError as err:
         print(f"ошибка: {err}", file=sys.stderr)
         return 2
