@@ -139,6 +139,18 @@ class ExplainDomainTests(unittest.TestCase):
         self.assertEqual(MOD.explain(self.dir, "missing.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NXDOMAIN")
         self.assertEqual(MOD.explain(self.dir, "1.55.16.172.in-addr.arpa", qtype="TXT")["verdict"], "PRIVATE_PTR")
 
+    def test_arbitrary_matches_only_requested_type(self):
+        (self.dir / "local-records.txt").write_text(
+            "alias.home.arpa. 300 IN CNAME wb.home.arpa.\n", encoding="ascii"
+        )
+        (self.dir / "generated/local-names.txt").write_text("full:alias.home.arpa\n", encoding="ascii")
+        self.assertEqual(MOD.explain(self.dir, "alias.home.arpa", "CNAME")["verdict"], "LOCAL_RECORD")
+        for qtype in ("A", "AAAA", "ANY"):
+            with self.subTest(qtype=qtype):
+                result = MOD.explain(self.dir, "alias.home.arpa", qtype)
+                self.assertEqual(result["verdict"], "LOCAL_NODATA")
+                self.assertEqual(result["rcode"], "NOERROR")
+
     def test_optional_zone_fields_and_quoted_spaces(self):
         for header in ("", "300 ", "IN ", "300 IN ", "IN 300 "):
             with self.subTest(header=header):

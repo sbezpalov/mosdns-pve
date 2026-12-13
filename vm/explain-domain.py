@@ -177,7 +177,7 @@ def find_arbitrary_match(config_dir: Path, rel_files, qname: str, qtype: str):
             if len(fields) != 2:
                 continue
             rtype, rdata = fields[0].upper(), fields[1]
-            if qtype == "ANY" or rtype == qtype or rtype == "CNAME":
+            if rtype == qtype:
                 return {"file": rel, "line": lineno, "type": rtype, "rdata": rdata}
     return None
 
