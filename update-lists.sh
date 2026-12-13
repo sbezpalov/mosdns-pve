@@ -312,7 +312,8 @@ limited_curl() ( # HELPER BUDGET OUT URL [CURL_OPTIONS...]
   curl_limit=$budget
   # Для пустого остатка curl с лимитом 0 отключил бы ограничение.
   if [ "$budget" = 0 ]; then curl_limit=1; fi
-  set -- "$@" --globoff --max-filesize "$curl_limit" -o "$file" -- "$url"
+  # curl игнорирует пользовательский curlrc, только если -q идёт первым.
+  set -- -q "$@" --globoff --max-filesize "$curl_limit" -o "$file" -- "$url"
   case "$(uname -s)" in
     Linux|Darwin) python3 "$helper" curl-with-limit "$budget" "$@" ;;
     *) curl "$@" ;;

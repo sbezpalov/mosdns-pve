@@ -28,6 +28,7 @@ REAL_MV=$(command -v mv)
 REAL_SLEEP=$(command -v sleep)
 cat > "$WORK/bin/curl" <<'SH'
 #!/bin/sh
+[ "$1" = -q ] || exit 90
 url=
 out=
 has_k=0
