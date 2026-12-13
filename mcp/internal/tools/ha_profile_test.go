@@ -189,6 +189,18 @@ func TestProfilePartialForeignUpstreams(t *testing.T) {
 	}
 }
 
+func TestProfileRejectsNonSuffixZones(t *testing.T) {
+	files := profileFiles()
+	files["local-zones.txt"] = "home.arpa\nfull:printer.example\n"
+	s := explainFixture(t, files)
+	if _, err := s.ExportProfile(t.Context()); err == nil || !strings.Contains(err.Error(), "local-zones.txt:2") {
+		t.Errorf("export skipped exact name: %v", err)
+	}
+	if result, err := s.ImportProfile(t.Context(), testProfile(), true, false, false); err == nil || !strings.Contains(err.Error(), "local-zones.txt:2") {
+		t.Fatalf("import would replace zones with %q, err=%v", result.Preview["local-zones.txt"], err)
+	}
+}
+
 func TestProfileExplicitSuffixZone(t *testing.T) {
 	files := profileFiles()
 	files["local-zones.txt"] = "domain:home.arpa\n#lan: domain:lan\n"

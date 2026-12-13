@@ -1,6 +1,9 @@
 package store
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Zone — суффикс из local-zones.txt.
 type Zone struct {
@@ -10,8 +13,18 @@ type Zone struct {
 
 // ParseZones читает local-zones.txt. Строка «#lan: имя» — выключенная зона .lan.
 func ParseZones(content string) []Zone {
+	zones, _ := parseZones(content, false)
+	return zones
+}
+
+// ParseProfileZones не позволяет потерять правила, которые не являются суффиксами.
+func ParseProfileZones(content string) ([]Zone, error) {
+	return parseZones(content, true)
+}
+
+func parseZones(content string, strict bool) ([]Zone, error) {
 	var out []Zone
-	for _, line := range strings.Split(content, "\n") {
+	for i, line := range strings.Split(content, "\n") {
 		trim := strings.TrimSpace(line)
 		if trim == "" || (strings.HasPrefix(trim, "#") && !strings.HasPrefix(trim, "#lan:")) {
 			continue
@@ -22,13 +35,19 @@ func ParseZones(content string) []Zone {
 			trim = strings.TrimSpace(strings.TrimPrefix(trim, "#lan:"))
 		}
 		token, ok := ruleToken(trim)
-		token = strings.TrimPrefix(token, "domain:")
-		if !ok || token == "" || strings.Contains(token, ":") {
+		if !ok {
 			continue
 		}
-		out = append(out, Zone{Name: strings.TrimSuffix(token, "."), Active: active})
+		name := strings.TrimSuffix(strings.TrimPrefix(token, "domain:"), ".")
+		if name == "" || strings.Contains(name, ":") {
+			if strict {
+				return nil, fmt.Errorf("local-zones.txt:%d: HA-профиль версии 1 поддерживает только суффиксы зон", i+1)
+			}
+			continue
+		}
+		out = append(out, Zone{Name: name, Active: active})
 	}
-	return out
+	return out, nil
 }
 
 // ZoneFor подбирает самую длинную зону, которой принадлежит имя.

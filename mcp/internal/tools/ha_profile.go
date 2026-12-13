@@ -83,6 +83,10 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	if err != nil {
 		return HAProfile{}, err
 	}
+	zones, err := store.ParseProfileZones(string(zonesData))
+	if err != nil {
+		return HAProfile{}, err
+	}
 	var adZones []string
 	if adData, err := s.read(store.ForwardZonesFile); err == nil {
 		adZones = store.ListForwardZones(string(adData))
@@ -143,7 +147,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		SchemaVersion: 1,
 		Hosts:         sharedHosts,
 		PTRNets:       ensureEmptySlice(store.ListPTRNets(string(ptrData))),
-		LocalZones:    ensureEmptyZoneSlice(store.ParseZones(string(zonesData))),
+		LocalZones:    ensureEmptyZoneSlice(zones),
 		ForwardZones:  ensureEmptySlice(adZones),
 		Allow:         allow,
 		ExtraAllow:    extraAllow,
@@ -198,6 +202,13 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		var changes []runtime.Change
 
 		// 1. Локальные зоны + маркер .lan
+		if current, err := s.read("local-zones.txt"); err == nil {
+			if _, err := store.ParseProfileZones(string(current)); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		lanActive := false
 		var zLines []string
 		zLines = append(zLines, "# Локальные зоны mosdns.")
