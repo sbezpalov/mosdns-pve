@@ -54,6 +54,10 @@ while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
+if [ "${3:-}" = +short ]; then
+  [ "$7" != "${FAIL_DIG_NAME:-}" ] || exit 9
+  exit 0
+fi
 [ "$7" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
 if [ -n "${EXPECTED_LIVE_PORT:-}" ] && [ "$7" != "$TRIAL_PORT" ]; then
   port=$EXPECTED_LIVE_PORT
@@ -110,6 +114,13 @@ aaaa=$MOSDNS_DIR/conf.d/aaaa-policy.yaml
 pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
 printf 'fixture PTR\n' > "$ptr"
 cp "$ptr" "$WORK/expected-ptr"
+
+# Контрольные запросы продолжаются после ошибки dig.
+ctl test >/dev/null
+if FAIL_DIG_NAME=wb.home.arpa ctl test > "$WORK/check-queries" 2>&1; then
+  fail "ctl test скрыл ошибку dig"
+fi
+grep -Fq 'doubleclick.net A' "$WORK/check-queries" || fail "ctl test прервал остальные запросы"
 
 # Формат снимка MCP совпадает с тем, который читает OpenRC при старте.
 mkdir -p "$pending" "$MOSDNS_DIR/.mcp-backup/last-good.v1"

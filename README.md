@@ -293,7 +293,7 @@ mosdns-ctl explain ya.ru # трассировка маршрута домена 
 mosdns-ctl explain example.com A 192.0.2.1 --json
 # Тот же запрос с именованными параметрами
 mosdns-ctl explain example.com --type A --resp-ip 192.0.2.1 --json
-mosdns-ctl test          # контрольные запросы
+mosdns-ctl test          # все контрольные запросы, код выхода 1 при ошибке dig
 mosdns-ctl check         # пробный запуск текущей конфигурации на 127.0.0.1:15353
 curl -s http://127.0.0.1:9099/metrics | head
 ```

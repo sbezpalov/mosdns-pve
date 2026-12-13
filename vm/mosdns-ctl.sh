@@ -522,10 +522,16 @@ case "$cmd" in
     endpoint=$(dns_probe_endpoint) || die "не удалось определить адрес DNS для проверки"
     host=${endpoint% *}
     port=${CHECK_PORT:-${endpoint##* }}
+    failed=0
     for q in "dns.home.arpa A" "wb.home.arpa A" "ya.ru A" "example.com A" "doubleclick.net A"; do
-      # shellcheck disable=SC2086
-      printf '%-24s -> %s\n' "$q" "$(dig +time=3 +tries=1 +short -p "$port" "@$host" $q | tr '\n' ' ')"
+      if answer=$(dig +time=3 +tries=1 +short -p "$port" "@$host" "${q% *}" "${q##* }"); then
+        printf '%-24s -> %s\n' "$q" "$(printf '%s' "$answer" | tr '\n' ' ')"
+      else
+        printf '%-24s -> ошибка dig (%s) %s\n' "$q" "$?" "$answer" >&2
+        failed=1
+      fi
     done
+    exit "$failed"
     ;;
   *) usage ;;
 esac
