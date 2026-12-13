@@ -296,8 +296,10 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
 
     # 3. Split-Horizon hosts-override (if present)
     m_ovr = find_host_match(config_dir, ["hosts-override.txt"], qname, qtype)
-    if m_ovr and m_ovr["answers"]:
+    if m_ovr and qtype in ("A", "AAAA"):
         result.update(verdict="SPLIT_HORIZON", route="hosts_override", rcode="NOERROR", matched=m_ovr)
+        if not m_ovr["answers"]:
+            result["notes"].append(f"В hosts-override.txt нет адреса типа {qtype}. Ответ пустой (NODATA).")
         return result
 
     # 4. AD zones (before AAAA policy and blocklists)

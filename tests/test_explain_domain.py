@@ -139,6 +139,19 @@ class ExplainDomainTests(unittest.TestCase):
         self.assertEqual(MOD.explain(self.dir, "missing.home.arpa", qtype="AAAA")["verdict"], "LOCAL_NXDOMAIN")
         self.assertEqual(MOD.explain(self.dir, "1.55.16.172.in-addr.arpa", qtype="TXT")["verdict"], "PRIVATE_PTR")
 
+    def test_split_horizon_missing_family_precedes_blocking(self):
+        (self.dir / "hosts-override.txt").write_text(
+            "forced.example 192.0.2.1\nblocked.corp.example 2001:db8::1\n", encoding="ascii"
+        )
+        for name, kind in (("forced.example", "AAAA"), ("blocked.corp.example", "A")):
+            with self.subTest(name=name):
+                result = MOD.explain(self.dir, name, kind)
+                self.assertEqual(result["verdict"], "SPLIT_HORIZON")
+                self.assertEqual(result["rcode"], "NOERROR")
+                self.assertEqual(result["matched"]["answers"], [])
+        self.assertEqual(MOD.explain(self.dir, "forced.example", "HTTPS")["verdict"], "BLOCKED_FORCE")
+        self.assertEqual(MOD.explain(self.dir, "blocked.corp.example", "TXT")["verdict"], "AD_FORWARD")
+
     def test_arbitrary_matches_only_requested_type(self):
         (self.dir / "local-records.txt").write_text(
             "alias.home.arpa. 300 IN CNAME wb.home.arpa.\n", encoding="ascii"
