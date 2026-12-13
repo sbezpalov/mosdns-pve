@@ -22,7 +22,7 @@ mosdns_api_listeners() (
 
 mosdns_api_ok() (
   mosdns_api_listeners || exit 1
-  response=$(curl -fsS --proto '=http' --noproxy '*' --max-time "${1:-5}" \
+  response=$(curl -q -fsS --proto '=http' --noproxy '*' --max-time "${1:-5}" \
     -w '\n%{http_code}' http://127.0.0.1:9099/metrics) || exit 1
   code=${response##*'
 '}

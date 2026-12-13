@@ -187,6 +187,16 @@ if command -v curl >/dev/null 2>&1; then
   curl_home=$(python3 -c 'import os,sys; sys.stdout.write(os.path.abspath(sys.argv[1]))' "$WORK/curl-home")
   out=$(CURL_HOME="$curl_home" MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" up)
   [ "$out" = 0 ] || fail "настройки curl включили переход по редиректу"
+
+  # Проверка установщика и Docker использует тот же endpoint. В копии
+  # меняем только порт, проверку /proc/net подменяем для локальных фикстур.
+  check_guest_metrics() {
+    sed "s/127[.]0[.]0[.]1:9099/127.0.0.1:$1/g" "$ROOT/installer/remote/api-check.sh" > "$WORK/guest-api.sh"
+    # shellcheck disable=SC2016
+    CURL_HOME="$curl_home" sh -c '. "$1"; mosdns_api_listeners() { return 0; }; mosdns_api_ok' _ "$WORK/guest-api.sh"
+  }
+  check_guest_metrics "$port" || fail "проверка API гостя отклонила метрики"
+  if check_guest_metrics "$rport"; then fail "проверка API гостя приняла редирект из-за .curlrc"; fi
 fi
 out=$(MOSDNS_METRICS_URL="http://127.0.0.1:${rport}/metrics" "$SCRIPT" up)
 [ "$out" = 0 ] || fail "редирект не должен считаться живым API, получено: $out"
