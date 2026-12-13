@@ -167,11 +167,14 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 	}
 
 	// 3. Split-Horizon (если подключён hosts-override.txt).
-	if ovrMatch, ok := s.findHostMatch([]string{"hosts-override.txt"}, qname, qt); ok && len(ovrMatch.Answers) > 0 {
+	if ovrMatch, ok := s.findHostMatch([]string{"hosts-override.txt"}, qname, qt); ok && (qt == "A" || qt == "AAAA") {
 		view.Verdict = "SPLIT_HORIZON"
 		view.Route = "hosts_override"
 		view.RCode = "NOERROR"
 		view.Matched = &ovrMatch
+		if len(ovrMatch.Answers) == 0 {
+			view.Notes = append(view.Notes, fmt.Sprintf("В hosts-override.txt нет адреса типа %s. Ответ пустой (NODATA).", qt))
+		}
 		return view, nil
 	}
 
