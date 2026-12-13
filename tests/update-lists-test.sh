@@ -142,6 +142,9 @@ fi
 SH
 cat > "$WORK/bin/mv" <<'SH'
 #!/bin/sh
+if [ -n "${FAIL_ETAG_PATH:-}" ] && [ "${3:-}" = "$FAIL_ETAG_PATH" ]; then
+  exit 1
+fi
 if [ "${PUBLISH_SCENARIO:-}" = metadata-interrupt ] && [ "${3:-}" = "$MOSDNS_DIR/lists/.prev.pending" ]; then
   [ "$PPID" = "$(cat "$FIXTURE_DIR/interrupted-updater")" ] || exit 2
   "$REAL_MV" "$@" || exit 1
@@ -209,6 +212,34 @@ unchanged() {
     [ ! -e "$MOSDNS_DIR/lists/ads-domains.txt" ] &&
     grep -Fxq '198.51.100.0/24' "$MOSDNS_DIR/lists/geoip-ru.txt"
 }
+
+check_etag_publication() {
+  local MOSDNS_DIR="$WORK/etag-config" RESTART_STATE="$WORK/etag-restarts"
+  local cache="$WORK/etag-config/lists/.etag-cache" stage="$WORK/etag-config/lists/.prev.pending/metadata/etag-cache"
+  local key scenario
+  export MOSDNS_DIR RESTART_STATE
+  prepare
+  mkdir -p "$cache"
+  key=$(printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+  for scenario in body etag interrupted complete; do
+    mkdir -p "$stage"
+    printf 'old\n' > "$cache/$key.body"
+    printf '"old"\n' > "$cache/$key.etag"
+    printf '"new"\n' > "$stage/$key.etag"
+    if [ "$scenario" != interrupted ]; then printf 'new\n' > "$stage/$key.body"; fi
+    if FAIL_ETAG_PATH="$cache/$key.$scenario" BASE_FAIL_DLC=1 updater; then exit 1; fi
+    [ ! -e "$MOSDNS_DIR/lists/.prev.pending" ]
+    if [ "$scenario" = complete ]; then
+      grep -Fxq '"new"' "$cache/$key.etag"
+      grep -Fxq new "$cache/$key.body"
+    elif [ -f "$cache/$key.etag" ]; then
+      grep -Fxq '"old"' "$cache/$key.etag"
+      grep -Fxq old "$cache/$key.body"
+    fi
+    unchanged
+  done
+}
+check_etag_publication
 
 check_short_dlc_mirror() {
   local MOSDNS_DIR="$WORK/short-dlc-config" RESTART_STATE="$WORK/short-dlc-restarts" limit key

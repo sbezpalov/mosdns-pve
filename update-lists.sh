@@ -159,9 +159,19 @@ finish_list_metadata() (
   if [ -e "$staged_etag" ] || [ -L "$staged_etag" ]; then
     [ -d "$staged_etag" ] && [ ! -L "$staged_etag" ] || exit 1
     if mkdir -p -- "$etag_dir"; then
-      for ef in "$staged_etag"/*; do
-        [ -f "$ef" ] || continue
-        mv -fT "$ef" "$etag_dir/${ef##*/}" || rm -f -- "$ef" || true
+      # Метка разрешает повторное использование тела. При сбое между
+      # переименованиями следующая загрузка должна идти без If-None-Match.
+      for tag in "$staged_etag"/*.etag; do
+        [ -f "$tag" ] && [ ! -L "$tag" ] || continue
+        key=${tag##*/}
+        key=${key%.etag}
+        body="$staged_etag/$key.body"
+        rm -f -- "$etag_dir/$key.etag" || continue
+        [ -f "$body" ] && [ ! -L "$body" ] || continue
+        if ! mv -fT "$body" "$etag_dir/$key.body" ||
+          ! mv -fT "$tag" "$etag_dir/$key.etag"; then
+          log 'ПРЕДУПРЕЖДЕНИЕ: не удалось сохранить пару ETag и тела ответа'
+        fi
       done
     fi
     rm -rf -- "$staged_etag" || exit 1
@@ -365,8 +375,10 @@ fetch_base() { # SOURCE URL OUT
   if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ]; then
     new_etag=$(etag_header_value "$fb_hdr")
     if [ -n "$new_etag" ]; then
-      printf '%s\n' "$new_etag" > "$METADATA/etag-cache/$fb_key.etag" &&
-        cp -f "$3" "$METADATA/etag-cache/$fb_key.body" || true
+      if ! cp -f "$3" "$METADATA/etag-cache/$fb_key.body" ||
+        ! printf '%s\n' "$new_etag" > "$METADATA/etag-cache/$fb_key.etag"; then
+        rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body" || return 1
+      fi
     fi
   fi
 }
