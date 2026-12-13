@@ -52,9 +52,10 @@ gen_ptr() (
     fi
   fi
   need_cmd python3
-  tmp=$(mktemp "$out.XXXXXX") || die "не удалось подготовить файл PTR"
-  tmp_names=$(mktemp "$names_out.XXXXXX") || die "не удалось подготовить список локальных имён"
-  trap 'rm -f -- "$tmp" "$tmp_names"' EXIT
+  stage=$(mktemp -d "$MOSDNS_DIR/generated/.ptr.XXXXXX") || die "не удалось подготовить каталог PTR"
+  trap 'rm -rf -- "$stage"' EXIT
+  tmp="$stage/ptr"
+  tmp_names="$stage/names"
   python3 -B - "$node_hosts" "$hosts" "$local_records" "$tmp" "$tmp_names" <<'PY' || die "не удалось собрать PTR"
 import ipaddress
 import pathlib
@@ -142,8 +143,21 @@ if not name_lines:
 ptr_out.write_text("\n".join(ptr_lines) + "\n", encoding="utf-8")
 names_out.write_text("\n".join(name_lines) + "\n", encoding="utf-8")
 PY
-  if ! chmod 0644 "$tmp" "$tmp_names" || ! mv -fT "$tmp" "$out" || ! mv -fT "$tmp_names" "$names_out"; then
-    die "не удалось опубликовать PTR"
+  chmod 0644 "$tmp" "$tmp_names" || die "не удалось установить права файлов PTR"
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    cp -pP "$out" "$stage/previous" || die "не удалось сохранить прежние PTR"
+  fi
+  mv -fT "$tmp" "$out" || die "не удалось опубликовать PTR"
+  if ! mv -fT "$tmp_names" "$names_out"; then
+    if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+      if ! mv -fT "$stage/previous" "$out"; then
+        trap - EXIT
+        die "не удалось восстановить PTR, копия в $stage/previous"
+      fi
+    else
+      rm -f -- "$out" || die "не удалось удалить новые PTR после ошибки публикации"
+    fi
+    die "не удалось опубликовать список локальных имён"
   fi
   log "PTR пересобраны: $(wc -l < "$out") записей"
 )

@@ -136,6 +136,43 @@ for bad in hosts-home.txt generated/hosts-node.txt local-records.txt generated/l
   cmp "$WORK/expected-ptr" "$broken/generated/ptr-home.txt"
 done
 
+# Ошибка публикации local-names.txt не должна оставлять новую версию PTR.
+(
+  export REAL_MV
+  REAL_MV=$(command -v mv)
+  mkdir "$WORK/fail-names"
+  cat > "$WORK/fail-names/mv" <<'SH'
+#!/bin/sh
+case "$3" in
+  */local-names.txt) : > "$MOSDNS_DIR/failed"; exit 1 ;;
+esac
+case "$2" in */previous) [ "${FAIL_RESTORE:-}" != yes ] || exit 1 ;; esac
+exec "$REAL_MV" "$@"
+SH
+  chmod +x "$WORK/fail-names/mv"
+  pair="$WORK/pair"
+  mkdir -p "$pair/generated"
+  printf 'wb.home.arpa 10.10.10.2\n' > "$pair/hosts-home.txt"
+  target="$pair/generated/ptr-home.txt"
+  fail_publish() { PATH="$WORK/fail-names:$PATH" MOSDNS_DIR="$pair" ctl gen-ptr; }
+  for previous in absent present; do
+    if [ "$previous" = present ]; then cp "$WORK/expected-ptr" "$target"; fi
+    if fail_publish >/dev/null 2>&1; then fail "gen-ptr скрыл ошибку замены local-names"; fi
+    [ -f "$pair/failed" ]
+    rm "$pair/failed"
+    if [ "$previous" = present ]; then
+      cmp "$WORK/expected-ptr" "$target"
+    else
+      [ ! -e "$target" ] || fail "после ошибки остался новый PTR"
+    fi
+  done
+  if FAIL_RESTORE=yes fail_publish >"$WORK/restore.log" 2>&1; then fail "gen-ptr скрыл ошибку отката"; fi
+  for saved in "$pair/generated"/.ptr.*/previous; do
+    cmp "$WORK/expected-ptr" "$saved"
+    grep -Fq "$saved" "$WORK/restore.log"
+  done
+)
+
 # Формат снимка MCP совпадает с тем, который читает OpenRC при старте.
 mkdir -p "$pending" "$MOSDNS_DIR/.mcp-backup/last-good.v1"
 printf '%s' "$MOSDNS_DIR/hosts-home.txt" > "$pending/path-1"
