@@ -96,6 +96,8 @@ for part in items:
         sys.exit(f"некорректный CIDR в MOSDNS_MCP_ACL: {part}")
     if net.prefixlen == 0:
         sys.exit("MOSDNS_MCP_ACL не должен содержать маску /0 (0.0.0.0/0 или ::/0)")
+    if net.version == 6 and net.prefixlen == 96 and net.network_address.ipv4_mapped is not None:
+        sys.exit("MOSDNS_MCP_ACL: сеть ::ffff:0:0/96 охватывает все адреса IPv4")
     normalized.append(str(net))
 print(",".join(normalized))
 PY

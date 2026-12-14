@@ -88,13 +88,21 @@ fi
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 10.0.0.0/0 > "$WORK/badacl0.log" 2>&1; then
   fail "принят ACL 10.0.0.0/0 с маской /0"
 fi
+for mapped in '::ffff:0.0.0.0/96' '::ffff:192.0.2.20/96' '0:0:0:0:0:ffff:0:0/96'; do
+  if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+    --acl "127.0.0.1/32,$mapped" > "$WORK/mapped.log" 2>&1; then
+    fail "установщик принял всю сеть IPv4 через $mapped"
+  fi
+  grep -Fq 'MOSDNS_MCP_ACL' "$WORK/mapped.log" || fail "нет диагностики ACL для $mapped"
+  [ ! -e "$MOSDNS_MCP_BIN" ] || fail "бинарник установлен до проверки IPv4-mapped ACL"
+done
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --listen '127.0.0.1:8765;id' > "$WORK/badlisten.log" 2>&1; then
   fail "принят небезопасный --listen"
 fi
 
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
-  --listen 127.0.0.1:8765 --acl 127.0.0.1/32 > "$WORK/loop.log" 2>&1
+  --listen 127.0.0.1:8765 --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1
 [ -x "$MOSDNS_MCP_BIN" ] || fail "mosdns-mcp не установлен"
 [ -s "$MOSDNS_MCP_ETC_DIR/token" ] || fail "не сгенерирован токен MCP"
 token_val=$(cat "$MOSDNS_MCP_ETC_DIR/token")
