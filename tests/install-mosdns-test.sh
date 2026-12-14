@@ -176,6 +176,24 @@ make_archive v5.3.4-0-g1234567
 digest=$(sha256sum "$TEST_ARCHIVE")
 make_release "sha256:${digest%% *}"
 prepare
+# Без читаемой конфигурации нельзя перезапускать работающую службу даже один раз.
+mv "$MOSDNS_DIR/config.yaml" "$WORK/saved-config.yaml"
+for kind in missing directory; do
+  if [ "$kind" = directory ]; then mkdir "$MOSDNS_DIR/config.yaml"; fi
+  if install_test > "$WORK/config-error.log" 2>&1; then
+    echo "пропущен пробный запуск ($kind)" >&2
+    exit 1
+  fi
+  grep -Fq 'config.yaml для пробного запуска' "$WORK/config-error.log"
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+  [ ! -e "$MOSDNS_BIN.pending" ]
+  old_version
+done
+rmdir "$MOSDNS_DIR/config.yaml"
+MOSDNS_BIN="$WORK/target/first-install" install_test --no-restart
+[ "$("$WORK/target/first-install" version)" = v5.3.4-0-g1234567 ]
+[ "$(cat "$RESTART_STATE")" = 0 ]
+mv "$WORK/saved-config.yaml" "$MOSDNS_DIR/config.yaml"
 printf '#!/bin/sh\nprintf "v5.3.39\n"\n' > "$MOSDNS_BIN.prev"
 chmod +x "$MOSDNS_BIN.prev"
 if RESTART_SCENARIO=fail install_test; then exit 1; fi

@@ -208,13 +208,12 @@ restart_running=0
 if [ "$restart" -eq 1 ] && command -v rc-service >/dev/null 2>&1 && rc-service "$SERVICE" status >/dev/null 2>&1; then
   need_cmd dig
   [ -x "$MOSDNS_BIN" ] || die "сервис запущен, но предыдущий бинарник недоступен для отката"
-  restart_running=1
-fi
-if [ "$restart_running" -eq 1 ] && [ -r "$MOSDNS_DIR/config.yaml" ]; then
-  need_cmd dig
+  [ -f "$MOSDNS_DIR/config.yaml" ] && [ -r "$MOSDNS_DIR/config.yaml" ] \
+    || die "нет доступного файла $MOSDNS_DIR/config.yaml для пробного запуска; рабочий бинарник не заменён"
   copy_tree "$MOSDNS_DIR" "$tmp/tree" || die "не удалось подготовить копию конфигурации для проверки"
   MOSDNS_BIN="$tmp/mosdns" trial_start "$tmp/tree" 9>&- \
     || die "новый бинарник $tag не прошёл пробный запуск; рабочий бинарник не заменён"
+  restart_running=1
 fi
 ensure_user
 if [ -x "$MOSDNS_BIN" ]; then
