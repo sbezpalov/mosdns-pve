@@ -439,6 +439,14 @@ fi
   printf '%s\r\n' 'WORKDIR="path with spaces" # comment' "HOSTS_FILE=$literal" > "$PARAMS_FILE"
   cd "$WORK"
   load_params
+  for invalid in '127.0.0.1:65536' '127.0.0.1' '127.0.0.1:' ':0' '::1:8765' 'unix://'; do
+    if (INSTALL_MCP=yes MCP_LISTEN="$invalid" validate_params) 2>/dev/null; then
+      fail "принят некорректный MCP_LISTEN=$invalid"
+    fi
+  done
+  for valid in 'unix:///run/mcp.sock' '/run/mcp.sock' '[::1]:65535' ':8765' 'localhost:1'; do
+    (INSTALL_MCP=yes MCP_LISTEN="$valid" validate_params) || fail "отклонён MCP_LISTEN=$valid"
+  done
   (
     MCP_ACL=$' 192.0.2.1/32 ,\t2001:db8::/64 '
     validate_params

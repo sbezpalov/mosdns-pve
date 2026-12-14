@@ -164,6 +164,11 @@ validate_params() {
     || fail "MCP_VERSION должен быть latest или vX.Y.Z"
   [[ -n $MCP_LISTEN && $MCP_LISTEN =~ ^[]A-Za-z0-9._:/[-]+$ ]] \
     || fail "MCP_LISTEN содержит недопустимые символы"
+  if [[ $INSTALL_MCP == yes && $MCP_LISTEN != /* && $MCP_LISTEN != unix://?* ]]; then
+    local listen_re='^([A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\]):([1-9][0-9]{0,4})$'
+    [[ $MCP_LISTEN =~ $listen_re ]] && [ "${BASH_REMATCH[2]}" -le 65535 ] \
+      || fail "MCP_LISTEN требует host:port с портом 1–65535 или путь Unix-сокета"
+  fi
   validate_zabbix_servers MCP_ACL "$MCP_ACL"
   [ -n "$MCP_ACL" ] || fail "MCP_ACL не должен быть пустым"
   # После проверки пробелы допустимы только по краям элементов.

@@ -682,6 +682,11 @@ function Resolve-InstallerSetting {
   }
   $mcpListen = if ($script:Bound.ContainsKey('McpListen') -and -not [string]::IsNullOrWhiteSpace($McpListen)) { $McpListen.Trim() } else { [string]$defaults['MCP_LISTEN'] }
   Assert-SafeToken -Name 'MCP_LISTEN' -Value $mcpListen
+  if ($installMcp -eq 'yes' -and $mcpListen -cnotmatch '^(?:/|unix://.)') {
+    if ($mcpListen -notmatch '^(?:[A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\]):([1-9][0-9]{0,4})$' -or [int]$Matches[1] -gt 65535) {
+      throw 'MCP_LISTEN требует host:port с портом 1–65535 или путь Unix-сокета'
+    }
+  }
   if ([string]::IsNullOrWhiteSpace($mcpListen) -or $mcpListen -notmatch '^[A-Za-z0-9._:/\[\]-]+$') { throw "MCP_LISTEN недопустим: $mcpListen" }
   $mcpAcl = if ($script:Bound.ContainsKey('McpAcl') -and -not [string]::IsNullOrWhiteSpace($McpAcl)) { $McpAcl.Trim() } else { [string]$defaults['MCP_ACL'] }
   Assert-SafeToken -Name 'MCP_ACL' -Value $mcpAcl

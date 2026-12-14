@@ -116,8 +116,14 @@ try {
       if ($LASTEXITCODE -ne 1) { throw "Accepted invalid -$option $invalidList" }
     }
   }
-  & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen '127.0.0.1:8765;id'
-  if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on invalid -McpListen' }
+  foreach ($badListen in @('127.0.0.1:8765;id', 'localhost:65536', '127.0.0.1', 'localhost:', ':0', '::1:8765', 'unix://')) {
+    & $installer -Mode Vm -DryRun -PveHost 192.0.2.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen $badListen
+    if ($LASTEXITCODE -ne 1) { throw "Accepted invalid -McpListen $badListen" }
+  }
+  foreach ($validListen in @('unix:///run/mcp.sock', '/run/mcp.sock', '[::1]:65535', ':8765', 'localhost:1')) {
+    & $installer -Mode Vm -DryRun -PveHost 192.0.2.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen $validListen
+    if ($LASTEXITCODE -ne 0) { throw "Rejected valid -McpListen $validListen" }
+  }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '0.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -PveFirewallDnsCidrs 0.0.0.0/0' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '192.168.0.0/0'

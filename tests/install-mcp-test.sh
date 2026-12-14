@@ -96,6 +96,13 @@ for mapped in '::ffff:0.0.0.0/96' '::ffff:192.0.2.20/96' '0:0:0:0:0:ffff:0:0/96'
   grep -Fq 'MOSDNS_MCP_ACL' "$WORK/mapped.log" || fail "нет диагностики ACL для $mapped"
   [ ! -e "$MOSDNS_MCP_BIN" ] || fail "бинарник установлен до проверки IPv4-mapped ACL"
 done
+for invalid in '127.0.0.1:65536' '127.0.0.1' '127.0.0.1:' ':0' '::1:8765' 'unix://'; do
+  if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --listen "$invalid" > "$WORK/badlisten.log" 2>&1; then
+    fail "принят некорректный --listen $invalid"
+  fi
+  grep -Fq -- '--listen' "$WORK/badlisten.log" || fail "нет диагностики адреса $invalid"
+  [ ! -e "$MOSDNS_MCP_BIN" ] || fail "бинарник установлен при ошибке адреса"
+done
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --listen '127.0.0.1:8765;id' > "$WORK/badlisten.log" 2>&1; then
   fail "принят небезопасный --listen"
 fi

@@ -85,7 +85,14 @@ import ipaddress, os, re, sys
 listen, acl_raw, want_tls, conf = sys.argv[1:]
 if not re.fullmatch(r"[A-Za-z0-9._:/\[\]-]+", listen):
     sys.exit(f"некорректный адрес --listen: {listen}")
-if want_tls == "0" and not os.path.lexists(conf) and not listen.startswith(("/", "unix://")):
+is_socket = listen.startswith(("/", "unix://"))
+if listen == "unix://":
+    sys.exit("пустой путь Unix-сокета --listen")
+if not is_socket:
+    tcp = re.fullmatch(r"(?:[A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\]):([1-9][0-9]{0,4})", listen)
+    if not tcp or int(tcp[1]) > 65535:
+        sys.exit("--listen требует host:port с портом 1–65535 или путь Unix-сокета")
+if want_tls == "0" and not os.path.lexists(conf) and not is_socket:
     # Как в config.Validate сервера MCP. Существующий conf.d сохраняет свою пару TLS.
     host = listen.rpartition(":")[0].removeprefix("[").removesuffix("]")
     try:
