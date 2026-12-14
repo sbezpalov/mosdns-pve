@@ -115,6 +115,26 @@ class PrepareCacheTests(unittest.TestCase):
                 self.assertFalse(dump.exists())
                 self.assertEqual(stamp.read_bytes(), b"A")
 
+    def test_scalar_includes_track_each_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_tree(root)
+            binary = str(self._make_fake_mosdns(root))
+            config = root / "config.yaml"
+            data = json.loads(config.read_bytes())
+            data["include"] = "conf.d/forward-local.yaml,conf.d/second.yaml"
+            config.write_text(json.dumps(data), encoding="utf-8")
+            second = root / "conf.d/second.yaml"
+            second.write_bytes(b'{"plugins":[]}')
+            dump = root / MOD.CACHE_DUMP
+            MOD.prepare_cache(root, config, binary)
+            dump.write_bytes(b"warm")
+            MOD.prepare_cache(root, config, binary)
+            self.assertEqual(dump.read_bytes(), b"warm")
+            second.write_bytes(b'{"plugins":[], "include":[]}')
+            MOD.prepare_cache(root, config, binary)
+            self.assertFalse(dump.exists())
+
     def test_default_invalidates_on_auto_lists(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -85,7 +85,11 @@ def hash_config_tree(digest, binary, config_dir, config_file, work, parents=()):
     parsed.unlink()
     if not isinstance(config, dict):
         raise ValueError("некорректная конфигурация")
-    for include in strings(config.get("include")):
+    # mosdns splits scalar include on commas, leaving list elements literal.
+    includes = config.get("include")
+    if isinstance(includes, str):
+        includes = includes.split(",") if includes else []
+    for include in strings(includes):
         yield from hash_config_tree(digest, binary, config_dir, config_dir / include, work, (*parents, path))
     yield from config.get("plugins") or []
 
