@@ -48,6 +48,21 @@ fi
 (
   # shellcheck source=tests/lib-python.sh
   . "$root/tests/lib-python.sh"
+  check_python_precedence() {
+    local PATH=$PATH saved
+    mkdir "$work/stub" "$work/shim"
+    printf '#!/bin/sh\nexit 41\n' > "$work/stub/python3"
+    printf '#!/bin/sh\nexit 0\n' > "$work/stub/python"
+    chmod +x "$work/stub/python3" "$work/stub/python"
+    PATH="$work/stub:$work/shim:$PATH"
+    tests_ensure_python3 "$work/shim"
+    [ "$(command -v python3)" = "$work/shim/python3" ] || exit 1
+    python3 -c 'import sys'
+    saved=$PATH
+    tests_ensure_python3 "$work/shim"
+    [ "$PATH" = "$saved" ] || exit 1
+  }
+  check_python_precedence
   tests_find_python() { printf '%s\n' python; }
   original_path=$PATH
   touch "$work/not-a-dir"

@@ -30,11 +30,8 @@ tests_ensure_python3() {
   mkdir -p -- "$bindir" || return 1
   printf '#!/bin/sh\nexec %s "$@"\n' "$resolved" > "$bindir/python3" || return 1
   chmod +x -- "$bindir/python3" || return 1
-  case ":$PATH:" in
-    *":$bindir:"*) ;;
-    *) PATH="$bindir:$PATH" ;;
-  esac
-  export PATH
+  # Каталог уже может стоять в PATH после нерабочего python3.
+  export PATH="$bindir:$PATH"
 }
 
 # Выбирает порты на loopback для пробного DNS, API и дополнительного слушателя.
