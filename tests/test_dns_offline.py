@@ -502,6 +502,14 @@ class RoutingTest(unittest.TestCase):
             prepare(self.binary, tree, data, tree, None)
             target = Path(data["include"][0])
             self.assertEqual(target, tree / "foreign.json")
+            scalar = {"include": f"before.yaml,{rel},after.yaml"}
+            stage = tree / "scalar"
+            stage.mkdir()
+            prepare(self.binary, tree, scalar, stage, None)
+            self.assertEqual(scalar["include"], ["before.yaml", str(stage / "foreign.json"), "after.yaml"])
+            self.assertEqual(json.loads((stage / "foreign.json").read_bytes()), json.loads(target.read_bytes()))
+            with self.assertRaisesRegex(ValueError, "один include"):
+                prepare(self.binary, tree, {"include": f"{rel},{rel}"}, stage, None)
             config = (ROOT / "config.yaml").read_text(encoding="utf-8").replace(rel, target.name)
             with router(self.binary, tree, config=config):
                 pass

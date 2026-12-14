@@ -170,6 +170,8 @@ def prepare_proxy(binary, directory, data, stage, account):
         except (KeyError, TypeError, AttributeError) as error:
             raise ValueError("несовместимый формат встроенных групп DNS") from error
         return
+    if isinstance(includes, str):
+        includes = includes.split(",")
     if not isinstance(includes, list) or includes.count(rel) != 1:
         raise ValueError("для proxy-fallback нужен один include conf.d/forward-foreign.yaml")
     target = stage / "foreign.json"
@@ -185,6 +187,7 @@ def prepare_proxy(binary, directory, data, stage, account):
     if account:
         os.chown(target, 0, account.pw_gid)
     includes[includes.index(rel)] = str(target)
+    data["include"] = includes
 
 
 def start(binary, directory, config, trial_port=None, ready_file=None):
