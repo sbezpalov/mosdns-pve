@@ -32,13 +32,12 @@ RUN arch=$(uname -m) \
          aarch64) asset=mosdns-linux-arm64.zip ;; \
          *) printf 'неподдерживаемая архитектура: %s\n' "$arch" >&2; exit 1 ;; \
        esac \
-    && grep -Fx "# MOSDNS_VERSION=v${MOSDNS_VERSION}" /tmp/mosdns.sha256 >/dev/null \
+    && pin=$(python3 -B /usr/local/lib/mosdns/mosdns_kit.py release-pin /tmp/mosdns.sha256 "$asset") \
+    && test "${pin%% *}" = "v${MOSDNS_VERSION}" \
     && curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 180 \
          -o "/tmp/${asset}" \
          "https://github.com/IrineSistiana/mosdns/releases/download/v${MOSDNS_VERSION}/${asset}" \
-    && grep -F " ${asset}" /tmp/mosdns.sha256 \
-         | awk -v file="/tmp/${asset}" '{print $1 "  " file}' \
-         | sha256sum -c - \
+    && printf '%s  %s\n' "${pin#* }" "/tmp/${asset}" | sha256sum -c - \
     && python3 -B /usr/local/lib/mosdns/mosdns_kit.py extract-release "/tmp/${asset}" /usr/local/bin/mosdns \
          --license /usr/local/share/licenses/mosdns/LICENSE \
     && setcap 'cap_net_bind_service=+ep' /usr/local/bin/mosdns \

@@ -23,6 +23,25 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_release_pin_requires_one_version_and_unique_exact_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "release.sha256"
+            asset = "mosdns-linux-amd64.zip"
+            args = ["release-pin", str(path), asset]
+            version = "# MOSDNS_VERSION=v5.3.4\n"
+            entry = "a" * 64 + "  " + asset + "\n"
+            path.write_text(version + entry, encoding="ascii")
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(mosdns_kit.main(args), 0)
+                self.assertEqual(output.getvalue(), "v5.3.4 " + "a" * 64 + "\n")
+            for data in (entry, version, version * 2 + entry, version + entry * 2,
+                         version + entry + "b" * 64 + "  " + asset, version + entry.strip() + ".bak",
+                         version + entry[1:], version.replace("v5", "../v5") + entry):
+                path.write_text(data, encoding="ascii")
+                with self.subTest(data=data), patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(mosdns_kit.main(args), 1)
+                    self.assertEqual(output.getvalue(), "")
+
     def test_release_zip_only_extracts_requested_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

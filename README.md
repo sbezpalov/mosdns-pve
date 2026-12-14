@@ -839,7 +839,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/docker-test.sh` | Рендеринг и итоговая конфигурация Compose. При доступном демоне проверяет образ, DNS из соседнего контейнера, API на loopback, подготовку SSH и жизненный цикл службы OpenRC на Alpine |
 | `( cd mcp && unformatted=$(gofmt -l .) && test -z "$unformatted" && go vet ./... && go test -race -count=1 ./... )` | Go-модуль MCP-сервера: форматирование, веттинг и все тесты с `-race` |
 | `python3 -B tests/test_dns_offline.py /path/to/mosdns` | Реальный DNS по UDP/TCP, PTR, ACL, правила маршрутизации, блокировку, кеш и метрики с локальными апстримами |
-| `bash tests/test-dns-release.sh` | Скачивание закреплённой сборки mosdns с проверкой SHA-256 и запуск того же DNS-набора под Linux, macOS или Windows Git Bash. При сбое TLS с кодом curl 35 допускаются два дополнительных запуска curl |
+| `bash tests/test-dns-release.sh` | Скачивание закреплённой сборки mosdns с проверкой SHA-256 и запуск того же DNS-набора под Linux, macOS или Windows Git Bash. Как и сборка Docker, тест до загрузки требует единственную версию и уникальную запись для каждого архива в `mosdns/mosdns-release.sha256`. При сбое TLS с кодом curl 35 допускаются два дополнительных запуска curl |
 
 На Windows без cgo вместо `go test -race` запустите `go test -count=1 ./...` из каталога `mcp/`.
 Если команды `yamllint` нет в `PATH`, тест Docker запускает `python3 -m yamllint`. Установите модуль в тот же Python, что и `PyYAML`.

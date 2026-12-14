@@ -62,6 +62,34 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def cmd_release_pin(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="mosdns_kit.py release-pin")
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("asset")
+    args = parser.parse_args(argv)
+    version = None
+    digests = {}
+    try:
+        for number, line in enumerate(args.manifest.read_text(encoding="utf-8").splitlines(), 1):
+            if line.startswith("# MOSDNS_VERSION="):
+                tag = line.partition("=")[2]
+                if version is not None or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+                    raise ValueError(f"строка {number}: неверная или повторная версия mosdns")
+                version = tag
+            elif line.strip() and not line.startswith("#"):
+                match = re.fullmatch(r"([0-9a-f]{64})[ \t]+(mosdns-[a-z0-9_-]+\.zip)", line)
+                if not match or match[2] in digests:
+                    raise ValueError(f"строка {number}: неверная или повторная запись SHA-256")
+                digests[match[2]] = match[1]
+        if not version or args.asset not in digests:
+            raise ValueError(f"нет версии или SHA-256 для {args.asset}")
+    except (OSError, ValueError) as error:
+        print(f"ОШИБКА: {args.manifest}: {error}", file=sys.stderr)
+        return 1
+    print(version, digests[args.asset])
+    return 0
+
+
 def cmd_extract_release(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="mosdns_kit.py extract-release")
     parser.add_argument("archive", type=Path)
@@ -710,6 +738,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     cmd, rest = args[0], args[1:]
     handlers = {
+        "release-pin": cmd_release_pin,
         "extract-release": cmd_extract_release,
         "extract-tar": cmd_extract_tar,
         "listeners": cmd_listeners,

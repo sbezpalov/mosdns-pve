@@ -5,8 +5,6 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RELEASE_PIN="$ROOT/mosdns/mosdns-release.sha256"
 [ -r "$RELEASE_PIN" ] || { printf 'Не найден файл версий %s\n' "$RELEASE_PIN" >&2; exit 2; }
-version=$(sed -n 's/^# MOSDNS_VERSION=//p' "$RELEASE_PIN" | head -n 1)
-[ -n "$version" ] || { printf 'В %s не указан # MOSDNS_VERSION=\n' "$RELEASE_PIN" >&2; exit 2; }
 binary=mosdns
 platform=$(uname -s)/$(uname -m)
 case "$platform" in
@@ -17,10 +15,8 @@ case "$platform" in
   MSYS*/x86_64|MINGW*/x86_64|CYGWIN*/x86_64)
     target=windows-amd64
     binary=mosdns.exe ;;
-  *) printf 'Не поддерживается платформа %s для %s\n' "$platform" "$version" >&2; exit 2 ;;
+  *) printf 'Не поддерживается платформа %s\n' "$platform" >&2; exit 2 ;;
 esac
-digest=$(awk -v asset="mosdns-${target}.zip" '$2 == asset { print $1; exit }' "$RELEASE_PIN")
-[[ $digest =~ ^[0-9a-f]{64}$ ]] || { printf 'В %s не найден SHA-256 для mosdns-%s.zip\n' "$RELEASE_PIN" "$target" >&2; exit 2; }
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -28,6 +24,8 @@ trap 'rm -rf -- "$work"' EXIT
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$work/bin"
 export PYTHONUTF8=1
+pin=$(python3 -B -X utf8 "$ROOT/vm/mosdns_kit.py" release-pin "$RELEASE_PIN" "mosdns-$target.zip")
+read -r version digest <<< "${pin%$'\r'}"
 
 download_release() {
   local delay status
