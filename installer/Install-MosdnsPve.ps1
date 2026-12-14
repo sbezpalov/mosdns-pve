@@ -663,6 +663,10 @@ function Resolve-InstallerSetting {
       }
     }
   }
+  $activeEndpoint = if ([string]::IsNullOrWhiteSpace($zabbixServerActive)) { $zabbixServer } else { $zabbixServerActive }
+  if ($installZabbix -eq 'yes' -and $activeEndpoint -match '/') {
+    throw 'ZABBIX_SERVER_ACTIVE: укажите адрес сервера активных проверок без CIDR (-ZabbixServerActive).'
+  }
   if (-not [string]::IsNullOrWhiteSpace($zabbixHostname)) {
     Assert-SafeToken -Name 'ZABBIX_HOSTNAME' -Value $zabbixHostname
     if ($zabbixHostname -match 'CHANGE_ME|#' -or $zabbixHostname -notmatch '^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$') {

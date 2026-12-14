@@ -100,6 +100,14 @@ try {
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 0.0.0.0/0' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '10.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 10.0.0.0/0' }
+  $zbxArgs = @{ Mode = 'Vm'; DryRun = $true; PveHost = '192.0.2.2'; Vmid = 153
+    VmPublicKey = $publicKey; InstallZabbixAgent = 'yes'; ZabbixServer = '192.0.2.0/24' }
+  & $installer @zbxArgs
+  if ($LASTEXITCODE -ne 1) { throw 'Inherited a CIDR as ServerActive' }
+  & $installer @zbxArgs -ZabbixServerActive '192.0.2.3:10051'
+  if ($LASTEXITCODE -ne 0) { throw 'Rejected a separate active endpoint with passive CIDR' }
+  & $installer @zbxArgs -ZabbixServerActive '192.0.2.3,2001:db8::/64'
+  if ($LASTEXITCODE -ne 1) { throw 'Accepted an explicit CIDR in ServerActive' }
   foreach ($invalidList in @('192.0.2.1/00', '::/000', '192.0.2.1/0.0.0.0', '192.0.2.1/32,')) {
     foreach ($option in @('McpAcl', 'ZabbixServer', 'ZabbixServerActive')) {
       $invalidArgs = @{}

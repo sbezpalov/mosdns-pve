@@ -433,6 +433,18 @@ fi
   printf '%s\r\n' 'WORKDIR="path with spaces" # comment' "HOSTS_FILE=$literal" > "$PARAMS_FILE"
   cd "$WORK"
   load_params
+  (
+    INSTALL_ZABBIX_AGENT=yes
+    ZABBIX_SERVER=192.0.2.0/24
+    for active in '' '192.0.2.3,2001:db8::/64'; do
+      if (ZABBIX_SERVER_ACTIVE=$active; validate_params) 2>"$WORK/active.err"; then
+        fail "в ServerActive прошла подсеть"
+      fi
+      grep -Fq ZABBIX_SERVER_ACTIVE "$WORK/active.err" || fail "нет подсказки для ServerActive"
+    done
+    ZABBIX_SERVER_ACTIVE=192.0.2.3:10051
+    validate_params
+  )
   [ "$WORKDIR" = 'path with spaces' ] || fail "не прочитано значение в кавычках"
   [ "$HOSTS_FILE" = "$literal" ] || fail "параметр должен быть литеральным"
   [ ! -e params-executed ] || fail "выполнена команда из файла параметров"

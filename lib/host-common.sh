@@ -156,6 +156,9 @@ validate_params() {
   case "$INSTALL_ZABBIX_AGENT" in yes|no) ;; *) fail "INSTALL_ZABBIX_AGENT должен быть yes или no" ;; esac
   validate_zabbix_servers ZABBIX_SERVER "$ZABBIX_SERVER"
   validate_zabbix_servers ZABBIX_SERVER_ACTIVE "$ZABBIX_SERVER_ACTIVE"
+  if [[ $INSTALL_ZABBIX_AGENT == yes && ${ZABBIX_SERVER_ACTIVE:-$ZABBIX_SERVER} == */* ]]; then
+    fail "ZABBIX_SERVER_ACTIVE: укажите адрес сервера активных проверок без CIDR"
+  fi
   case "$INSTALL_MCP" in yes|no) ;; *) fail "INSTALL_MCP должен быть yes или no" ;; esac
   [[ $MCP_VERSION == latest || $MCP_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] \
     || fail "MCP_VERSION должен быть latest или vX.Y.Z"

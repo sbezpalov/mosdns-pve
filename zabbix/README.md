@@ -141,7 +141,7 @@ doas rc-service zabbix-agent2 start
 | Параметр | Что подставить |
 |---|---|
 | `Server` | адрес сервера Zabbix, с которого разрешены пассивные проверки. Несколько адресов — через запятую |
-| `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
+| `ServerActive` | адрес сервера или прокси для активных проверок. Если в `ZABBIX_SERVER` указана подсеть, задайте `ZABBIX_SERVER_ACTIVE` явно, например `zabbix.example:10051` |
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
 | `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
 | `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists`, `mosdns.mcp`, `mosdns.socks5.status` |
