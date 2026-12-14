@@ -303,12 +303,76 @@ func TestProfileUsesValidatedUpstreams(t *testing.T) {
 	}
 }
 
+func TestProfilePartialKeepsOtherForwardOptions(t *testing.T) {
+	const file = "conf.d/forward-foreign.yaml"
+	for _, group := range []string{"doh", "dot"} {
+		files := profileFiles()
+		files[file] = `plugins:
+  - tag: forward_dot
+    type: forward
+    args:
+      upstreams:
+        - {tag: old_dot, addr: 'tls://dns.example', enable_pipeline: false, idle_timeout: 42}
+  - tag: forward_doh
+    type: forward
+    args:
+      upstreams:
+        - {tag: old_doh, addr: 'https://dns.example/query', enable_http3: true}
+  - tag: forward_foreign
+    type: fallback
+    args: {primary: forward_doh, secondary: forward_dot, threshold: 850}
+`
+		p := testProfile()
+		addr := map[string]string{"doh": "https://new.example/query", "dot": "tls://new.example"}
+		p.Upstreams = []store.Upstream{{Group: group, Tag: "new_server", Addr: addr[group]}}
+		result, err := explainFixture(t, files).ImportProfile(t.Context(), p, true, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Preview[file]
+		keep := []string{"threshold: 850", "new_server"}
+		if group == "doh" {
+			keep = append(keep, "old_dot", "enable_pipeline: false", "idle_timeout: 42")
+		} else {
+			keep = append(keep, "old_doh", "enable_http3: true")
+		}
+		for _, setting := range keep {
+			if !strings.Contains(got, setting) {
+				t.Errorf("%s: missing %q", group, setting)
+			}
+		}
+		if strings.Contains(got, "old_"+group) {
+			t.Errorf("%s: old upstream retained", group)
+		}
+	}
+}
+
+func TestProfilePartialRejectsAmbiguousGroups(t *testing.T) {
+	const file = "conf.d/forward-foreign.yaml"
+	const dot = "{tag: forward_dot, type: forward, args: {upstreams: [{tag: dot, addr: 'tls://dns.example'}]}}"
+	p := testProfile()
+	p.Upstreams = []store.Upstream{{Group: "doh", Tag: "new_doh", Addr: "https://new.example/query"}}
+	for _, plugins := range []string{
+		dot + ", " + dot,
+		"{tag: forward_dot, args: {upstreams: []}}",
+		"{tag: forward_dot, args: {upstreams: wrong}}",
+		"{tag: forward_dot, args: {}}",
+	} {
+		files := profileFiles()
+		files[file] = "plugins: [" + plugins + "]"
+		result, err := explainFixture(t, files).ImportProfile(t.Context(), p, true, false, false)
+		if err == nil || !strings.Contains(err.Error(), file) || len(result.Preview) != 0 {
+			t.Errorf("invalid partial merge for %q: %v", plugins, err)
+		}
+	}
+}
+
 func TestProfilePartialForeignUpstreams(t *testing.T) {
 	const file = "conf.d/forward-foreign.yaml"
 	p := testProfile()
 	p.Upstreams = []store.Upstream{{Group: "doh", Tag: "new_doh", Addr: "https://dns.example/dns-query"}}
 	for _, invalid := range []bool{true, false} {
-		current := "plugins: [{tag: forward_dot, args: {upstreams: [{tag: keep_dot, addr: 'tls://dns.example'}]}}]"
+		current := "plugins: [{tag: forward_dot, args: {upstreams: [{tag: keep_dot, addr: 'tls://dns.example', enable_pipeline: false}]}}]"
 		if invalid {
 			current = "plugins: ["
 		}
@@ -322,7 +386,8 @@ func TestProfilePartialForeignUpstreams(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), file) {
 				t.Fatalf("invalid foreign config: err = %v, preview = %q", err, result.Preview[file])
 			}
-		} else if err != nil || !strings.Contains(result.Preview[file], "keep_dot") || !strings.Contains(result.Preview[file], "new_doh") {
+		} else if err != nil || !strings.Contains(result.Preview[file], "keep_dot") || !strings.Contains(result.Preview[file], "new_doh") ||
+			!strings.Contains(result.Preview[file], "enable_pipeline: false") || !strings.Contains(result.Preview[file], "type: fallback") {
 			t.Fatalf("merged foreign config = %q, err = %v", result.Preview[file], err)
 		}
 	}

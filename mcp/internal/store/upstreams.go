@@ -69,6 +69,63 @@ func ReadUpstreams(data []byte, groupForTag map[string]string) ([]Upstream, erro
 	return out, nil
 }
 
+// MergeForeignGroup сохраняет цепочку получателя при замене одной группы.
+// При добавлении второй группы нужна новая цепочка с fallback, но параметры
+// существующей группы берём целиком, включая поля вне схемы HA-профиля.
+func MergeForeignGroup(current, generated []byte, group string) ([]byte, error) {
+	requested, other := "forward_doh", "forward_dot"
+	if group == "dot" {
+		requested, other = other, requested
+	} else if group != "doh" {
+		return nil, fmt.Errorf("ожидалась группа doh или dot")
+	}
+	old, err := decodeYAML(current)
+	if err != nil {
+		return nil, err
+	}
+	next, err := decodeYAML(generated)
+	if err != nil {
+		return nil, err
+	}
+	plugins := mapValue(rootOf(old), "plugins")
+	if plugins == nil || plugins.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("в файле upstream нет списка plugins")
+	}
+	seen := map[string]bool{}
+	for _, plugin := range plugins.Content {
+		tag := scalar(mapValue(plugin, "tag"))
+		if tag != requested && tag != other && tag != "forward_foreign" {
+			continue
+		}
+		if seen[tag] {
+			return nil, fmt.Errorf("повторный плагин %s", tag)
+		}
+		seen[tag] = true
+		if tag != "forward_foreign" {
+			_, list, err := upstreamPlugin(old, tag)
+			if err != nil || len(list.Content) == 0 {
+				return nil, fmt.Errorf("у плагина %s нет непустого списка upstreams", tag)
+			}
+		}
+	}
+	dst, src, tag := next, old, other
+	if seen[requested] && seen["forward_foreign"] {
+		dst, src, tag = old, next, requested
+	} else if !seen[other] {
+		return generated, nil
+	}
+	from, _, err := upstreamPlugin(src, tag)
+	if err != nil {
+		return nil, err
+	}
+	to, _, err := upstreamPlugin(dst, tag)
+	if err != nil {
+		return nil, err
+	}
+	*to = *from
+	return encodeYAML(dst)
+}
+
 // MutateUpstream меняет список upstream выбранного плагина.
 // dialAddr пустой при update оставляет прежний dial_addr, если clearDial=false.
 func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clearDial ...bool) ([]byte, error) {

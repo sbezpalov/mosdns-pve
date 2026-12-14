@@ -581,9 +581,11 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 			dohUps := byGroup["doh"]
 			dotUps := byGroup["dot"]
 			if len(dohUps) > 0 || len(dotUps) > 0 {
+				const foreignFile = "conf.d/forward-foreign.yaml"
+				var current []byte
 				if len(dohUps) == 0 || len(dotUps) == 0 {
-					const foreignFile = "conf.d/forward-foreign.yaml"
 					if curForeign, err := s.read(foreignFile); err == nil {
+						current = curForeign
 						curUps, err := store.ReadUpstreams(curForeign, map[string]string{"forward_doh": "doh", "forward_dot": "dot"})
 						if err != nil {
 							return nil, fmt.Errorf("%s: %w", foreignFile, err)
@@ -636,10 +638,18 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				} else {
 					fb.WriteString("  - tag: forward_foreign\n    type: sequence\n    args:\n      - exec: $seq_forward_dot\n")
 				}
-				changes = append(changes, runtime.Change{
-					Rel:  "conf.d/forward-foreign.yaml",
-					Data: []byte(fb.String()),
-				})
+				data := []byte(fb.String())
+				if current != nil {
+					group := "doh"
+					if len(byGroup["doh"]) == 0 {
+						group = "dot"
+					}
+					data, err = store.MergeForeignGroup(current, data, group)
+					if err != nil {
+						return nil, fmt.Errorf("%s: %w", foreignFile, err)
+					}
+				}
+				changes = append(changes, runtime.Change{Rel: foreignFile, Data: data})
 			}
 		}
 
