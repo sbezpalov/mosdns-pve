@@ -702,6 +702,32 @@ printf '%s\n' "$probe_out" | grep -Fxq 'service_status=started' || fail "probe-g
 probe_missing=$(MOSDNS_DIR="$WORK/no-such-dir" MOSDNS_BIN="$WORK/no-such-bin" MOSDNS_SBIN_DIR="$probe_sbin" probe_guest)
 printf '%s\n' "$probe_missing" | grep -Fxq 'mosdns_dir=no' || fail "probe-guest: должен сообщать mosdns_dir=no"
 
+# Два имени одного файла должны остановить распаковку до поиска и запуска комплекта.
+(
+  duplicate="$WORK/duplicate.tar.gz"
+  python3 -B - "$duplicate" <<'PY'
+import io
+import sys
+import tarfile
+with tarfile.open(sys.argv[1], "w:gz") as archive:
+    for name in ("kit/config.yaml", "./kit/./config.yaml"):
+        item = tarfile.TarInfo(name)
+        item.size = 1
+        archive.addfile(item, io.BytesIO(b"x"))
+PY
+  digest=$(sha256sum "$duplicate")
+  check_duplicate() {
+    if sh "$@" --sha256 "${digest%% *}" > "$WORK/duplicate.log" 2>&1; then
+      fail "принят архив с повторным путём: $1"
+    fi
+    grep -Fq 'ошибка распаковки архива' "$WORK/duplicate.log" || fail "повторный путь пропущен: $1"
+  }
+  export MOSDNS_KIT_HELPER="$WORK/missing-helper" MOSDNS_LIB="$ROOT/vm/common.sh"
+  check_duplicate "$ROOT/vm/upgrade-kit.sh" --from "$duplicate" --dry-run
+  check_duplicate "$ROOT/installer/remote/guest-upgrade.sh" --archive "$duplicate" --dry-run
+  check_duplicate "$ROOT/vm/install-mcp.sh" --archive "$duplicate" --no-start
+)
+
 # --- guest-upgrade.sh: SHA-256, защита путей, dry-run и применение на госте ---
 kit_stage=$WORK/kit-src
 mkdir -p "$kit_stage/zabbix/libexec" "$kit_stage/zabbix/zabbix_agent2.d" "$kit_stage/mcp/scripts" "$kit_stage/mcp/openrc"

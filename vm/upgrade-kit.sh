@@ -215,7 +215,7 @@ try:
                 dest.mkdir(parents=True, exist_ok=True)
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(member) as src, dest.open("wb") as dst:
+                with archive.extractfile(member) as src, dest.open("xb") as dst:
                     while True:
                         chunk = src.read(chunk_size)
                         if not chunk:

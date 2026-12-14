@@ -293,7 +293,11 @@ with tarfile.open(archive_path, "r|gz") as tf:
             dest.mkdir(parents=True, exist_ok=True)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            with tf.extractfile(member) as src, dest.open("wb") as dst:
+            try:
+                output = dest.open("xb")
+            except FileExistsError:
+                sys.exit("повторный путь в архиве mosdns-mcp")
+            with output as dst, tf.extractfile(member) as src:
                 while True:
                     chunk = src.read(65536)
                     if not chunk:

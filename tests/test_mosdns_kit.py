@@ -147,6 +147,24 @@ class MosdnsKitTests(unittest.TestCase):
                 1,
             )
 
+    def test_extract_tar_never_overwrites_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "duplicate.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                for name, data in (("kit/config.yaml", b"first"), ("./kit/./config.yaml", b"second")):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            dest = root / "out"
+            args = ["extract-tar", str(archive), str(dest)]
+            self.assertEqual(mosdns_kit.main(args), 1)
+            target = dest / "kit/config.yaml"
+            self.assertEqual(target.read_bytes(), b"first")
+            target.write_bytes(b"original")
+            self.assertEqual(mosdns_kit.main(args), 1)
+            self.assertEqual(target.read_bytes(), b"original")
+
     def test_parse_adguard_exceptions_and_important(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
