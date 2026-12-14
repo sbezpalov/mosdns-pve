@@ -402,6 +402,25 @@ assert d["threat_domains"] == {"present": 0, "enabled": 1, "rules": 0, "age_sec"
 assert d["threat_ips"] == {"present": 0, "enabled": 0, "rules": 0, "age_sec": 0}, d["threat_ips"]
 PY
 
+# При отсутствии опубликованных флагов не читаем каталог или FIFO как конфигурацию.
+mkdir "$WORK/invalid-conf" "$WORK/invalid-conf/update-lists.conf"
+check_invalid_conf() {
+  local result
+  result=$(MOSDNS_DIR="$WORK/invalid-conf" "$@" "$SCRIPT" lists)
+  python3 - "$result" <<'PY'
+import json, sys
+lists = json.loads(sys.argv[1])["lists"]
+for name in ("threat_domains", "threat_ips"):
+    assert lists[name]["enabled"] == 0, lists[name]
+PY
+}
+check_invalid_conf
+if command -v timeout >/dev/null && command -v mkfifo >/dev/null; then
+  rmdir "$WORK/invalid-conf/update-lists.conf"
+  mkfifo "$WORK/invalid-conf/update-lists.conf"
+  check_invalid_conf timeout 10
+fi
+
 # Fallback на BSD stat -f %m и отказ от ложного age_sec=0 при недоступном mtime
 mkdir -p "$WORK/stat-bsd" "$WORK/stat-fail"
 cat > "$WORK/stat-bsd/stat" <<'SH'
@@ -445,6 +464,10 @@ assert json.loads(sys.argv[1]) == {
     "mcp": {"installed": 0, "enabled": 0, "tls_enabled": 0, "cert_days_left": None}
 }, sys.argv[1]
 PY
+
+mcp_dirs=$(MOSDNS_MCP_BIN="$WORK" MOSDNS_MCP_RUNLEVEL="$WORK" \
+  MOSDNS_MCP_CERT="$WORK/no-cert.pem" "$SCRIPT" mcp)
+[ "$mcp_dirs" = "$mcp_none" ] || fail "каталоги приняты за бинарник и автозапуск MCP"
 
 mcp_bin=$WORK/mcp-bin
 mcp_run=$WORK/mcp-runlevel

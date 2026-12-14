@@ -178,7 +178,7 @@ cmd_lld() {
 conf_url_enabled() {
   key=$1
   conf="$MOSDNS_DIR/update-lists.conf"
-  if [ ! -r "$conf" ]; then
+  if [ ! -f "$conf" ] || [ ! -r "$conf" ]; then
     printf '%s\n' 0
     return 0
   fi
@@ -300,10 +300,10 @@ cmd_mcp() {
   enabled=0
   tls_enabled=0
   cert_days_left=null
-  if [ -x "$MOSDNS_MCP_BIN" ]; then
+  if [ -f "$MOSDNS_MCP_BIN" ] && [ -x "$MOSDNS_MCP_BIN" ]; then
     installed=1
   fi
-  if [ -e "$MOSDNS_MCP_RUNLEVEL" ]; then
+  if [ -f "$MOSDNS_MCP_RUNLEVEL" ]; then
     enabled=1
   fi
   if [ -f "$MOSDNS_MCP_CERT" ] && [ -r "$MOSDNS_MCP_CERT" ]; then

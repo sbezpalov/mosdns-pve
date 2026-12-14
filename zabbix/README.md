@@ -69,7 +69,8 @@ Docker, только вариант compose: `docker.ping`, `docker.containers.d
 Для `threat-domains` и `threat-ips` обновлятор записывает признаки включения в `lists/.threat-enabled`
 до скачивания списков. Файл содержит два числа, по одному на фид. Они отражают настройки
 последнего запуска, включая значения из окружения. До появления файла или при повреждении
-флагов агент извлекает простые присваивания из доступного `update-lists.conf` через `awk`.
+флагов агент извлекает простые присваивания через `awk`, если `update-lists.conf` доступен для чтения
+и является обычным файлом. При недоступной конфигурации и отсутствии корректных флагов оба фида считаются выключенными.
 Возраст берётся по отметкам `lists/.last-update.threat-domains` и `lists/.last-update.threat-ips`.
 Они сохраняют время последнего удачного скачивания при повторном применении резервной копии.
 Первая успешная загрузка или применение существующей копии создаёт отметку. До её появления агент
@@ -145,6 +146,8 @@ doas rc-service zabbix-agent2 start
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
 | `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
 | `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists`, `mosdns.mcp`, `mosdns.socks5.status` |
+
+В `mosdns.mcp` признак установки требует обычного исполняемого файла, а признак автозапуска — файла в runlevel OpenRC или ссылки на него. Каталоги по этим путям не учитываются.
 
 Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
 
