@@ -6,11 +6,14 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "vm"))
@@ -18,6 +21,49 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_include_requires_regular_file_before_conversion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "fragment.yaml").mkdir()
+            with patch.object(subprocess, "run") as convert:
+                with self.assertRaisesRegex(ValueError, "fragment.yaml"):
+                    list(mosdns_kit._plugins_in_order("unused", root, {"include": ["fragment.yaml"]}, ()))
+                convert.assert_not_called()
+
+    def test_hosts_listener_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config.json"
+            files = ["hosts.txt"]
+            plugins = [
+                {"type": proto + "_server", "args": {"entry": "main", "listen": "127.0.0.1:5353"}}
+                for proto in ("udp", "tcp")
+            ]
+            plugins.append({"tag": "hosts_local", "type": "hosts", "args": {"files": files}})
+
+            def verify():
+                config.write_text(json.dumps({"plugins": plugins}), encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, "-B", "-X", "utf8", str(ROOT / "vm/mosdns_kit.py"),
+                     "listeners", "verify-listeners", "unused", str(config), tmp],
+                    capture_output=True, encoding="utf-8", timeout=10,
+                )
+
+            (root / "hosts.txt").write_text("dns.home.arpa 192.0.2.53\n", encoding="ascii")
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("main 192.0.2.53"), 2)
+            specials = [os.devnull, "."]
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(root / "pipe")
+                specials.append("pipe")
+            for special in specials:
+                files[:] = ["hosts.txt", special]
+                result = verify()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("обычный файл", result.stderr)
+
     def test_extract_tar_and_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

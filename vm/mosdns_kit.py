@@ -9,6 +9,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -135,7 +136,14 @@ def cmd_extract_tar(argv: list[str]) -> int:
     return 0
 
 
+def _require_regular(path: Path) -> Path:
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"ожидался обычный файл: {path}")
+    return path
+
+
 def _read_config(binary: str, path: Path) -> dict:
+    _require_regular(path)
     with tempfile.TemporaryDirectory(prefix="mosdns-include-") as work:
         parsed = Path(work) / "config.json"
         subprocess.run(
@@ -144,7 +152,7 @@ def _read_config(binary: str, path: Path) -> dict:
             stdout=subprocess.DEVNULL,
             timeout=30,
         )
-        return json.loads(parsed.read_bytes())
+        return json.loads(_require_regular(parsed).read_bytes())
 
 
 def _plugins_in_order(binary: str, directory: Path, config: dict, parents: tuple[Path, ...]):
@@ -214,7 +222,7 @@ def _local_dns_ipv4(plugins: list[dict], directory: Path) -> list[str]:
         args = plugin.get("args") or {}
         rules = list(args.get("entries") or [])
         for file in args.get("files") or []:
-            with (directory / file).open(encoding="utf-8") as stream:
+            with _require_regular(directory / file).open(encoding="utf-8") as stream:
                 rules.extend(line.partition("#")[0] for line in stream)
         addresses: list[str] = []
         # mosdns assigns the last exact rule for a name, with files after inline entries.
@@ -274,7 +282,7 @@ def cmd_listeners(argv: list[str]) -> int:
     sys.stdout.reconfigure(newline="\n")
     try:
         resolved_dir = Path(directory).resolve()
-        config = json.loads(Path(parsed).read_bytes())
+        config = json.loads(_require_regular(Path(parsed)).read_bytes())
         plugins = list(_plugins_in_order(binary, resolved_dir, config, ()))
         servers = _listeners(plugins)
         endpoints = list(_dns_endpoints(servers))
@@ -313,7 +321,7 @@ def cmd_check_api(argv: list[str]) -> int:
     parser.add_argument("config_json")
     args = parser.parse_args(argv)
     try:
-        api = json.loads(Path(args.config_json).read_bytes()).get("api")
+        api = json.loads(_require_regular(Path(args.config_json)).read_bytes()).get("api")
     except (OSError, ValueError):
         return 1
     return 0 if isinstance(api, dict) and api.get("http") == "127.0.0.1:9099" else 1
