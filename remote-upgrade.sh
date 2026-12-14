@@ -39,7 +39,9 @@ DRY_RUN=0
 
 add_hosts() {
   local raw=${1//,/ } item
-  for item in $raw; do
+  local -a targets
+  read -r -a targets <<< "${raw//$'\n'/ }"
+  for item in "${targets[@]+"${targets[@]}"}"; do
     [ -n "$item" ] || continue
     [[ $item =~ ^[A-Za-z0-9._:-]+$ ]] || fail "недопустимый адрес узла: $item"
     local existing seen=0

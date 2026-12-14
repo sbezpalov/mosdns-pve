@@ -1138,9 +1138,13 @@ lxc_arm_out=$(MOCK_ALPINE_ARCH=aarch64 lxc_storage_plan ct-only 1 veth catalog-f
 grep -Fq 'alpine-99.9-default_20261201_arm64.tar.xz' "$lxc_kit/template-catalog-fallback.calls" \
   || fail "lxc-deploy для ALPINE_ARCH=aarch64 не выбрал arm64-шаблон: $lxc_arm_out"
 
-remote_dry=$(bash "$ROOT/remote-upgrade.sh" --host 10.10.10.54,10.10.10.53 --with-mcp --dry-run 2>&1) \
+if (cd "$ROOT" && bash ./remote-upgrade.sh --host 'README*' --dry-run) >"$WORK/glob.log" 2>&1; then
+  fail "remote-upgrade принял маску файлов вместо имени узла"
+fi
+grep -Fq 'недопустимый адрес узла' "$WORK/glob.log" || fail "нет диагностики маски узла"
+remote_dry=$(bash "$ROOT/remote-upgrade.sh" --host 192.0.2.54,192.0.2.53 --host 192.0.2.54 --with-mcp --dry-run 2>&1) \
   || fail "remote-upgrade --dry-run завершился ошибкой: $remote_dry"
-printf '%s\n' "$remote_dry" | grep -Fq '10.10.10.54 10.10.10.53' || fail "remote-upgrade --dry-run потерял список узлов"
+printf '%s\n' "$remote_dry" | grep -Fq 'targets (2): 192.0.2.54 192.0.2.53' || fail "remote-upgrade --dry-run потерял список узлов"
 printf '%s\n' "$remote_dry" | grep -Fq 'with_mcp=1' || fail "remote-upgrade --dry-run потерял флаг --with-mcp"
 
 # Проверка mock ssh/scp для remote-upgrade.sh: IPv6 скобки в scp, api-check + guest-verify и очистка remote_tmp
