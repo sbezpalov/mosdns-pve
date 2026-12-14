@@ -1,6 +1,30 @@
 package validate
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestRejectedUpstreamDoesNotEchoInput(t *testing.T) {
+	const marker = "private-marker"
+	for _, tc := range []struct{ group, addr string }{
+		{"doh", "https://user:" + marker + "@dns.example/query"},
+		{"doh", "https://dns.example:65536/path?key=" + marker},
+		{"doh", "https://dns.example/path\n" + marker},
+		{"dot", "tls://dns.example:" + marker},
+		{"dot", "tls://user:" + marker + "@dns.example"},
+		{"local", "tcp://192.0.2.1:" + marker},
+		{"ad", marker + ":53"},
+		{"router", "https://dns.example/" + marker},
+	} {
+		if _, err := UpstreamAddr(tc.group, tc.addr); err == nil || strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: ожидался отказ без отражения входных данных", tc.group)
+		}
+	}
+	if _, err := DialAddr(marker); err == nil || strings.Contains(err.Error(), marker) {
+		t.Error("dial_addr: ожидался отказ без отражения входных данных")
+	}
+}
 
 func TestDomain(t *testing.T) {
 	ok := []string{"example.com", "aqara.com", "domain:example.com", "full:wb.home.arpa", "keyword:ads"}

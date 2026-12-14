@@ -121,7 +121,7 @@ func DialAddr(raw string) (string, error) {
 	}
 	ip := net.ParseIP(strings.TrimSpace(raw))
 	if ip == nil {
-		return "", fmt.Errorf("dial_addr должен быть IP, получено %q", raw)
+		return "", fmt.Errorf("dial_addr должен быть IP")
 	}
 	if v4 := ip.To4(); v4 != nil {
 		return v4.String(), nil
@@ -132,7 +132,7 @@ func DialAddr(raw string) (string, error) {
 // UpstreamAddr проверяет адрес upstream для группы local, doh, dot или ad.
 func UpstreamAddr(group, raw string) (string, error) {
 	if strings.ContainsAny(raw, "\r\n") {
-		return "", fmt.Errorf("адрес upstream %q содержит перевод строки", raw)
+		return "", fmt.Errorf("адрес upstream содержит перевод строки")
 	}
 	addr := strings.TrimSpace(raw)
 	if addr == "" {
@@ -144,52 +144,52 @@ func UpstreamAddr(group, raw string) (string, error) {
 	case "doh":
 		u, err := url.Parse(addr)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-			return "", fmt.Errorf("для DoH нужен адрес https://хост/путь, получено %q", raw)
+			return "", fmt.Errorf("для DoH нужен адрес https://хост/путь")
 		}
 		if strings.ContainsAny(addr, "\r\n\t ") || strings.HasSuffix(u.Host, ":") {
-			return "", fmt.Errorf("недопустимый адрес DoH %q", raw)
+			return "", fmt.Errorf("недопустимый адрес DoH")
 		}
 		host := u.Hostname()
 		if strings.HasPrefix(u.Host, "[") {
 			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
-				return "", fmt.Errorf("недопустимый IPv6 хост DoH %q", host)
+				return "", fmt.Errorf("недопустимый IPv6 хост DoH")
 			}
 		} else if strings.ContainsAny(host, "[]:") || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
-			return "", fmt.Errorf("недопустимый хост DoH %q", host)
+			return "", fmt.Errorf("недопустимый хост DoH")
 		} else if strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == "" && net.ParseIP(host) == nil {
-			return "", fmt.Errorf("недопустимый IPv4 хост DoH %q", host)
+			return "", fmt.Errorf("недопустимый IPv4 хост DoH")
 		}
 		if p := u.Port(); p != "" {
 			if _, err := parsePort(p); err != nil {
-				return "", fmt.Errorf("недопустимый порт DoH в %q: %w", raw, err)
+				return "", fmt.Errorf("недопустимый порт DoH (допустимы числа от 1 до 65535)")
 			}
 		}
 		return addr, nil
 	case "dot":
 		if !strings.HasPrefix(addr, "tls://") {
-			return "", fmt.Errorf("для DoT нужен адрес tls://хост, получено %q", raw)
+			return "", fmt.Errorf("для DoT нужен адрес tls://хост")
 		}
 		target := strings.TrimPrefix(addr, "tls://")
 		if target == "" || strings.ContainsAny(target, " \t\r\n/?#@") {
-			return "", fmt.Errorf("недопустимый адрес DoT %q", raw)
+			return "", fmt.Errorf("недопустимый адрес DoT")
 		}
 		if h, port, err := net.SplitHostPort(target); err == nil {
 			if _, err := parsePort(port); err != nil {
-				return "", fmt.Errorf("недопустимый порт DoT в %q: %w", raw, err)
+				return "", fmt.Errorf("недопустимый порт DoT (допустимы числа от 1 до 65535)")
 			}
-			if err := checkDoTHost(h, strings.HasPrefix(target, "["), raw); err != nil {
+			if err := checkDoTHost(h, strings.HasPrefix(target, "[")); err != nil {
 				return "", err
 			}
 			return addr, nil
 		}
 		if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
 			inner := target[1 : len(target)-1]
-			if err := checkDoTHost(inner, true, raw); err != nil {
+			if err := checkDoTHost(inner, true); err != nil {
 				return "", err
 			}
 			return addr, nil
 		}
-		if err := checkDoTHost(target, false, raw); err != nil {
+		if err := checkDoTHost(target, false); err != nil {
 			return "", err
 		}
 		return addr, nil
@@ -198,25 +198,25 @@ func UpstreamAddr(group, raw string) (string, error) {
 	}
 }
 
-func checkDoTHost(host string, bracketed bool, raw string) error {
+func checkDoTHost(host string, bracketed bool) error {
 	if bracketed {
 		ip := net.ParseIP(host)
 		if ip == nil || ip.To4() != nil || !strings.Contains(host, ":") {
-			return fmt.Errorf("недопустимый IPv6 хост DoT %q", raw)
+			return fmt.Errorf("недопустимый IPv6 хост DoT")
 		}
 		return nil
 	}
 	if strings.ContainsAny(host, "[]:") {
-		return fmt.Errorf("недопустимый хост DoT %q", raw)
+		return fmt.Errorf("недопустимый хост DoT")
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 		return nil
 	}
 	if strings.Trim(host, "0123456789.") == "" {
-		return fmt.Errorf("недопустимый IPv4 хост DoT %q", raw)
+		return fmt.Errorf("недопустимый IPv4 хост DoT")
 	}
 	if _, err := Domain(host); err != nil {
-		return fmt.Errorf("недопустимый хост DoT %q", raw)
+		return fmt.Errorf("недопустимый хост DoT")
 	}
 	return nil
 }
@@ -234,13 +234,13 @@ func localUpstream(addr string) (string, error) {
 	}
 	host, port, err := net.SplitHostPort(body)
 	if err != nil {
-		return "", fmt.Errorf("локальный upstream должен быть IPv4 или tcp://IPv4, получено %q", addr)
+		return "", fmt.Errorf("локальный upstream должен быть IPv4 или tcp://IPv4")
 	}
 	if _, err := IPv4(host); err != nil {
-		return "", err
+		return "", fmt.Errorf("для локального upstream нужен IPv4")
 	}
 	if _, err := parsePort(port); err != nil {
-		return "", err
+		return "", fmt.Errorf("для локального upstream нужен порт от 1 до 65535")
 	}
 	return addr, nil
 }
