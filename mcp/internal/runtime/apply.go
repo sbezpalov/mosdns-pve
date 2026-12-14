@@ -103,7 +103,7 @@ func (p *PreparedChanges) Apply(ctx context.Context, check Checker) (map[string]
 		}
 		path := p.resolved[i]
 		if change.Delete {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := store.Restore(path, ""); err != nil {
 				return applied, err
 			}
 			applied[change.Rel] = p.Backups[change.Rel]

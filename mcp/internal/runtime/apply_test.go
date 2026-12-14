@@ -14,6 +14,30 @@ type checkFunc func(context.Context, string) error
 
 func (f checkFunc) Check(ctx context.Context, dir string) error { return f(ctx, dir) }
 
+func TestPreparedDeleteRechecksType(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	const rel = "extra-block.txt"
+	path := filepath.Join(dir, rel)
+	prepared, err := PrepareChanges(ctx, dir, []Change{{Rel: rel, Delete: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := prepared.Apply(ctx, checkFunc(func(context.Context, string) error {
+		t.Error("проверка запущена после конфликта типов")
+		return nil
+	}))
+	if err == nil || len(applied) != 0 {
+		t.Errorf("удаление принято: %v %v", applied, err)
+	}
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		t.Fatalf("каталог повреждён: %v", err)
+	}
+}
+
 func TestApplyRollsBackWhenCheckFails(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hosts-home.txt")
