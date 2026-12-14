@@ -55,6 +55,27 @@ expect() { # expect "описание" "regexp (bash ERE)" значение
 }
 status() { q "$@" +noall +comments | sed -n 's/.*status: \([A-Z]*\).*/\1/p'; }
 
+check_absence() {
+  local name=$1 type=$2 response code answers
+  if ! response=$(q "$name" "$type" +noall +comments +answer); then
+    FAIL=$((FAIL + 1))
+    say "  FAIL $name $type: нет ответа DNS"
+    return
+  fi
+  code=$(sed -n 's/^;; .*status: \([A-Z]*\),.*/\1/p' <<< "$response")
+  answers=$(awk 'NF && $1 !~ /^;/ {print $NF}' <<< "$response")
+  case "$type:$code" in
+    AAAA:NOERROR)
+      expect "$name AAAA при BLOCK_AAAA -> NOERROR без записей" '^$' "$answers" ;;
+    A:NOERROR|A:NXDOMAIN)
+      expect "$name при выключенной .lan -> нет локального адреса" '^$' \
+        "$(grep -Fx '10.10.10.2' <<< "$answers" || true)" ;;
+    *)
+      FAIL=$((FAIL + 1))
+      say "  FAIL $name $type: неожиданный статус ${code:-<нет статуса>}" ;;
+  esac
+}
+
 # ---- бинарник mosdns
 if [ -z "$MOSDNS_BIN" ]; then
   case "$(uname -m)" in x86_64) A=amd64 ;; aarch64) A=arm64 ;; *) say "архитектура не поддержана"; exit 2 ;; esac
@@ -124,7 +145,7 @@ expect "HTTPS(65) существующего имени -> NOERROR" '^NOERROR$' 
 expect "PTR 10.10.10.2 -> wb.home.arpa" '^wb\.home\.arpa\.$' "$(q +short -x 10.10.10.2)"
 expect "PTR 10.10.10.3 -> ha.home.arpa" '^ha\.home\.arpa\.$' "$(q +short -x 10.10.10.3)"
 expect "PTR 10.10.10.200 (нет записи) -> NXDOMAIN" '^NXDOMAIN$' "$(status -x 10.10.10.200)"
-expect "зона .lan выключена -> имя уходит наружу, не 10.10.10.2" '^$' "$(q +short wb.lan A | grep -E '^10\.10\.10\.2$' || true)"
+check_absence wb.lan A
 
 say "== российские сервисы не попали в рекламный список (регрессия: include с @ads)"
 for d in ok.ru vk.com sberbank.ru dzen.ru mail.ru yandex.ru gosuslugi.ru; do
@@ -202,8 +223,7 @@ say "== отказ на AAAA (флаг)"
 stop
 cp -T "$E/conf.d/aaaa-policy.block.yaml" "$E/conf.d/aaaa-policy.yaml" || exit 1
 start || { say "mosdns не стартовал (aaaa block)"; exit 1; }
-expect "example.com AAAA при BLOCK_AAAA -> пусто, NOERROR" '^NOERROR$' "$(status example.com AAAA)"
-expect "example.com AAAA при BLOCK_AAAA -> нет записей" '^$' "$(q +short example.com AAAA)"
+check_absence example.com AAAA
 expect "example.com A по-прежнему работает" '^[0-9]+\.' "$(q +short example.com A | tail -n 1)"
 stop
 cp -T "$E/conf.d/aaaa-policy.pass.yaml" "$E/conf.d/aaaa-policy.yaml" || exit 1

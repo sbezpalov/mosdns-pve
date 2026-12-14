@@ -826,7 +826,7 @@ GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerSh
 | `bash tests/install-mosdns-test.sh` | Проверку SHA-256, замену бинарника и откат с подставным OpenRC |
 | `bash tests/download-curl-test.sh` | Независимость загрузчиков от локального curlrc без обращения к сети |
 | `bash tests/lock-path-test.sh` | Отказ при FIFO и символических ссылках вместо файлов блокировок |
-| `bash tests/local-preflight-test.sh` | Подготовку локального теста, диапазон портов и отказ при неполном ответе API |
+| `bash tests/local-preflight-test.sh` | Подготовку локального теста, диапазон портов, отказ при неполном ответе API и различение пустого DNS-ответа, SERVFAIL и тайм-аута |
 | `bash tests/install-mcp-test.sh` | Установку MCP-сервера с локальными фикстурами |
 | `bash tests/gen-self-signed-cert-test.sh` | Генерацию самоподписанного сертификата MCP |
 | `bash tests/mosdns-ctl-test.sh` | Переключатели конфигурации, конфликты пробного порта и восстановление прежних файлов |

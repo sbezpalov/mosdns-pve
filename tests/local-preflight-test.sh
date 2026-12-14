@@ -102,6 +102,32 @@ SH
   done
 )
 bash -eu -s "$work" <<'SH'
+source <(sed -n '/^say() /p; /^expect() /,/^}/p; /^check_absence() /,/^}/p' "$1/tests/local-test.sh")
+q() {
+  [ "$5" = +answer ] || return 2
+  printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 1\n' "$mock_code"
+  if [ -n "$answer" ]; then printf '%s. 60 IN %s %s\n' "$1" "$2" "$answer"; fi
+  return "$rc"
+}
+check() {
+  local PASS=0 FAIL=0 mock_code=$2 answer=$3 rc=$4
+  check_absence test.example "$1" > "$work_log"
+  (( PASS == $5 && FAIL == 1 - $5 ))
+}
+work_log="$1/absence.log"
+for type in A AAAA; do
+  check "$type" NOERROR '' 9 0
+  check "$type" SERVFAIL '' 0 0
+  check "$type" '' '' 0 0
+  check "$type" NOERROR '' 0 1
+done
+check AAAA NXDOMAIN '' 0 0
+check AAAA NOERROR 2001:db8::1 0 0
+check A NXDOMAIN '' 0 1
+check A NOERROR 10.10.10.2 0 0
+check A NOERROR 192.0.2.20 0 1
+SH
+bash -eu -s "$work" <<'SH'
 WORK=$1 E=$1 PORT=15353 API_PORT=15354 MOSDNS_BIN=false PID=
 source <(sed -n '/^start() {/,/^}/p' "$WORK/tests/local-test.sh")
 render_listener_config() { printf 'udp %s 1\n' "$2" > "$4"; }
