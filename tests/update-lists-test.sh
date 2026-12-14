@@ -244,6 +244,28 @@ dlc_cache_key() {
   printf '%s' "$DLC_URL" | python3 -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
+check_list_thresholds() {
+  local MOSDNS_DIR RESTART_STATE BASE_CURL_TRACE setting
+  export MOSDNS_DIR="$WORK/thresholds" RESTART_STATE="$WORK/threshold-restarts"
+  export BASE_CURL_TRACE="$WORK/threshold-downloads"
+  mkdir "$BASE_CURL_TRACE"
+  prepare
+  for setting in MIN_RU_DOMAINS=-1 MIN_RU_DOMAINS=0 MIN_ADS_DOMAINS=bad \
+      MIN_GEOIP_RANGES=99999999999999999999999999; do
+    if env "$setting" sh "$ROOT/update-lists.sh" > "$WORK/threshold.log" 2>&1; then
+      printf 'Принят некорректный порог %s\n' "$setting" >&2
+      exit 1
+    fi
+    grep -Fq "${setting%%=*}" "$WORK/threshold.log"
+    [ ! -e "$BASE_CURL_TRACE/dlc.tgz" ]
+    unchanged
+    [ "$(cat "$RESTART_STATE")" = 0 ]
+  done
+  MIN_RU_DOMAINS=0001 MIN_GEOIP_RANGES=02 updater --no-restart
+  grep -Fxq 'domain:ru.example' "$MOSDNS_DIR/lists/ru-domains.txt"
+}
+check_list_thresholds
+
 check_ads_filter() {
   local MOSDNS_DIR RESTART_STATE MOSDNS_UPDATE_CONF BASE_CURL_TRACE ads
   local THREAT_DOMAIN_URLS THREAT_IP_URLS THREAT_SYSTEM_CA

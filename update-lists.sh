@@ -261,6 +261,13 @@ if [ -e "$PENDING" ] || [ -L "$PENDING" ]; then
   rollback_list_update "$restart" || die "не удалось завершить предыдущий откат, резервные файлы в $PENDING"
 fi
 finish_previous_lists || die "не удалось завершить запись .prev, прежние файлы в $PREV_PENDING"
+check_minimum() {
+  case "$2" in *[!0-9]*) die "$1 должен быть положительным целым числом" ;; esac
+  [ "$2" -gt 0 ] 2>/dev/null || die "$1 должен быть положительным целым числом"
+}
+check_minimum MIN_RU_DOMAINS "$MIN_RU_DOMAINS"
+check_minimum MIN_ADS_DOMAINS "$MIN_ADS_DOMAINS"
+check_minimum MIN_GEOIP_RANGES "$MIN_GEOIP_RANGES"
 WORK=$(mktemp -d "$LISTS_DIR/.update.XXXXXX")
 trap cleanup EXIT
 trap 'exit 130' INT
