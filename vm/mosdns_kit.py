@@ -9,11 +9,14 @@ import hashlib
 import ipaddress
 import json
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 
@@ -57,6 +60,48 @@ def _sha256_file(path: Path) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def cmd_extract_release(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="mosdns_kit.py extract-release")
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--sha256")
+    parser.add_argument("--license", type=Path)
+    args = parser.parse_args(argv)
+    name = args.binary.name
+    if name not in ("mosdns", "mosdns.exe"):
+        parser.error("ожидается mosdns или mosdns.exe")
+    try:
+        if args.sha256 is not None:
+            actual = _sha256_file(args.archive)
+            if actual != args.sha256:
+                raise ValueError(f"SHA-256 архива не совпадает: {actual}")
+        with zipfile.ZipFile(args.archive) as release:
+            outputs = {name: args.binary}
+            if args.license and "LICENSE" in release.namelist():
+                outputs["LICENSE"] = args.license
+            selected = []
+            for filename, target in outputs.items():
+                matches = [item for item in release.infolist() if item.filename == filename]
+                if len(matches) != 1:
+                    raise ValueError(f"в ZIP требуется ровно одна запись {filename}")
+                item = matches[0]
+                kind = stat.S_IFMT(item.external_attr >> 16)
+                if item.orig_filename != filename or kind not in (0, stat.S_IFREG) or item.external_attr & 0x10:
+                    raise ValueError(f"{filename}: требуется обычный файл")
+                if not 0 < item.file_size <= 64 * 1024 * 1024:
+                    raise ValueError(f"{filename}: пустой файл или размер больше 64 МиБ")
+                selected.append((item, target))
+            for item, target in selected:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with release.open(item) as source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                target.chmod(0o755 if target == args.binary else 0o644)
+    except (OSError, ValueError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error) as error:
+        print(f"ОШИБКА: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_extract_tar(argv: list[str]) -> int:
@@ -665,6 +710,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     cmd, rest = args[0], args[1:]
     handlers = {
+        "extract-release": cmd_extract_release,
         "extract-tar": cmd_extract_tar,
         "listeners": cmd_listeners,
         "check-api": cmd_check_api,

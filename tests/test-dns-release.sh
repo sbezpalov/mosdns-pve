@@ -44,21 +44,6 @@ download_release() {
 
 archive="$work/mosdns.zip"
 download_release "https://github.com/IrineSistiana/mosdns/releases/download/$version/mosdns-$target.zip" "$archive"
-python3 -B -X utf8 - "$archive" "$work/$binary" "$digest" <<'PY'
-import hashlib
-import shutil
-import sys
-import zipfile
-from pathlib import Path
-
-archive, executable = map(Path, sys.argv[1:3])
-with archive.open("rb") as stream:
-    actual = hashlib.sha256(stream.read()).hexdigest()
-if actual != sys.argv[3]:
-    raise SystemExit(f"SHA-256 архива не совпадает: {actual}")
-with zipfile.ZipFile(archive) as release, release.open(executable.name) as source, executable.open("wb") as output:
-    shutil.copyfileobj(source, output)
-executable.chmod(0o755)
-PY
+python3 -B -X utf8 "$ROOT/vm/mosdns_kit.py" extract-release "$archive" "$work/$binary" --sha256 "$digest"
 printf 'Проверена SHA-256 архива mosdns %s (%s)\n' "$version" "$target"
 python3 -B -X utf8 "$ROOT/tests/test_dns_offline.py" "$work/$binary"

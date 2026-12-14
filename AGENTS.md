@@ -134,7 +134,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   pwsh -NoProfile -File tests/installer-powershell-test.ps1
   ( cd mcp && unformatted=$(gofmt -l .) && test -z "$unformatted" && go vet ./... && go test -race -count=1 ./... )
   ```
-  Для Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, `unzip`, для `mcp/` — Go 1.25, для проверки установщика — `pwsh`. `pre-commit run --all-files` запускает shellcheck и yamllint.
+  Для Linux нужны Bash, Python 3 (`PyYAML`), `shellcheck`, `yamllint`, `flock`, `jq`, для `mcp/` — Go 1.25, для проверки установщика — `pwsh`. `pre-commit run --all-files` запускает shellcheck и yamllint.
 - На Windows (Git Bash) команды из `checks.yml` тоже работают, с оговорками:
   - `python3` из Microsoft Store может быть заглушкой с кодом выхода 9009. Офлайн-тесты проверяют интерпретаторы через `tests/lib-python.sh` (`python3` → `python` → `py -3`) и при необходимости добавляют shim `python3` в PATH. Python-файлы напрямую можно запускать через `py -3 -B`.
   - `shellcheck` — `winget install koalaman.shellcheck`, `yamllint` — `py -3 -m pip install --user yamllint`; `flock` в Git Bash нет, тесты подставляют заглушку сами.

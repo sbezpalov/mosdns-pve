@@ -4,7 +4,7 @@
 #
 # Использование:  tests/local-test.sh [путь/к/mosdns]
 # Без аргумента бинарник скачивается с GitHub (последний релиз v5, сверка sha256 из API).
-# Требуется: bash, curl, jq, unzip, sha256sum, python3 (для tests/dig-shim.py, если нет dig).
+# Требуется: bash, curl, jq, python3 (для tests/dig-shim.py, если нет dig, нужен dnspython).
 # Исходящий UDP/53 не нужен: «локальный резолвер» в тесте работает по DoH (tests/forward-local.test.yaml).
 set -uo pipefail
 
@@ -63,11 +63,11 @@ if [ -z "$MOSDNS_BIN" ]; then
   jq -e '[.[] | select((.prerelease|not) and (.draft|not) and (.tag_name|startswith("v5.")))][0]' "$WORK/rel.json" > "$WORK/sel.json" || exit 2
   URL=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.browser_download_url' "$WORK/sel.json")
   SUM=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.digest // empty' "$WORK/sel.json")
+  [[ $SUM =~ ^sha256:[0-9a-f]{64}$ ]] || { say "у релиза нет корректного sha256 digest"; exit 2; }
   curl -q -fsSL --proto '=https' --proto-redir '=https' "$URL" -o "$WORK/m.zip" || exit 2
-  [ -n "$SUM" ] || { say "у релиза нет sha256 digest"; exit 2; }
-  [ "$(sha256sum "$WORK/m.zip" | cut -d' ' -f1)" = "${SUM#sha256:}" ] || { say "sha256 не совпал"; exit 2; }
+  python3 -B -X utf8 "$ROOT/vm/mosdns_kit.py" extract-release "$WORK/m.zip" "$WORK/mosdns" \
+    --sha256 "${SUM#sha256:}" || exit 2
   say "sha256 совпал"
-  unzip -o -j "$WORK/m.zip" mosdns -d "$WORK" >/dev/null && chmod +x "$WORK/mosdns"
   MOSDNS_BIN=$WORK/mosdns
 fi
 say "== $("$MOSDNS_BIN" version | head -n 1)"

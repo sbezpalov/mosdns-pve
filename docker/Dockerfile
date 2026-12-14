@@ -23,6 +23,7 @@ RUN apk add --no-cache \
     && mkdir -p /var/lib/mosdns /var/log/mosdns /run/mosdns /etc/mosdns
 
 COPY mosdns/mosdns-release.sha256 /tmp/mosdns.sha256
+COPY vm/mosdns_kit.py /usr/local/lib/mosdns/mosdns_kit.py
 
 # Архитектуру берём из uname внутри стадии: buildx выполняет RUN уже под целевой платформой.
 RUN arch=$(uname -m) \
@@ -38,8 +39,8 @@ RUN arch=$(uname -m) \
     && grep -F " ${asset}" /tmp/mosdns.sha256 \
          | awk -v file="/tmp/${asset}" '{print $1 "  " file}' \
          | sha256sum -c - \
-    && python3 -c 'import os, pathlib, sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); pathlib.Path("/usr/local/bin/mosdns").write_bytes(z.read("mosdns")); os.makedirs("/usr/local/share/licenses/mosdns", exist_ok=True) if "LICENSE" in z.namelist() else None; (pathlib.Path("/usr/local/share/licenses/mosdns/LICENSE").write_bytes(z.read("LICENSE")), os.chmod("/usr/local/share/licenses/mosdns/LICENSE", 0o644)) if "LICENSE" in z.namelist() else None; z.close()' "/tmp/${asset}" \
-    && chmod 0755 /usr/local/bin/mosdns \
+    && python3 -B /usr/local/lib/mosdns/mosdns_kit.py extract-release "/tmp/${asset}" /usr/local/bin/mosdns \
+         --license /usr/local/share/licenses/mosdns/LICENSE \
     && setcap 'cap_net_bind_service=+ep' /usr/local/bin/mosdns \
     && getcap /usr/local/bin/mosdns | grep -q 'cap_net_bind_service=ep' \
     && got=$(/usr/local/bin/mosdns version 2>&1) \
@@ -53,7 +54,6 @@ COPY mosdns/*.txt /usr/local/share/mosdns-seed/
 COPY mosdns/update-lists.conf /usr/local/share/mosdns-seed/update-lists.conf
 COPY mosdns/lists/ /usr/local/share/mosdns-seed/lists/
 COPY vm/common.sh /usr/local/lib/mosdns/common.sh
-COPY vm/mosdns_kit.py /usr/local/lib/mosdns/mosdns_kit.py
 COPY installer/remote/api-check.sh /usr/local/lib/mosdns/api-check.sh
 COPY docker/stock-config.sh /usr/local/lib/mosdns/stock-config.sh
 COPY vm/prepare-cache.py /usr/local/lib/mosdns/prepare-cache.py

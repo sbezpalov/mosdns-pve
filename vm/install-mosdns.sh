@@ -139,7 +139,7 @@ if [ -e "$work_path" ] || [ -L "$work_path" ]; then
 fi
 finish_previous_binary || die "не удалось обновить $MOSDNS_BIN.prev, снимок в $previous_pending"
 
-need_cmd curl jq unzip sha256sum uname
+need_cmd curl jq python3 sha256sum uname
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;
@@ -214,8 +214,8 @@ if [ -n "$want" ]; then
   log "sha256 совпадает ($have)"
 fi
 
-unzip -p "$tmp/$asset" mosdns > "$tmp/mosdns" || die "в архиве нет бинарника mosdns"
-chmod 0755 "$tmp/mosdns"
+python3 -B -X utf8 "$(mosdns_kit_helper)" extract-release "$tmp/$asset" "$tmp/mosdns" \
+  || die "ошибка распаковки релиза mosdns"
 candidate_out=$("$tmp/mosdns" version 2>/dev/null) || die "скачанный бинарник не запускается"
 candidate_version=$(printf '%s\n' "$candidate_out" | head -n 1)
 matches_release "$candidate_version" "$tag" || die "бинарник не соответствует релизу $tag"

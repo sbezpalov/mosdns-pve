@@ -12,6 +12,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +23,63 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_release_zip_only_extracts_requested_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "release.zip"
+            binary = root / "bin/mosdns"
+            license_path = root / "licenses/LICENSE"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("mosdns", b"release")
+                z.writestr("LICENSE", b"license text")
+                z.writestr("../ignored", b"unused")
+            args = ["extract-release", str(archive), str(binary), "--license", str(license_path)]
+            self.assertEqual(mosdns_kit.main(args + ["--sha256", "0" * 64]), 1)
+            self.assertFalse(binary.exists())
+            self.assertEqual(mosdns_kit.main(args + ["--sha256", mosdns_kit._sha256_file(archive)]), 0)
+            self.assertEqual(binary.read_bytes(), b"release")
+            self.assertEqual(license_path.read_bytes(), b"license text")
+            self.assertFalse((root / "ignored").exists())
+
+    def test_release_zip_checks_size_and_crc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "release.zip"
+            binary = root / "mosdns"
+            args = ["extract-release", str(archive), str(binary)]
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                with z.open("mosdns", "w") as output:
+                    for _ in range(1024):
+                        output.write(b"x" * 65536)
+                    output.write(b"x")
+            self.assertEqual(mosdns_kit.main(args), 1)
+            self.assertFalse(binary.exists())
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("mosdns", b"test payload")
+            archive.write_bytes(archive.read_bytes().replace(b"test payload", b"bad! payload"))
+            self.assertEqual(mosdns_kit.main(args), 1)
+
+    def test_release_zip_rejects_bad_members_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "release.zip"
+            binary = root / "mosdns.exe"
+            link = zipfile.ZipInfo("mosdns.exe")
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            for entries in ([], [(link, b"target")], [("mosdns.exe", b"")],
+                            [("mosdns.exe", b"one"), ("mosdns.exe", b"two")],
+                            [("mosdns.exe", b"ok"), ("LICENSE", b"a"), ("LICENSE", b"b")]):
+                with self.subTest(entries=entries), warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="Duplicate name:")
+                    with zipfile.ZipFile(archive, "w") as z:
+                        for name, contents in entries:
+                            z.writestr(name, contents)
+                    self.assertEqual(mosdns_kit.main([
+                        "extract-release", str(archive), str(binary), "--license", str(root / "LICENSE"),
+                    ]), 1)
+                    self.assertFalse(binary.exists())
+
     def test_host_rules_stream_in_file_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

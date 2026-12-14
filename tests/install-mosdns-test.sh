@@ -164,6 +164,26 @@ make_release "sha256:${bad_digest%% *}"
 if install_test --version v5.3.4; then exit 1; fi
 old_version
 
+make_archive v5.3.4
+python3 -B - "$TEST_ARCHIVE" <<'PY'
+import sys
+import warnings
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1], "a") as archive:
+    warnings.filterwarnings("ignore", message="Duplicate name:")
+    archive.writestr("mosdns", "# duplicate\n")
+PY
+digest=$(sha256sum "$TEST_ARCHIVE")
+make_release "sha256:${digest%% *}"
+if install_test --version v5.3.4 --no-restart > "$WORK/duplicate.log" 2>&1; then
+  echo "принят ZIP с двумя записями mosdns" >&2
+  exit 1
+fi
+grep -Fq 'одна запись mosdns' "$WORK/duplicate.log"
+old_version
+[ "$(cat "$RESTART_STATE")" = 0 ]
+
 for candidate in v5.3.4-rc.1 v5.3.4-1-g1234567 v5.3.4-0-g1234567-dirty; do
   make_archive "$candidate"
   digest=$(sha256sum "$TEST_ARCHIVE")

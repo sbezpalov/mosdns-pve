@@ -142,4 +142,34 @@ SH
     exit 1
   fi
 done
+(
+  cp "$root/tests/lib-python.sh" "$work/tests/"
+  mkdir -p "$work/vm"
+  cp "$root/vm/mosdns_kit.py" "$work/vm/"
+  printf 'not a ZIP' > "$work/bad.zip"
+  export work
+  unset -f curl
+  cat > "$work/curl" <<'SH'
+#!/bin/sh
+while [ "$#" -gt 3 ]; do shift; done
+case "$1" in
+  https://api.github.com/*) cp "$work/release.json" "$3" ;;
+  https://example.invalid/release.zip) touch "$work/requested"; cp "$work/bad.zip" "$3" ;;
+  *) exit 97 ;;
+esac
+SH
+  chmod +x "$work/curl"
+  for digest in missing "sha256:$(sha256sum < "$work/bad.zip" | cut -d' ' -f1)"; do
+    jq -n --arg digest "$digest" '[{tag_name:"v5.3.4", prerelease:false, draft:false,
+      assets:(["amd64","arm64"] | map({name:("mosdns-linux-" + . + ".zip"),
+        browser_download_url:"https://example.invalid/release.zip",digest:$digest}))}]' > "$work/release.json"
+    TMPDIR="$work/tmp" check_failure
+    if [ "$digest" = missing ]; then
+      [ ! -e "$work/requested" ] || exit 1
+    else
+      [ -e "$work/requested" ] || exit 1
+      grep -Fq 'ОШИБКА:' "$work/output"
+    fi
+  done
+)
 echo 'Подготовка, запуск и проверка метрик локального теста пройдены.'
