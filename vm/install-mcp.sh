@@ -135,7 +135,11 @@ case "$(uname -m)" in
 esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
-cleanup() { rm -rf -- "$work"; }
+stage_bin=
+cleanup() {
+  if [ -n "$stage_bin" ]; then rm -f -- "$stage_bin"; fi
+  rm -rf -- "$work"
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -276,7 +280,8 @@ bin_dir=$(dirname -- "$MCP_BIN")
 chmod 0755 "$MCP_ETC_DIR"
 chmod 0750 "$MCP_LOG_DIR"
 stage_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.XXXXXX")
-cp -f "$pkg_bin" "$stage_bin" && chmod 0755 "$stage_bin" && mv -fT "$stage_bin" "$MCP_BIN"
+cp -f "$pkg_bin" "$stage_bin"
+chmod 0755 "$stage_bin"
 
 install_missing() {
   im_mode=$1; im_src=$2; im_dst=$3
@@ -342,7 +347,7 @@ if [ "$want_tls" -eq 1 ] && is_non_loopback "$MCP_LISTEN"; then
     die "TLS сертификат и ключ должны быть обычными файлами: $tls_dir"
   fi
   use_tls=1
-  if ! fp=$("$MCP_BIN" fingerprint "$cert_file" 2>/dev/null); then
+  if ! fp=$("$stage_bin" fingerprint "$cert_file" 2>/dev/null); then
     need_cmd openssl
     fp=$(openssl x509 -in "$cert_file" -noout -fingerprint -sha256)
   fi
@@ -388,6 +393,10 @@ if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
   mv -fT "$conf_tmp" "$MCP_CONFD"
   log "создана конфигурация $MCP_CONFD (существующие настройки сохраняются)"
 fi
+
+# До завершения подготовки TLS и conf.d оставляем прежний бинарник на месте.
+mv -fT "$stage_bin" "$MCP_BIN"
+stage_bin=
 
 if [ "$start_svc" -eq 1 ]; then
   if [ -n "${RC_UPDATE_CMD:-}" ]; then

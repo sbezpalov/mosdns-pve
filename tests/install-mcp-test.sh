@@ -148,10 +148,19 @@ grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDN
   || fail "TLS не прописан в confd"
 
 # 5. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
+printf '\n# previous release\n' >> "$MOSDNS_MCP_BIN"
+previous_sha=$(sha256sum "$MOSDNS_MCP_BIN")
+previous_calls=$(cat "$RC_LOG")
 rm -f -- "$MOSDNS_MCP_ETC_DIR/tls/key.pem"
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
   --listen 10.10.10.53:8765 --acl 10.10.10.0/24 > "$WORK/half-tls.log" 2>&1; then
   fail "допущено неполное состояние TLS (cert без key)"
+fi
+grep -Fq 'неполное состояние TLS' "$WORK/half-tls.log" || fail "неверная причина отказа"
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "ошибка TLS заменила установленный бинарник"
+[ "$(cat "$RC_LOG")" = "$previous_calls" ] || fail "при ошибке TLS вызван OpenRC"
+if compgen -G "$(dirname "$MOSDNS_MCP_BIN")/.mosdns-mcp.*" >/dev/null; then
+  fail "остался временный бинарник после ошибки TLS"
 fi
 
 printf 'Проверка mosdns-mcp-install пройдена.\n'
