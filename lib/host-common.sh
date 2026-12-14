@@ -166,6 +166,8 @@ validate_params() {
     || fail "MCP_LISTEN содержит недопустимые символы"
   validate_zabbix_servers MCP_ACL "$MCP_ACL"
   [ -n "$MCP_ACL" ] || fail "MCP_ACL не должен быть пустым"
+  # После проверки пробелы допустимы только по краям элементов.
+  MCP_ACL=${MCP_ACL//[[:blank:]]/}
   if [ -n "$ZABBIX_HOSTNAME" ]; then
     [[ $ZABBIX_HOSTNAME != *$'\n'* && $ZABBIX_HOSTNAME != *$'\r'* ]] \
       || fail "ZABBIX_HOSTNAME должен быть в одной строке"
@@ -261,6 +263,9 @@ validate_zabbix_servers() {
   read -r -a tokens <<< "$raw"
   [ "${#tokens[@]}" -ge 1 ] || fail "$name пуст"
   for tok in "${tokens[@]}"; do
+    if [[ $name == MCP_ACL && $tok =~ ^[[:blank:]]*([^[:blank:]]+)[[:blank:]]*$ ]]; then
+      tok=${BASH_REMATCH[1]}
+    fi
     [ -n "$tok" ] || fail "$name содержит пустой элемент"
     if [[ $tok =~ /(0+|0\.0\.0\.0)$ ]]; then
       fail "$name: $tok открывает доступ всем узлам"

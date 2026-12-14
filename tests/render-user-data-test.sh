@@ -426,6 +426,12 @@ fi
     done
   done
   validate_zabbix_servers MCP_ACL '192.0.2.0/24,2001:db8::/64'
+  if (validate_zabbix_servers MCP_ACL '192.0.2.1/32,  ,::1') 2>/dev/null; then
+    fail "принят пустой элемент ACL с пробелами"
+  fi
+  if (validate_zabbix_servers MCP_ACL '192.0. 2.1/32') 2>/dev/null; then
+    fail "принят пробел внутри IP"
+  fi
   unset HOSTS_FILE WORKDIR
   PARAMS_FILE=$WORK/literal.env
   # shellcheck disable=SC2016  # Проверяется буквальная строка.
@@ -433,6 +439,11 @@ fi
   printf '%s\r\n' 'WORKDIR="path with spaces" # comment' "HOSTS_FILE=$literal" > "$PARAMS_FILE"
   cd "$WORK"
   load_params
+  (
+    MCP_ACL=$' 192.0.2.1/32 ,\t2001:db8::/64 '
+    validate_params
+    [ "$MCP_ACL" = '192.0.2.1/32,2001:db8::/64' ] || fail "не нормализованы разделители MCP_ACL"
+  )
   (
     INSTALL_ZABBIX_AGENT=yes
     ZABBIX_SERVER=192.0.2.0/24
