@@ -37,7 +37,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-stable_tag() { printf '%s\n' "$1" | grep -Eq '^v5\.[0-9]+\.[0-9]+$'; }
+stable_tag() {
+  case "$1" in *[!v0-9.]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^v5\.[0-9]+\.[0-9]+$'
+}
+
+# git describe --long reports zero commits beyond a release tag.
+matches_release() {
+  case "$1" in
+    "$2") return 0 ;;
+    "$2"-0-g*)
+      case "${1#"$2"-0-g}" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
 [ "$version" = latest ] || stable_tag "$version" || die "версия должна быть latest или v5.X.Y"
 case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен быть 0 или 1" ;; esac
 
@@ -169,9 +183,11 @@ if [ -x "$MOSDNS_BIN" ]; then
   installed=$("$MOSDNS_BIN" version 2>/dev/null | head -n 1 || true)
 fi
 log "релиз $tag, файл $asset; установлено: ${installed:-ничего}"
-case "$installed" in
-  "$tag"|"$tag"-*) log "версия $tag уже установлена"; ensure_user; exit 0 ;;
-esac
+if matches_release "$installed" "$tag"; then
+  log "версия $tag уже установлена"
+  ensure_user
+  exit 0
+fi
 
 want=${MOSDNS_SHA256:-}
 if [ -z "$want" ]; then
@@ -202,7 +218,7 @@ unzip -p "$tmp/$asset" mosdns > "$tmp/mosdns" || die "в архиве нет б�
 chmod 0755 "$tmp/mosdns"
 candidate_out=$("$tmp/mosdns" version 2>/dev/null) || die "скачанный бинарник не запускается"
 candidate_version=$(printf '%s\n' "$candidate_out" | head -n 1)
-case "$candidate_version" in "$tag"|"$tag"-*) ;; *) die "бинарник не соответствует релизу $tag" ;; esac
+matches_release "$candidate_version" "$tag" || die "бинарник не соответствует релизу $tag"
 
 restart_running=0
 if [ "$restart" -eq 1 ] && command -v rc-service >/dev/null 2>&1 && rc-service "$SERVICE" status >/dev/null 2>&1; then

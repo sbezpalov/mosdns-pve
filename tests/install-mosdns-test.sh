@@ -164,6 +164,28 @@ make_release "sha256:${bad_digest%% *}"
 if install_test --version v5.3.4; then exit 1; fi
 old_version
 
+for candidate in v5.3.4-rc.1 v5.3.4-1-g1234567 v5.3.4-0-g1234567-dirty; do
+  make_archive "$candidate"
+  digest=$(sha256sum "$TEST_ARCHIVE")
+  make_release "sha256:${digest%% *}"
+  if install_test --version v5.3.4 --no-restart; then
+    echo "за стабильный релиз принят $candidate" >&2
+    exit 1
+  fi
+  old_version
+  [ "$(cat "$RESTART_STATE")" = 0 ]
+done
+
+# Предварительная сборка на диске не должна мешать установке стабильной.
+prepare
+printf '#!/bin/sh\nprintf "v5.3.4-rc.1\\n"\n' > "$MOSDNS_BIN"
+make_archive v5.3.4
+digest=$(sha256sum "$TEST_ARCHIVE")
+make_release "sha256:${digest%% *}"
+install_test --version v5.3.4 --no-restart
+[ "$("$MOSDNS_BIN" version)" = v5.3.4 ]
+[ "$("$MOSDNS_BIN.prev" version)" = v5.3.4-rc.1 ]
+
 make_archive v5.3.4-0-g1234567 1
 digest=$(sha256sum "$TEST_ARCHIVE")
 make_release "sha256:${digest%% *}"
