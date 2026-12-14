@@ -379,14 +379,17 @@ def main():
     if probe["delay"] != "1m" or probe.get("type", "ZABBIX_PASSIVE") != "ZABBIX_PASSIVE":
         fail("проверка SOCKS5 должна запускаться агентом каждую минуту независимо от метрик DNS")
     switch = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.SOCKS5.MONITOR}")
-    if switch["value"] != "0":
-        fail("оповещения SOCKS5 должны включаться на уровне узла")
+    if switch["value"] != "2":
+        fail("по умолчанию нужен автоматический мониторинг SOCKS5")
     path = "/Mosdns PVE by Zabbix agent 2/mosdns.socks5.status"
-    guard = "{$MOSDNS.SOCKS5.MONITOR}=1 and "
+    guard = "({$MOSDNS.SOCKS5.MONITOR}=1 or ({$MOSDNS.SOCKS5.MONITOR}=2 and "
+    # Отключение сбрасывает серию ошибок. До первого значения и после статуса 2
+    # автоматический режим не должен оповещать даже при отсутствии данных.
     if {t["expression"] for t in probe["triggers"]} != {
-        guard + f'count({path},#3,"ne",1)=3', guard + f"nodata({path},5m)=1",
+        guard + f'count({path},#3,"eq",2)=0)) and count({path},#3,"ne",1)=3',
+        guard + f'count({path},#1,"ne",2)=1)) and nodata({path},5m)=1',
     }:
-        fail("ожидались три неудачи подряд или пять минут без данных SOCKS5")
+        fail("неверные условия оповещений SOCKS5 в автоматическом или обязательном режиме")
     states = next(m for m in maps if m["name"] == probe["valuemap"]["name"])
     if {row["value"] for row in states["mappings"]} != {"0", "1", "2", "3"}:
         fail("неполная карта состояний SOCKS5")
