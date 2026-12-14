@@ -145,7 +145,10 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	}
 	var adZones []string
 	if adData, err := s.read(store.ForwardZonesFile); err == nil {
-		adZones = store.ListForwardZones(string(adData))
+		adZones, err = profileRules(store.ForwardZonesFile, strings.Split(string(adData), "\n"), true)
+		if err != nil {
+			return HAProfile{}, err
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return HAProfile{}, err
 	}
@@ -404,12 +407,13 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 			}
 		}
 		if writeADZones {
-			adText := ""
-			for _, z := range prof.ForwardZones {
-				adText, err = store.MutateForwardZone(adText, "add", z)
-				if err != nil {
-					return nil, fmt.Errorf("forward_zones: %w", err)
-				}
+			zones, err := profileRules(store.ForwardZonesFile, prof.ForwardZones, false)
+			if err != nil {
+				return nil, err
+			}
+			adText := strings.Join(zones, "\n")
+			if adText != "" {
+				adText += "\n"
 			}
 			changes = append(changes, runtime.Change{Rel: store.ForwardZonesFile, Data: []byte(adText)})
 		}

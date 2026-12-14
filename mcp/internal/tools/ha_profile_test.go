@@ -134,11 +134,15 @@ func TestProfileRejectsUnrepresentableRules(t *testing.T) {
 
 func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 	files := profileFiles()
+	files["ad-zones.txt"] = "corp.example#ad\nCORP.example\nlab.example\n"
 	files["extra-allow.txt"] = "Full.example\nfull.example # duplicate\nfull:full.example\n"
 	source := explainFixture(t, files)
 	p, err := source.ExportProfile(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := strings.Join(p.ForwardZones, ","); got != "corp.example,lab.example" {
+		t.Fatalf("duplicate forward zone in profile: %q", got)
 	}
 	change, err := source.ImportProfile(t.Context(), p, true, false, false)
 	if err != nil {
