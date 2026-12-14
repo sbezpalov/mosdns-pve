@@ -48,7 +48,7 @@
 - `-KitArchive` и `-KitSha256` — передать готовый архив комплекта `.tar.gz` и ожидаемый SHA-256 вместо упаковки текущего репозитория (Windows `tar.exe --format ustar`).
 - `-KeepConfig` — не обновлять `/etc/mosdns/config.yaml`.
 - `-WithZabbix` — обновить также хелперы Zabbix (иначе они обновляются только если уже установлены).
-- `-WithMcp` — обновить или установить `mosdns-mcp` через `mosdns-mcp-install` с сохранением `/etc/conf.d/mosdns-mcp`, токена и TLS-ключей.
+- `-WithMcp` — установить или обновить установщик MCP, файлы службы OpenRC, logrotate, генератор сертификатов и пример настроек. Бинарник сервера, конфигурация, токен и ключи сохраняются. Для обновления самого сервера запустите `mosdns-mcp-install` от root на каждом госте и проверьте `mosdns-mcp version` и `rc-service mosdns-mcp status`.
 - `-NoRestart` — отложить применение до следующего штатного запуска. Если прерванное обновление требует проверочного перезапуска, запустите обновление без `-NoRestart`.
 - `-DryRun` — показать локальный план и ничего не отправлять по SSH; `-RemoteDryRun` — передать архив на VM/LXC и выполнить `mosdns-upgrade --dry-run` без изменения файлов.
 
@@ -124,7 +124,7 @@ powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
 powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
   -Mode Upgrade -TargetHost 10.10.10.53 -KeyFile $env:USERPROFILE\.ssh\id_ed25519
 
-# Rolling-обновление пары HA (сначала ведомый 10.10.10.54, затем основной 10.10.10.53) вместе с MCP:
+# Обновить комплект и вспомогательные файлы MCP по очереди, начиная с ведомого:
 powershell -NoProfile -File .\installer\Install-MosdnsPve.ps1 `
   -Mode Upgrade -TargetHost 10.10.10.54,10.10.10.53 -KeyFile $env:USERPROFILE\.ssh\id_ed25519 -WithMcp
 

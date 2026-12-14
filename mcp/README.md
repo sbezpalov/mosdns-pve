@@ -97,7 +97,13 @@ MCP подтверждает изменение после сохранения 
 сертификата включённой. Существующая конфигурация OpenRC при обновлении сохраняется.
 
 - При создании VM или LXC укажите `INSTALL_MCP=yes` (и при необходимости `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL`) в `params.env` или передайте `-InstallMcp`, `-McpVersion`, `-McpListen`, `-McpAcl` в `Install-MosdnsPve.ps1`: комплект установит `mosdns-mcp` через `/usr/local/sbin/mosdns-mcp-install` со сверкой SHA-256 по `SHA256SUMS` из GitHub Releases, сгенерирует токен (`0600`, в лог не выводится), а для не-loopback адреса — локальный самоподписанный TLS-сертификат (в лог попадает только отпечаток SHA-256).
-- При обновлении существующего гостя используйте `mosdns-upgrade --with-mcp` (или `Install-MosdnsPve.ps1 -Mode Upgrade -WithMcp`): существующий `/etc/conf.d/mosdns-mcp`, токен и TLS-ключи сохраняются. Локальный архив без выхода в GitHub можно передать флагом `mosdns-mcp-install --archive <tar.gz> --sha256 <hex>`.
+
+На существующем госте обновление выполняется в два шага.
+
+1. При обновлении комплекта добавьте `--with-mcp` к `mosdns-upgrade` или `-WithMcp` к `Install-MosdnsPve.ps1 -Mode Upgrade`. Это установит вспомогательные файлы, включая установщик и службу OpenRC. Версия бинарника MCP останется прежней.
+2. На госте от root выполните `mosdns-mcp-install` для установки последнего релиза. Для локального архива используйте `mosdns-mcp-install --archive <tar.gz> --sha256 <hex>`. Существующие `/etc/conf.d/mosdns-mcp`, токен и TLS-ключи сохраняются.
+
+Проверьте версию установленного файла командой `mosdns-mcp version`, а состояние службы командой `rc-service mosdns-mcp status`.
 
 ### Сборка вручную из исходников
 
