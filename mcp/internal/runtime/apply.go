@@ -16,9 +16,10 @@ import (
 
 // Change — новое содержимое файла или удаление файла относительно каталога mosdns.
 type Change struct {
-	Rel    string
-	Data   []byte
-	Delete bool
+	Rel      string
+	Data     []byte
+	Delete   bool
+	Verbatim bool // Восстановление снимка без изменения завершающего перевода строки.
 }
 
 // Checker запускает пробную конфигурацию. В комплекте это mosdns-ctl check.
@@ -112,7 +113,11 @@ func (p *PreparedChanges) Apply(ctx context.Context, check Checker) (map[string]
 		if err := store.EnsureConfigDir(filepath.Dir(path)); err != nil {
 			return applied, err
 		}
-		if err := store.WriteAtomic(path, ensureNewline(change.Data), store.FileMode(path)); err != nil {
+		data := change.Data
+		if !change.Verbatim {
+			data = ensureNewline(data)
+		}
+		if err := store.WriteAtomic(path, data, store.FileMode(path)); err != nil {
 			return applied, err
 		}
 		applied[change.Rel] = p.Backups[change.Rel]

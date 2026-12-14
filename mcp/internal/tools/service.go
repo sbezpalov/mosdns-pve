@@ -917,7 +917,7 @@ func (s *Service) Rollback(ctx context.Context, previous, dryRun, confirm, reloa
 					continue
 				}
 			}
-			changes = append(changes, runtime.Change{Rel: rel, Data: snapData})
+			changes = append(changes, runtime.Change{Rel: rel, Data: snapData, Verbatim: true})
 		}
 		if len(changes) == 0 {
 			return nil, fmt.Errorf("текущая конфигурация уже совпадает со снимком")
