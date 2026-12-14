@@ -101,4 +101,16 @@ SH
     esac
   done
 )
-echo 'Подготовка и проверка метрик локального теста пройдены.'
+bash -eu -s "$work" <<'SH'
+WORK=$1 E=$1 PORT=15353 API_PORT=15354 MOSDNS_BIN=false PID=
+source <(sed -n '/^start() {/,/^}/p' "$WORK/tests/local-test.sh")
+render_listener_config() { printf 'udp %s 1\n' "$2" > "$4"; }
+trial_ports_free() { [ -s "$1" ] && [ "$busy" = no ]; }
+# Имитируем ответ от другого сервиса после завершения нашего процесса.
+q() { wait "$PID" 2>/dev/null || :; return 0; }
+busy=yes
+if start || [ -n "$PID" ]; then echo 'запуск при занятом порте' >&2; exit 1; fi
+busy=no
+if start || [ -z "$PID" ]; then echo 'ошибка проверки завершившегося процесса' >&2; exit 1; fi
+SH
+echo 'Подготовка, запуск и проверка метрик локального теста пройдены.'

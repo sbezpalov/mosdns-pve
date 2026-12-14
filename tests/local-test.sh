@@ -95,11 +95,14 @@ wc -l "$E"/lists/*.txt
 
 start() {
   # Включаем текущие версии фрагментов после каждого изменения в тесте.
-  render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" > "$E/config.run.json" || return 1
+  render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" "$WORK/listeners" > "$E/config.run.json" || return 1
+  trial_ports_free "$WORK/listeners" || return 1
   "$MOSDNS_BIN" start -c "$E/config.run.json" -d "$E" > "$WORK/mosdns.log" 2>&1 &
   PID=$!
   for _ in $(seq 1 30); do
-    q probe.home.arpa +noall +comments >/dev/null 2>&1 && return 0
+    if q probe.home.arpa +noall +comments >/dev/null 2>&1 && kill -0 "$PID" 2>/dev/null; then
+      return 0
+    fi
     kill -0 "$PID" 2>/dev/null || { cat "$WORK/mosdns.log"; return 1; }
     sleep 0.5
   done
@@ -198,7 +201,7 @@ fi
 say "== отказ на AAAA (флаг)"
 stop
 cp "$E/conf.d/aaaa-policy.block.yaml" "$E/conf.d/aaaa-policy.yaml"
-start || { say "mosdns не стартовал (aaaa block)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (aaaa block)"; exit 1; }
 expect "example.com AAAA при BLOCK_AAAA -> пусто, NOERROR" '^NOERROR$' "$(status example.com AAAA)"
 expect "example.com AAAA при BLOCK_AAAA -> нет записей" '^$' "$(q +short example.com AAAA)"
 expect "example.com A по-прежнему работает" '^[0-9]+\.' "$(q +short example.com A | tail -n 1)"
@@ -208,7 +211,7 @@ cp "$E/conf.d/aaaa-policy.pass.yaml" "$E/conf.d/aaaa-policy.yaml"
 say "== зона .lan включается переключателем"
 sed -i 's/^#lan: \(.*\)$/\1 #lan/' "$E/local-zones.txt" "$E/hosts-home.txt"
 sh "$ROOT/vm/mosdns-ctl.sh" gen-ptr >/dev/null 2>&1
-start || { say "mosdns не стартовал (lan on)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (lan on)"; exit 1; }
 expect "wb.lan A (после lan on)" '^10\.10\.10\.2$' "$(q +short wb.lan A)"
 expect "PTR остался прежним (первое имя)" '^wb\.home\.arpa\.$' "$(q +short -x 10.10.10.2)"
 stop
@@ -219,7 +222,7 @@ cp "$E/extra-block.txt" "$E/extra-block.txt.orig"; cp "$E/allow-domains.txt" "$E
 printf 'example.org\nexample.net\nwww.iana.org\n' >> "$E/extra-block.txt"
 printf 'example.net\niana.org\n' >> "$E/allow-domains.txt"
 printf 'www.iana.org\n' >> "$E/force-block.txt"
-start || { say "mosdns не стартовал (allow/block)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (allow/block)"; exit 1; }
 expect "example.org (в extra-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status example.org A)"
 expect "example.net (в extra-block И в allow) -> NOERROR" '^NOERROR$' "$(status example.net A)"
 expect "www.iana.org (allow iana.org, но force-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status www.iana.org A)"
@@ -230,7 +233,7 @@ sed -i '/^www\.iana\.org$/d' "$E/force-block.txt"
 say "== fallback: локальный резолвер недоступен -> RU-домен всё равно резолвится через DoH"
 cp "$ROOT/tests/forward-local.dead.yaml" "$E/conf.d/forward-local.yaml"
 rm -f -- "$WORK/state/"*.dump "$E/state/"*.dump
-start || { say "mosdns не стартовал (dead local)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (dead local)"; exit 1; }
 expect "ya.ru при мёртвом локальном резолвере" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short ya.ru A | tail -n 1)"
 if [ -n "$RECHECK_DOMAIN" ]; then
   expect "$RECHECK_DOMAIN при мёртвом локальном резолвере: исходный внешний ответ сохраняется" '^[0-9]+\.' "$(q +short "$RECHECK_DOMAIN" A | tail -n 1)"
@@ -239,12 +242,12 @@ expect "PTR частной сети вне ptr-nets при мёртвом рез
 stop
 
 say "== журнал запросов (env MOSDNS_QUERY_LOG)"
-MOSDNS_QUERY_LOG=1 start || { say "mosdns не стартовал (querylog)"; FAIL=$((FAIL + 1)); }
+MOSDNS_QUERY_LOG=1 start || { say "mosdns не стартовал (querylog)"; exit 1; }
 q +short example.com A >/dev/null
 sleep 1
 expect "query_summary пишет запросы при MOSDNS_QUERY_LOG=1" 'example\.com' "$(grep -m1 '"qname": "example.com."' "$WORK/mosdns.log" || true)"
 stop
-start || { say "mosdns не стартовал (без querylog)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (без querylog)"; exit 1; }
 q +short example.org A >/dev/null
 sleep 1
 expect "без переменной журнал запросов пуст" '^$' "$(grep -m1 '"qname": "example.org."' "$WORK/mosdns.log" || true)"
@@ -253,7 +256,7 @@ stop
 say "== ACL: клиент вне lan-clients.txt получает REFUSED"
 cp "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml"
 grep -v '^127\.0\.0\.0/8$' "$E/lan-clients.txt" > "$E/lan-clients.tmp" && mv "$E/lan-clients.tmp" "$E/lan-clients.txt"
-start || { say "mosdns не стартовал (acl)"; FAIL=$((FAIL + 1)); }
+start || { say "mosdns не стартовал (acl)"; exit 1; }
 expect "запрос с 127.0.0.1 без записи в lan-clients -> REFUSED" '^REFUSED$' "$(status example.com A)"
 stop
 
