@@ -7,26 +7,20 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 )
 
 const maxCertificateBytes = 1 << 20
 
 // ReadCertificatePEM применяет один лимит при запуске сервера и выводе отпечатка.
 func ReadCertificatePEM(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, _, err := fileutil.OpenRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("сертификат TLS %s должен быть обычным файлом", path)
-	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxCertificateBytes+1))
 	if err != nil {
 		return nil, err

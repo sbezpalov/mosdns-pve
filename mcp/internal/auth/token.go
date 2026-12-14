@@ -8,6 +8,8 @@ import (
 	"os"
 	"runtime"
 	"strings"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 )
 
 const maxTokenFileBytes = 64 * 1024
@@ -61,15 +63,11 @@ func CheckPrivateFileInfo(info os.FileInfo, path string) error {
 
 // CheckPrivateFileMode проверяет права доступа к приватному файлу (токен, ключ TLS).
 func CheckPrivateFileMode(path string) error {
-	f, err := os.Open(path)
+	f, info, err := fileutil.OpenRegular(path)
 	if err != nil {
 		return fmt.Errorf("файл %s: %w", path, err)
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("файл %s: %w", path, err)
-	}
 	return CheckPrivateFileInfo(info, path)
 }
 
@@ -78,15 +76,11 @@ func CheckPrivateFileMode(path string) error {
 // Файл должен быть обычным файлом с доступом только для владельца (0600/0400).
 func LoadToken(envValue, path string) (Token, error) {
 	if path != "" {
-		f, err := os.Open(path)
+		f, info, err := fileutil.OpenRegular(path)
 		if err != nil {
 			return Token{}, fmt.Errorf("файл токена: %w", err)
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			return Token{}, fmt.Errorf("файл токена: %w", err)
-		}
 		if err := CheckPrivateFileInfo(info, path); err != nil {
 			return Token{}, err
 		}

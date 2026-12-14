@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/auth"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/config"
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/tlsutil"
@@ -187,15 +188,11 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, gate
 const maxTLSKeyBytes = 1 << 20
 
 func loadTLSKeyPair(certPath, keyPath string) (tls.Certificate, error) {
-	f, err := os.Open(keyPath)
+	f, info, err := fileutil.OpenRegular(keyPath)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("ключ TLS %s: %w", keyPath, err)
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("ключ TLS %s: %w", keyPath, err)
-	}
 	if err := auth.CheckPrivateFileInfo(info, keyPath); err != nil {
 		return tls.Certificate{}, err
 	}
