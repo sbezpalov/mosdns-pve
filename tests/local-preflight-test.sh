@@ -113,4 +113,33 @@ if start || [ -n "$PID" ]; then echo 'запуск при занятом пор�
 busy=no
 if start || [ -z "$PID" ]; then echo 'ошибка проверки завершившегося процесса' >&2; exit 1; fi
 SH
+# Прогон fallback имеет смысл только с подменённым резолвером и без кеша.
+sed -n '/^say "== fallback:/,/^start ||/p' "$work/tests/local-test.sh" > "$work/fallback.sh"
+mkdir -p "$work/etc/conf.d" "$work/state" "$work/etc/state"
+printf 'working\n' > "$work/etc/conf.d/forward-local.yaml"
+for scenario in missing stale ready; do
+  case $scenario in
+    stale)
+      printf 'dead\n' > "$work/tests/forward-local.dead.yaml"
+      mkdir "$work/state/busy.dump" ;;
+    ready)
+      rmdir "$work/state/busy.dump"
+      touch "$work/state/old.dump" "$work/etc/state/old.dump" ;;
+  esac
+  status=0
+  bash -u -s "$work" 2>"$work/fallback.log" <<'SH' || status=$?
+WORK=$1 ROOT=$1 E=$1/etc
+say() { :; }
+start() { touch "$WORK/started"; }
+. "$WORK/fallback.sh"
+SH
+  if [ "$scenario" = ready ]; then
+    [ "$status" = 0 ] && [ -e "$work/started" ] || exit 1
+    [ "$(cat "$work/etc/conf.d/forward-local.yaml")" = dead ] || exit 1
+    [ ! -e "$work/state/old.dump" ] && [ ! -e "$work/etc/state/old.dump" ] || exit 1
+  elif [ "$status" != 1 ] || [ -e "$work/started" ]; then
+    echo "после ошибки подготовки fallback начался запуск ($scenario)" >&2
+    exit 1
+  fi
+done
 echo 'Подготовка, запуск и проверка метрик локального теста пройдены.'

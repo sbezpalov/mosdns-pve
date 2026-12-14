@@ -74,13 +74,13 @@ say "== $("$MOSDNS_BIN" version | head -n 1)"
 
 # ---- рабочее дерево /etc/mosdns
 E=$WORK/etc
-mkdir -p "$E" "$E/generated" "$E/state"
-cp -a "$ROOT/config.yaml" "$ROOT"/mosdns/. "$E/"
-cp "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml"
+mkdir -p "$E" "$E/generated" "$E/state" || exit 2
+cp -a "$ROOT/config.yaml" "$ROOT"/mosdns/. "$E/" || exit 2
+cp -T "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml" || exit 2
 export MOSDNS_DIR=$E MOSDNS_BIN MOSDNS_LIB="$ROOT/vm/common.sh" MOSDNS_STATE_DIR=$WORK/state \
        LOCK_DIR=$WORK/lock TRIAL_PORT=$((PORT + 10))
 # shellcheck source=vm/common.sh
-. "$MOSDNS_LIB"
+. "$MOSDNS_LIB" || exit 2
 if ! command -v dig >/dev/null 2>&1; then
   mkdir -p "$WORK/bin"
   printf '#!/bin/sh\nexec python3 %q/tests/dig-shim.py "$@"\n' "$ROOT" > "$WORK/bin/dig"
@@ -200,39 +200,41 @@ fi
 
 say "== отказ на AAAA (флаг)"
 stop
-cp "$E/conf.d/aaaa-policy.block.yaml" "$E/conf.d/aaaa-policy.yaml"
+cp -T "$E/conf.d/aaaa-policy.block.yaml" "$E/conf.d/aaaa-policy.yaml" || exit 1
 start || { say "mosdns не стартовал (aaaa block)"; exit 1; }
 expect "example.com AAAA при BLOCK_AAAA -> пусто, NOERROR" '^NOERROR$' "$(status example.com AAAA)"
 expect "example.com AAAA при BLOCK_AAAA -> нет записей" '^$' "$(q +short example.com AAAA)"
 expect "example.com A по-прежнему работает" '^[0-9]+\.' "$(q +short example.com A | tail -n 1)"
 stop
-cp "$E/conf.d/aaaa-policy.pass.yaml" "$E/conf.d/aaaa-policy.yaml"
+cp -T "$E/conf.d/aaaa-policy.pass.yaml" "$E/conf.d/aaaa-policy.yaml" || exit 1
 
 say "== зона .lan включается переключателем"
-sed -i 's/^#lan: \(.*\)$/\1 #lan/' "$E/local-zones.txt" "$E/hosts-home.txt"
-sh "$ROOT/vm/mosdns-ctl.sh" gen-ptr >/dev/null 2>&1
+sed -i 's/^#lan: \(.*\)$/\1 #lan/' "$E/local-zones.txt" "$E/hosts-home.txt" || exit 1
+sh "$ROOT/vm/mosdns-ctl.sh" gen-ptr >/dev/null || exit 1
 start || { say "mosdns не стартовал (lan on)"; exit 1; }
 expect "wb.lan A (после lan on)" '^10\.10\.10\.2$' "$(q +short wb.lan A)"
 expect "PTR остался прежним (первое имя)" '^wb\.home\.arpa\.$' "$(q +short -x 10.10.10.2)"
 stop
-sed -i 's/^\([^#].*\) #lan$/#lan: \1/' "$E/local-zones.txt" "$E/hosts-home.txt"
+sed -i 's/^\([^#].*\) #lan$/#lan: \1/' "$E/local-zones.txt" "$E/hosts-home.txt" || exit 1
 
 say "== белый список побеждает блокировку; force-block побеждает белый список"
-cp "$E/extra-block.txt" "$E/extra-block.txt.orig"; cp "$E/allow-domains.txt" "$E/allow-domains.txt.orig"
-printf 'example.org\nexample.net\nwww.iana.org\n' >> "$E/extra-block.txt"
-printf 'example.net\niana.org\n' >> "$E/allow-domains.txt"
-printf 'www.iana.org\n' >> "$E/force-block.txt"
+cp "$E/extra-block.txt" "$E/extra-block.txt.orig" || exit 1
+cp "$E/allow-domains.txt" "$E/allow-domains.txt.orig" || exit 1
+printf 'example.org\nexample.net\nwww.iana.org\n' >> "$E/extra-block.txt" || exit 1
+printf 'example.net\niana.org\n' >> "$E/allow-domains.txt" || exit 1
+printf 'www.iana.org\n' >> "$E/force-block.txt" || exit 1
 start || { say "mosdns не стартовал (allow/block)"; exit 1; }
 expect "example.org (в extra-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status example.org A)"
 expect "example.net (в extra-block И в allow) -> NOERROR" '^NOERROR$' "$(status example.net A)"
 expect "www.iana.org (allow iana.org, но force-block) -> NXDOMAIN" '^NXDOMAIN$' "$(status www.iana.org A)"
 stop
-mv "$E/extra-block.txt.orig" "$E/extra-block.txt"; mv "$E/allow-domains.txt.orig" "$E/allow-domains.txt"
-sed -i '/^www\.iana\.org$/d' "$E/force-block.txt"
+mv "$E/extra-block.txt.orig" "$E/extra-block.txt" || exit 1
+mv "$E/allow-domains.txt.orig" "$E/allow-domains.txt" || exit 1
+sed -i '/^www\.iana\.org$/d' "$E/force-block.txt" || exit 1
 
 say "== fallback: локальный резолвер недоступен -> RU-домен всё равно резолвится через DoH"
-cp "$ROOT/tests/forward-local.dead.yaml" "$E/conf.d/forward-local.yaml"
-rm -f -- "$WORK/state/"*.dump "$E/state/"*.dump
+cp -T "$ROOT/tests/forward-local.dead.yaml" "$E/conf.d/forward-local.yaml" || exit 1
+rm -f -- "$WORK/state/"*.dump "$E/state/"*.dump || exit 1
 start || { say "mosdns не стартовал (dead local)"; exit 1; }
 expect "ya.ru при мёртвом локальном резолвере" '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$(q +short ya.ru A | tail -n 1)"
 if [ -n "$RECHECK_DOMAIN" ]; then
@@ -254,8 +256,9 @@ expect "без переменной журнал запросов пуст" '^$'
 stop
 
 say "== ACL: клиент вне lan-clients.txt получает REFUSED"
-cp "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml"
-grep -v '^127\.0\.0\.0/8$' "$E/lan-clients.txt" > "$E/lan-clients.tmp" && mv "$E/lan-clients.tmp" "$E/lan-clients.txt"
+cp -T "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml" || exit 1
+grep -v '^127\.0\.0\.0/8$' "$E/lan-clients.txt" > "$E/lan-clients.tmp" || exit 1
+mv "$E/lan-clients.tmp" "$E/lan-clients.txt" || exit 1
 start || { say "mosdns не стартовал (acl)"; exit 1; }
 expect "запрос с 127.0.0.1 без записи в lan-clients -> REFUSED" '^REFUSED$' "$(status example.com A)"
 stop
