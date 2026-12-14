@@ -92,6 +92,10 @@ MCP подтверждает изменение после сохранения 
 
 ### Автоматическая установка и обновление (`mosdns-mcp-install`)
 
+При создании конфигурации флаг `--no-tls` допустим только для loopback и Unix-сокета.
+Для внешнего TCP-адреса, включая привязку ко всем интерфейсам, оставьте генерацию
+сертификата включённой. Существующая конфигурация OpenRC при обновлении сохраняется.
+
 - При создании VM или LXC укажите `INSTALL_MCP=yes` (и при необходимости `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL`) в `params.env` или передайте `-InstallMcp`, `-McpVersion`, `-McpListen`, `-McpAcl` в `Install-MosdnsPve.ps1`: комплект установит `mosdns-mcp` через `/usr/local/sbin/mosdns-mcp-install` со сверкой SHA-256 по `SHA256SUMS` из GitHub Releases, сгенерирует токен (`0600`, в лог не выводится), а для не-loopback адреса — локальный самоподписанный TLS-сертификат (в лог попадает только отпечаток SHA-256).
 - При обновлении существующего гостя используйте `mosdns-upgrade --with-mcp` (или `Install-MosdnsPve.ps1 -Mode Upgrade -WithMcp`): существующий `/etc/conf.d/mosdns-mcp`, токен и TLS-ключи сохраняются. Локальный архив без выхода в GitHub можно передать флагом `mosdns-mcp-install --archive <tar.gz> --sha256 <hex>`.
 

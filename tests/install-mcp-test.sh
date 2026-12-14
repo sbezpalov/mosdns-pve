@@ -100,9 +100,18 @@ if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --list
   fail "принят небезопасный --listen"
 fi
 
+# Для нового внешнего слушателя сервер требует TLS ещё до запуска.
+for addr in '192.0.2.20:8765' ':8765' '[::]:8765' '[::ffff:192.0.2.20]:8765'; do
+  if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+    --listen "$addr" --no-tls > "$WORK/unencrypted.log" 2>&1; then
+    fail "принят удалённый адрес $addr без TLS"
+  fi
+  grep -Fq -- '--no-tls' "$WORK/unencrypted.log" || fail "нет диагностики --no-tls для $addr"
+  [ ! -e "$MOSDNS_MCP_BIN" ] && [ ! -e "$MOSDNS_MCP_CONFD" ] || fail "ошибка TLS после установки"
+done
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
-  --listen 127.0.0.1:8765 --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1
+  --listen 127.0.0.1:8765 --no-tls --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1
 [ -x "$MOSDNS_MCP_BIN" ] || fail "mosdns-mcp не установлен"
 [ -s "$MOSDNS_MCP_ETC_DIR/token" ] || fail "не сгенерирован токен MCP"
 token_val=$(cat "$MOSDNS_MCP_ETC_DIR/token")

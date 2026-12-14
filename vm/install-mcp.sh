@@ -80,11 +80,24 @@ case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен бы�
 
 need_cmd python3 sha256sum uname mktemp cp mv chmod mkdir
 
-MCP_ACL=$(python3 -B - "$MCP_LISTEN" "$MCP_ACL" <<'PY'
-import ipaddress, re, sys
-listen, acl_raw = sys.argv[1], sys.argv[2]
+MCP_ACL=$(python3 -B - "$MCP_LISTEN" "$MCP_ACL" "$want_tls" "$MCP_CONFD" <<'PY'
+import ipaddress, os, re, sys
+listen, acl_raw, want_tls, conf = sys.argv[1:]
 if not re.fullmatch(r"[A-Za-z0-9._:/\[\]-]+", listen):
     sys.exit(f"некорректный адрес --listen: {listen}")
+if want_tls == "0" and not os.path.lexists(conf) and not listen.startswith(("/", "unix://")):
+    # Как в config.Validate сервера MCP. Существующий conf.d сохраняет свою пару TLS.
+    host = listen.rpartition(":")[0].removeprefix("[").removesuffix("]")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        local = host.lower() == "localhost"
+    else:
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        local = ip.is_loopback
+    if not local:
+        sys.exit("--no-tls для новой конфигурации допустим только на loopback или Unix-сокете")
 items = [part.strip() for part in acl_raw.split(",")]
 if not items or any(not part for part in items):
     sys.exit("MOSDNS_MCP_ACL не должен быть пустым или содержать пустые элементы")
