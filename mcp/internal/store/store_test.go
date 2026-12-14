@@ -117,6 +117,23 @@ func TestRulesAndPTRNets(t *testing.T) {
 	}
 }
 
+func TestUpstreamEditsRequireUniqueTags(t *testing.T) {
+	const one = "plugins: [{tag: forward_local, args: {upstreams: [{tag: primary, addr: 192.0.2.1}]}}]"
+	const two = "plugins: [{tag: forward_local, args: {upstreams: [{tag: primary, addr: 192.0.2.1}, {tag: PRIMARY, addr: 192.0.2.2}]}}]"
+	const repeated = "plugins: [{tag: forward_local, args: {upstreams: [{tag: primary, addr: 192.0.2.1}]}}, {tag: forward_local, args: {upstreams: [{tag: other, addr: 192.0.2.2}]}}]"
+	for _, tc := range []struct{ data, action, tag string }{
+		{one, "add", "PRIMARY"},
+		{two, "update", "primary"},
+		{two, "delete", "PRIMARY"},
+		{repeated, "update", "primary"},
+	} {
+		out, err := MutateUpstream([]byte(tc.data), "local", tc.action, tc.tag, "192.0.2.3", "")
+		if err == nil || len(out) != 0 {
+			t.Errorf("ambiguous %s %s accepted", tc.action, tc.tag)
+		}
+	}
+}
+
 func TestListenAndUpstreams(t *testing.T) {
 	const cfg = `# API только локально.
 api:

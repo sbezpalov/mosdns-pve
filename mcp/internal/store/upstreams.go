@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/validate"
 	"gopkg.in/yaml.v3"
@@ -173,16 +174,20 @@ func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clea
 	}
 	index := -1
 	for i, item := range list.Content {
-		if scalar(mapValue(item, "tag")) == checkedTag {
-			index = i
-			break
+		existing := scalar(mapValue(item, "tag"))
+		if !strings.EqualFold(strings.TrimSpace(existing), checkedTag) {
+			continue
 		}
+		if action == "add" {
+			return nil, fmt.Errorf("upstream %s уже есть", checkedTag)
+		}
+		if existing != checkedTag || index >= 0 {
+			return nil, fmt.Errorf("для изменения нужен уникальный тег с точным написанием %s", checkedTag)
+		}
+		index = i
 	}
 	switch action {
 	case "add":
-		if index >= 0 {
-			return nil, fmt.Errorf("upstream %s уже есть", checkedTag)
-		}
 		list.Content = append(list.Content, upstreamNode(checkedTag, checkedAddr, checkedDial))
 	case "update":
 		if index < 0 {
@@ -232,14 +237,19 @@ func upstreamPlugin(doc *yaml.Node, pluginTag string) (argsNode, list *yaml.Node
 		if scalar(mapValue(plugin, "tag")) != pluginTag {
 			continue
 		}
-		args := mapValue(plugin, "args")
-		list := mapValue(args, "upstreams")
+		if argsNode != nil {
+			return nil, nil, fmt.Errorf("повторный плагин %s", pluginTag)
+		}
+		argsNode = mapValue(plugin, "args")
+		list = mapValue(argsNode, "upstreams")
 		if list == nil || list.Kind != yaml.SequenceNode {
 			return nil, nil, fmt.Errorf("у плагина %s нет списка upstreams", pluginTag)
 		}
-		return args, list, nil
 	}
-	return nil, nil, fmt.Errorf("плагин %s не найден", pluginTag)
+	if argsNode == nil {
+		return nil, nil, fmt.Errorf("плагин %s не найден", pluginTag)
+	}
+	return argsNode, list, nil
 }
 
 func mapSetInt(m *yaml.Node, key, value string) error {
