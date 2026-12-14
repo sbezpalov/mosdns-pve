@@ -241,6 +241,14 @@ def _dns_endpoints(servers: list[tuple[dict, str, bool]]):
         yield transport, host, int(port), args.get("entry")
 
 
+def _host_rules(args: dict, directory: Path):
+    yield from _config_strings(args, "entries")
+    for file in _config_strings(args, "files"):
+        with _require_regular(directory / file).open(encoding="utf-8") as stream:
+            for line in stream:
+                yield line.partition("#")[0]
+
+
 def _local_dns_ipv4(plugins: list[dict], directory: Path) -> list[str]:
     for plugin in plugins:
         if plugin.get("tag") != "hosts_local" or plugin.get("type") != "hosts":
@@ -250,13 +258,9 @@ def _local_dns_ipv4(plugins: list[dict], directory: Path) -> list[str]:
             return []
         if not isinstance(args, dict):
             raise ValueError("hosts_local.args: ожидался объект")
-        rules = list(_config_strings(args, "entries"))
-        for file in _config_strings(args, "files"):
-            with _require_regular(directory / file).open(encoding="utf-8") as stream:
-                rules.extend(line.partition("#")[0] for line in stream)
         addresses: list[str] = []
         # mosdns assigns the last exact rule for a name, with files after inline entries.
-        for rule in rules:
+        for rule in _host_rules(args, directory):
             fields = rule.split()
             if fields and fields[0].removeprefix("full:").lower().removesuffix(".") == "dns.home.arpa":
                 addresses = fields[1:]

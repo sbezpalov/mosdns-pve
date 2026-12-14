@@ -21,6 +21,20 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_host_rules_stream_in_file_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = {"entries": ["dns.home.arpa 192.0.2.51"], "files": ["first", "last"]}
+            (root / "first").write_text("dns.home.arpa 192.0.2.52\n", encoding="ascii")
+            rules = mosdns_kit._host_rules(args, root)
+            self.assertEqual(next(rules), args["entries"][0])
+            self.assertEqual(next(rules).strip(), "dns.home.arpa 192.0.2.52")
+            # A later file must only be opened once earlier rules have been consumed.
+            (root / "last").write_text("full:dns.home.arpa 192.0.2.53 # final\n", encoding="ascii")
+            self.assertEqual(list(rules), ["full:dns.home.arpa 192.0.2.53 "])
+            plugins = [{"tag": "hosts_local", "type": "hosts", "args": args}]
+            self.assertEqual(mosdns_kit._local_dns_ipv4(plugins, root), ["192.0.2.53"])
+
     def test_invalid_listener_configuration(self) -> None:
         servers = [{"type": proto + "_server", "args": {"entry": "main"}} for proto in ("udp", "tcp")]
         with tempfile.TemporaryDirectory() as tmp:
