@@ -281,6 +281,47 @@ func TestLastGoodSurvivesInterruptedRotation(t *testing.T) {
 	}
 }
 
+type cancelAfterManifest struct {
+	context.Context
+	cancel context.CancelFunc
+	path   string
+}
+
+func (c cancelAfterManifest) Err() error {
+	if _, err := os.Stat(c.path); err == nil {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestCanceledPublicationKeepsBothSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, ".mcp-backup", lastGoodName)
+	path := filepath.Join(dir, "config.yaml")
+	for _, content := range []string{"first", "second"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveLastGood(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("third"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	atPublication := cancelAfterManifest{ctx, cancel, filepath.Join(active+".tmp", manifestName)}
+	if err := saveLastGood(atPublication, dir, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ожидалась отмена публикации: %v", err)
+	}
+	for root, want := range map[string]string{active: "second", active + ".previous": "first"} {
+		if got, err := os.ReadFile(filepath.Join(root, "config.yaml")); err != nil || string(got) != want {
+			t.Errorf("снимок %s после отмены: %q, ожидалось %q, ошибка %v", root, got, want, err)
+		}
+	}
+}
+
 func TestLastGoodRejectsDamagedSnapshotBeforeChangingFiles(t *testing.T) {
 	for _, damage := range []string{"missing file", "changed file", "missing manifest", "duplicate path", "extra document"} {
 		t.Run(damage, func(t *testing.T) {

@@ -105,6 +105,10 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 			}
 		}
 	}
+	// После начала ротации доводим публикацию до конца даже при отмене запроса.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if info, err := os.Lstat(final); err == nil {
 		if !info.IsDir() {
 			return fmt.Errorf("снимок %s должен быть каталогом", final)
@@ -116,9 +120,6 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(staging, final)
