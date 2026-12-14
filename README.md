@@ -211,7 +211,9 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
    При ручной настройке `MOSDNS_MCP_ACL` сервер MCP отклоняет список
    с пустым элементом целиком. Без заданного списка доступ ограничен loopback.
    При первой установке `mosdns-mcp-install --no-tls` допускает только
-   локальный TCP-адрес loopback или Unix-сокет.
+   локальный TCP-адрес loopback или Unix-сокет. Для пути сокета (включая
+   `unix:///run/mosdns-mcp.sock`), `localhost`, IPv4 loopback и `[::1]`
+   профиль PVE Firewall не добавляет входящее правило TCP для MCP.
    Если при установке агента в `ZABBIX_SERVER` есть подсеть, задайте отдельно
    `ZABBIX_SERVER_ACTIVE` (в PowerShell — `-ZabbixServerActive`). Для активных
    проверок нужен адрес сервера или прокси, например `zabbix.example:10051`.

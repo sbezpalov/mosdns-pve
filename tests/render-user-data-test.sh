@@ -555,6 +555,15 @@ fi
 if MCP_LISTEN="0.0.0.0:09099" "$ROOT/deploy-clone.sh" --dry-run --params "$WORK/fw-params.env" --vmid 156 --ssh-key-file "$WORK/key.pub" 2>/dev/null; then
   fail "PVE_FIREWALL пропустил MCP_LISTEN=0.0.0.0:09099 (порт API 9099 с ведущим нулём)"
 fi
+for local_listen in '/run/mcp.sock' 'unix:///run/mcp.sock' 'unix:///run/mcp:8765' \
+  '127.0.0.2:8765' 'LOCALHOST:8765' '[::1]:8765'; do
+  local_rules=$(
+    PVE_FIREWALL_DNS_CIDRS="192.0.2.0/24" PVE_FIREWALL_ADMIN_CIDRS="192.0.2.3/32" \
+      INSTALL_MCP=yes MCP_LISTEN="$local_listen" MCP_ACL="192.0.2.5/32" VM_IP="" \
+      bash -c 'source "$1/lib/pve-firewall.sh"; render_pve_firewall_rules' _ "$ROOT"
+  ) || fail "PVE Firewall отклонил локальный слушатель $local_listen"
+  [[ $local_rules != *'-dport 8765 '* ]] || fail "лишнее правило TCP для $local_listen"
+done
 fw_wild_out=$(
   PVE_FIREWALL_DNS_CIDRS="10.10.10.0/24" PVE_FIREWALL_ADMIN_CIDRS="10.10.10.10/32" \
     INSTALL_MCP=yes MCP_LISTEN=":8765" MCP_ACL="10.10.10.15/32" VM_IP="" \

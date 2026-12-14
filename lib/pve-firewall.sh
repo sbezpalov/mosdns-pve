@@ -54,15 +54,16 @@ _pve_fw_strict_cidrs() {
 _pve_fw_mcp_tcp_port() {
   local listen=${MCP_LISTEN:-127.0.0.1:8765} host port
   case "$listen" in
-    /*|'') return 1 ;;
+    /*|unix://*|'') return 1 ;;
   esac
   [[ $listen == *:* ]] || return 1
   port=${listen##*:}
   host=${listen%:*}
   host=${host#[}
   host=${host%]}
-  case "$host" in
-    '127.0.0.1'|'::1'|'localhost') return 1 ;;
+  case "${host,,}" in
+    '::1'|'localhost') return 1 ;;
+    127.*) if [[ $host != */* ]] && _pve_fw_valid_v4_or_cidr "$host"; then return 1; fi ;;
   esac
   [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || {
     printf 'ОШИБКА: некорректный TCP-порт MCP_LISTEN (%s)\n' "$listen" >&2
