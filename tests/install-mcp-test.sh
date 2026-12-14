@@ -140,6 +140,20 @@ for addr in '192.0.2.20:8765' ':8765' '[::]:8765' '[::ffff:192.0.2.20]:8765'; do
   grep -Fq -- '--no-tls' "$WORK/unencrypted.log" || fail "нет диагностики --no-tls для $addr"
   [ ! -e "$MOSDNS_MCP_BIN" ] && [ ! -e "$MOSDNS_MCP_CONFD" ] || fail "ошибка TLS после установки"
 done
+# Существующий токен для нового conf.d должен подходить серверу даже при --no-start.
+mkdir -p "$MOSDNS_MCP_ETC_DIR"
+for invalid_token in '' ' leading-space' $'first\nsecond'; do
+  printf '%s\n' "$invalid_token" > "$MOSDNS_MCP_ETC_DIR/token"
+  chmod 0600 "$MOSDNS_MCP_ETC_DIR/token"
+  before=$(sha256sum "$MOSDNS_MCP_ETC_DIR/token")
+  if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start > "$WORK/token.log" 2>&1; then
+    fail "установка приняла повреждённый токен"
+  fi
+  grep -Fq 'токен' "$WORK/token.log" || fail "нет диагностики повреждённого токена"
+  [ "$(sha256sum "$MOSDNS_MCP_ETC_DIR/token")" = "$before" ] || fail "повреждённый токен заменён"
+  [ ! -e "$MOSDNS_MCP_BIN" ] && [ ! -e "$MOSDNS_MCP_CONFD" ] || fail "ошибка токена после установки"
+done
+rm -f -- "$MOSDNS_MCP_ETC_DIR/token"
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
   --listen 127.0.0.1:8765 --no-tls --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1

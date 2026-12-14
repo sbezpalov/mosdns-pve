@@ -298,6 +298,25 @@ bin_dir=$(dirname -- "$MCP_BIN")
 (umask 022; mkdir -p -- "$bin_dir")
 exec 8>>"$MCP_BIN.install.flock"
 flock -n 8 || die "не удалось получить блокировку установки mosdns-mcp"
+token_file=$MCP_ETC_DIR/token
+# Существующий conf.d может ссылаться на другой источник токена.
+if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ] && { [ -e "$token_file" ] || [ -L "$token_file" ]; }; then
+  python3 -B - "$token_file" <<'PY' || die "проверьте существующий файл токена MCP"
+import os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or (os.name == "posix" and mode & 0o077):
+            sys.exit("токен MCP требует обычный файл с правами только для владельца")
+        raw = stream.read(65537)
+except OSError:
+    sys.exit("не удалось прочитать файл токена MCP")
+secret = raw.rstrip(b"\r\n")
+if len(raw) > 65536 or not secret or secret.strip() != secret or b"\n" in secret or b"\r" in secret:
+    sys.exit("некорректное содержимое файла токена MCP")
+PY
+fi
 (umask 022; mkdir -p -- "$MCP_LOG_DIR" "$MCP_ETC_DIR")
 chmod 0755 "$MCP_ETC_DIR"
 chmod 0750 "$MCP_LOG_DIR"
@@ -319,8 +338,7 @@ install_missing() {
 [ -r "$MCP_LOGROTATE" ] || install_missing 0644 "$pkg_dir/logrotate-mosdns-mcp" "$MCP_LOGROTATE"
 [ -r "$MCP_GEN_CERT" ] || install_missing 0755 "$pkg_dir/scripts/gen-self-signed-cert.sh" "$MCP_GEN_CERT"
 
-token_file=$MCP_ETC_DIR/token
-if [ ! -e "$token_file" ]; then
+if [ ! -e "$token_file" ] && [ ! -L "$token_file" ]; then
   token_tmp=$(mktemp "$MCP_ETC_DIR/.token.XXXXXX")
   python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(32) + "\n")' > "$token_tmp"
   chmod 0600 "$token_tmp"
