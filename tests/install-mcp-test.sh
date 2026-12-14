@@ -56,6 +56,10 @@ SH
 cat > "$WORK/bin/rc-service-mock" <<'SH'
 #!/bin/sh
 printf 'rc-service\n' >> "$RC_LOG"
+if [ -n "${EXPECTED_BIN_SHA:-}" ]; then
+  [ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$EXPECTED_BIN_SHA" ] || exit 1
+  printf 'previous-version-started\n' >> "$RC_LOG"
+fi
 SH
 cat > "$WORK/bin/openssl" <<'SH'
 #!/bin/sh
@@ -147,9 +151,28 @@ grep -Fq 'SHA256 Fingerprint=AA:BB:CC:DD' "$WORK/tls.log" || fail "не выве
 grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDNS_MCP_CONFD" \
   || fail "TLS не прописан в confd"
 
-# 5. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
+# 5. OpenRC принимает только прежний бинарник. Установка должна сообщить об отказе.
 printf '\n# previous release\n' >> "$MOSDNS_MCP_BIN"
 previous_sha=$(sha256sum "$MOSDNS_MCP_BIN")
+if EXPECTED_BIN_SHA="$previous_sha" sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  > "$WORK/restart.log" 2>&1; then
+  fail "скрыта ошибка запуска новой версии MCP"
+fi
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "после отказа OpenRC остался новый бинарник"
+grep -Fxq 'previous-version-started' "$RC_LOG" || fail "прежняя версия не перезапущена"
+if RC_SERVICE_CMD=false sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  > "$WORK/restart-both.log" 2>&1; then
+  fail "скрыта ошибка запуска обеих версий"
+fi
+grep -Fq 'служба не запустилась' "$WORK/restart-both.log" || fail "нет диагностики повторного отказа"
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "при повторном отказе утрачен прежний бинарник"
+if RC_UPDATE_CMD=false sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  > "$WORK/register.log" 2>&1; then
+  fail "скрыта ошибка rc-update"
+fi
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "ошибка rc-update заменила бинарник"
+
+# 6. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
 previous_calls=$(cat "$RC_LOG")
 rm -f -- "$MOSDNS_MCP_ETC_DIR/tls/key.pem"
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \

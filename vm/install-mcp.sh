@@ -136,8 +136,10 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
 stage_bin=
+backup_bin=
 cleanup() {
   if [ -n "$stage_bin" ]; then rm -f -- "$stage_bin"; fi
+  if [ -n "$backup_bin" ]; then rm -f -- "$backup_bin"; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -394,22 +396,37 @@ if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
   log "создана конфигурация $MCP_CONFD (существующие настройки сохраняются)"
 fi
 
-# До завершения подготовки TLS и conf.d оставляем прежний бинарник на месте.
-mv -fT "$stage_bin" "$MCP_BIN"
-stage_bin=
-
-if [ "$start_svc" -eq 1 ]; then
-  if [ -n "${RC_UPDATE_CMD:-}" ]; then
-    # shellcheck disable=SC2086
-    $RC_UPDATE_CMD
-  elif command -v rc-update >/dev/null 2>&1; then
-    rc-update add mosdns-mcp default >/dev/null
-  fi
+restart_mcp() {
   if [ -n "${RC_SERVICE_CMD:-}" ]; then
     # shellcheck disable=SC2086
     $RC_SERVICE_CMD
   elif command -v rc-service >/dev/null 2>&1; then
     rc-service mosdns-mcp restart
   fi
+}
+
+if [ "$start_svc" -eq 1 ]; then
+  if [ -f "$MCP_BIN" ] && [ ! -L "$MCP_BIN" ]; then
+    backup_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.previous.XXXXXX")
+    cp -p "$MCP_BIN" "$backup_bin"
+  fi
+  if [ -n "${RC_UPDATE_CMD:-}" ]; then
+    # shellcheck disable=SC2086
+    $RC_UPDATE_CMD
+  elif command -v rc-update >/dev/null 2>&1; then
+    rc-update add mosdns-mcp default >/dev/null
+  fi
+fi
+
+# До завершения подготовки TLS и conf.d оставляем прежний бинарник на месте.
+mv -fT "$stage_bin" "$MCP_BIN"
+stage_bin=
+if [ "$start_svc" -eq 1 ] && ! restart_mcp; then
+  [ -n "$backup_bin" ] || die "не удалось запустить mosdns-mcp, предыдущей копии нет"
+  previous=$backup_bin
+  backup_bin=
+  mv -fT "$previous" "$MCP_BIN" || die "не удалось вернуть mosdns-mcp, копия сохранена в $previous"
+  restart_mcp || die "прежний бинарник mosdns-mcp восстановлен, но служба не запустилась"
+  die "не удалось запустить новую версию mosdns-mcp, прежняя версия восстановлена и запущена"
 fi
 log "установка mosdns-mcp завершена -> $MCP_BIN"
