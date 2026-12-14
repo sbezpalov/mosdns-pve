@@ -418,6 +418,14 @@ fi
   export PVE_KIT_ROOT=$ROOT
   # shellcheck source=lib/host-common.sh
   source "$ROOT/lib/host-common.sh"
+  for name in MCP_ACL ZABBIX_SERVER ZABBIX_SERVER_ACTIVE; do
+    for invalid in '192.0.2.1/00' '::/000' '192.0.2.1/0.0.0.0' '192.0.2.1/32,'; do
+      if (validate_zabbix_servers "$name" "$invalid") 2>/dev/null; then
+        fail "$name: принят некорректный список $invalid"
+      fi
+    done
+  done
+  validate_zabbix_servers MCP_ACL '192.0.2.0/24,2001:db8::/64'
   unset HOSTS_FILE WORKDIR
   PARAMS_FILE=$WORK/literal.env
   # shellcheck disable=SC2016  # Проверяется буквальная строка.

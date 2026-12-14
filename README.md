@@ -201,6 +201,10 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
    | `PVE_FIREWALL`, `PVE_FIREWALL_*_CIDRS` | опциональный профиль `/etc/pve/firewall/<vmid>.fw` (`policy_in: DROP` + порты 53/22/10050/MCP, без 9099; для LXC только `veth`) |
    | `INSTALL_MCP`, `MCP_VERSION`, `MCP_LISTEN`, `MCP_ACL` | опциональная установка `mosdns-mcp` при первом запуске (`mosdns-mcp-install`) |
 
+   В `MCP_ACL`, `ZABBIX_SERVER` и `ZABBIX_SERVER_ACTIVE` разделяйте адреса запятыми
+   без пустых элементов. Установщики отклоняют нулевые префиксы, включая `/00`
+   и маску `/0.0.0.0`, уже при проверке параметров.
+
    Также заполните `mosdns/hosts-home.txt` (раскомментируйте хабы Aqara и впишите их адреса).
    Укажите разрешённые клиентские подсети в `mosdns/lan-clients.txt`. Начальный список включает стандартные частные
    сети и loopback. Записи loopback нужны для локальной проверки службы.

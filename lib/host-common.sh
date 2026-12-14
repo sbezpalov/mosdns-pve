@@ -251,14 +251,17 @@ validate_zabbix_servers() {
   [[ $raw != *$'\n'* && $raw != *$'\r'* && $raw != *'#'* ]] \
     || fail "$name должен быть списком адресов в одной строке без #"
   [[ $raw != *CHANGE_ME* ]] || fail "$name не должен содержать CHANGE_ME"
+  # read -a отбрасывает пустой элемент после последнего разделителя.
+  [[ $raw != *, ]] || fail "$name содержит пустой элемент"
   local IFS=,
+  local -a tokens
   read -r -a tokens <<< "$raw"
   [ "${#tokens[@]}" -ge 1 ] || fail "$name пуст"
   for tok in "${tokens[@]}"; do
     [ -n "$tok" ] || fail "$name содержит пустой элемент"
-    case "$tok" in
-      0.0.0.0/0|::/0|*/0) fail "$name: $tok открывает доступ всем узлам" ;;
-    esac
+    if [[ $tok =~ /(0+|0\.0\.0\.0)$ ]]; then
+      fail "$name: $tok открывает доступ всем узлам"
+    fi
     [[ $tok =~ ^[A-Za-z0-9.:_/-]{1,253}$ ]] || fail "$name: недопустимый адрес '$tok'"
   done
 }

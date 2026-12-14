@@ -657,7 +657,7 @@ function Resolve-InstallerSetting {
       Assert-SafeToken -Name $zName -Value $zVal
       if ($zVal -match 'CHANGE_ME|#') { throw "$zName не должен содержать CHANGE_ME или #." }
       foreach ($tok in ($zVal -split ',')) {
-        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -in @('0.0.0.0/0', '::/0') -or $tok.EndsWith('/0') -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
+        if ([string]::IsNullOrWhiteSpace($tok) -or $tok -match '/(0+|0\.0\.0\.0)$' -or $tok -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') {
           throw "$zName содержит недопустимый адрес: $tok"
         }
       }
@@ -685,7 +685,7 @@ function Resolve-InstallerSetting {
   foreach ($aclItem in ($mcpAcl -split ',')) {
     $trimmedAcl = $aclItem.Trim()
     if ([string]::IsNullOrWhiteSpace($trimmedAcl)) { throw 'MCP_ACL содержит пустой элемент.' }
-    if ($trimmedAcl -in @('0.0.0.0/0', '::/0') -or $trimmedAcl.EndsWith('/0')) { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
+    if ($trimmedAcl -match '/(0+|0\.0\.0\.0)$') { throw "MCP_ACL: $trimmedAcl открывает доступ всем узлам." }
     if ($trimmedAcl -notmatch '^[A-Za-z0-9.:_/-]{1,253}$') { throw "MCP_ACL: недопустимый элемент $trimmedAcl." }
   }
   $pveFirewall = if ($script:Bound.ContainsKey('PveFirewall') -and -not [string]::IsNullOrWhiteSpace($PveFirewall)) { $PveFirewall } else { [string]$defaults['PVE_FIREWALL'] }

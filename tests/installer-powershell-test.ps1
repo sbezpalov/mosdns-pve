@@ -100,6 +100,14 @@ try {
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 0.0.0.0/0' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpAcl '10.0.0.0/0'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on unsafe -McpAcl 10.0.0.0/0' }
+  foreach ($invalidList in @('192.0.2.1/00', '::/000', '192.0.2.1/0.0.0.0', '192.0.2.1/32,')) {
+    foreach ($option in @('McpAcl', 'ZabbixServer', 'ZabbixServerActive')) {
+      $invalidArgs = @{}
+      $invalidArgs[$option] = $invalidList
+      & $installer -Mode Vm -DryRun -PveHost 192.0.2.2 -Vmid 153 -VmPublicKey $publicKey @invalidArgs
+      if ($LASTEXITCODE -ne 1) { throw "Accepted invalid -$option $invalidList" }
+    }
+  }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -InstallMcp yes -McpListen '127.0.0.1:8765;id'
   if ($LASTEXITCODE -ne 1) { throw 'Expected installer exit status 1 on invalid -McpListen' }
   & $installer -Mode Vm -DryRun -PveHost 10.0.0.2 -Vmid 153 -VmPublicKey $publicKey -PveFirewall yes -PveFirewallDnsCidrs '0.0.0.0/0'
