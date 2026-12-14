@@ -282,7 +282,7 @@ func TestLastGoodSurvivesInterruptedRotation(t *testing.T) {
 }
 
 func TestLastGoodRejectsDamagedSnapshotBeforeChangingFiles(t *testing.T) {
-	for _, damage := range []string{"missing file", "changed file", "missing manifest"} {
+	for _, damage := range []string{"missing file", "changed file", "missing manifest", "duplicate path", "extra document"} {
 		t.Run(damage, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(path, contents string) {
@@ -304,6 +304,17 @@ func TestLastGoodRejectsDamagedSnapshotBeforeChangingFiles(t *testing.T) {
 				t.Fatalf("файл снимка: %v %v", copies, err)
 			}
 			switch damage {
+			case "duplicate path", "extra document":
+				path := filepath.Join(filepath.Dir(copies[0]), manifestName)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if damage == "duplicate path" {
+					write(path, `{"hosts-home\u002etxt":"absent",`+string(data[1:]))
+				} else {
+					write(path, string(data)+"{}")
+				}
 			case "missing file":
 				if err := os.Remove(copies[0]); err != nil {
 					t.Fatal(err)

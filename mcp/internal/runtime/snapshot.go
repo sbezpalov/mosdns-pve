@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -173,6 +174,44 @@ func LastGoodBackupsAt(dir string, previous bool) (map[string]string, error) {
 	return nil, nil
 }
 
+// parseManifest проверяет имена до записи в map, иначе последний ключ скрывает предыдущий.
+func parseManifest(data []byte) (map[string]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("manifest.json должен содержать объект JSON")
+	}
+	files := make(map[string]string)
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return nil, fmt.Errorf("неверное имя файла в manifest.json")
+		}
+		if _, exists := files[name]; exists {
+			return nil, fmt.Errorf("повтор файла %q в manifest.json", name)
+		}
+		value, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		digest, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("неверное значение для %q в manifest.json", name)
+		}
+		files[name] = digest
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, fmt.Errorf("объект в manifest.json не завершён")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("лишние данные в manifest.json")
+	}
+	return files, nil
+}
+
 func snapshotBackups(snapshot string, versioned bool) (map[string]string, error) {
 	rels := Editable()
 	var manifest map[string]string
@@ -189,7 +228,8 @@ func snapshotBackups(snapshot string, versioned bool) (map[string]string, error)
 		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(data, &manifest); err != nil {
+		manifest, err = parseManifest(data)
+		if err != nil {
 			return nil, err
 		}
 		if len(manifest) != len(rels) {
