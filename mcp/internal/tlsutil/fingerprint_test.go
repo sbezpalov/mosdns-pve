@@ -1,6 +1,7 @@
 package tlsutil
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -50,5 +51,20 @@ func TestSHA256Fingerprint(t *testing.T) {
 	again := sha256.Sum256(cert.Raw)
 	if sum != again {
 		t.Fatal("тест сравнивает не DER")
+	}
+	const limit = 1 << 20
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	data = append(data, bytes.Repeat([]byte("\n"), limit-len(data))...)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if atLimit, err := SHA256Fingerprint(path); err != nil || atLimit != got {
+		t.Fatalf("ошибка на границе размера сертификата: %v", err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SHA256Fingerprint(path); err == nil {
+		t.Fatal("принят сертификат больше лимита загрузки TLS")
 	}
 }

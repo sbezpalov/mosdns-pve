@@ -6,14 +6,41 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
 
+const maxCertificateBytes = 1 << 20
+
+// ReadCertificatePEM применяет один лимит при запуске сервера и выводе отпечатка.
+func ReadCertificatePEM(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("сертификат TLS %s должен быть обычным файлом", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxCertificateBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxCertificateBytes {
+		return nil, fmt.Errorf("сертификат TLS %s превышает %d байт", path, maxCertificateBytes)
+	}
+	return raw, nil
+}
+
 // SHA256Fingerprint возвращает отпечаток в виде AA:BB:..., как
 // `openssl x509 -fingerprint -sha256`: хэш DER-сертификата.
 func SHA256Fingerprint(path string) (string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := ReadCertificatePEM(path)
 	if err != nil {
 		return "", err
 	}
