@@ -3,19 +3,53 @@ package store
 import (
 	"bytes"
 	"fmt"
+	"io"
 
 	"gopkg.in/yaml.v3"
 )
 
 func decodeYAML(data []byte) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("разбор yaml: %w", err)
+	}
+	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("разбор после первого документа YAML: %w", err)
+		}
+		return nil, fmt.Errorf("ожидается только один документ YAML")
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("yaml должен быть документом с корневым отображением")
 	}
+	if err := checkMappingKeys(&doc); err != nil {
+		return nil, err
+	}
 	return &doc, nil
+}
+
+func checkMappingKeys(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		// mapValue сравнивает именно Value, независимо от кавычек и тега.
+		seen := make(map[string]int, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if key.Kind != yaml.ScalarNode {
+				return fmt.Errorf("ожидается скалярный ключ YAML в строке %d", key.Line)
+			}
+			if first, ok := seen[key.Value]; ok {
+				return fmt.Errorf("повтор ключа YAML в строках %d и %d", first, key.Line)
+			}
+			seen[key.Value] = key.Line
+		}
+	}
+	for _, child := range node.Content {
+		if err := checkMappingKeys(child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func encodeYAML(doc *yaml.Node) ([]byte, error) {
