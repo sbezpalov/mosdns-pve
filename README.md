@@ -386,6 +386,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Добавить свой allow/block/RU или Split-Horizon | `/etc/mosdns/extra-allow.txt`, `extra-block.txt`, `extra-ru.txt`, `hosts-override.txt`, `local-records.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |
 | Сменить локальные или PTR-резолверы | `/etc/mosdns/conf.d/forward-local.yaml` или `forward-router.yaml`, затем `mosdns-ctl reload` |
+| Проверить эффективность основного кеша через MCP | `cache_hit_ratio` показывает долю попаданий от 0 до 1. Устаревшие ответы уже учтены в `cache_hits` |
 | Установить MCP при создании VM или LXC | `INSTALL_MCP=yes` в `params.env` |
 | Обновить установщик MCP и файлы службы OpenRC | Добавьте `--with-mcp` к команде обновления комплекта. Версия бинарника MCP останется прежней |
 | Установить или обновить сам MCP-сервер | На госте от root выполните `mosdns-mcp-install`, затем проверьте `mosdns-mcp version` и `rc-service mosdns-mcp status` |

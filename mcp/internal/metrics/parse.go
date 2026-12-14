@@ -289,7 +289,8 @@ func Summarize(samples []Sample) Summary {
 		}
 	}
 	if sum.CacheQueries > 0 {
-		sum.CacheHitRatio = (sum.CacheHits + sum.CacheLazyHits) / sum.CacheQueries
+		// mosdns уже включает lazy_hit_total в hit_total.
+		sum.CacheHitRatio = sum.CacheHits / sum.CacheQueries
 	}
 	if !cacheSizeFound {
 		sum.CacheSize = 0

@@ -41,7 +41,7 @@ func TestSummarize(t *testing.T) {
 	if sum.ServfailCacheQueries != 12 || sum.ServfailCacheHits != 3 || sum.ServfailCacheSize != 2 {
 		t.Fatalf("cache_servfail %+v", sum)
 	}
-	if sum.CacheHitRatio < 0.49 || sum.CacheHitRatio > 0.51 {
+	if sum.CacheHitRatio != 0.4 {
 		t.Fatalf("доля попаданий %v", sum.CacheHitRatio)
 	}
 	if sum.MainLatencyMs != 25 {
@@ -55,6 +55,21 @@ func TestSummarize(t *testing.T) {
 	}
 	if sum.Upstreams[1].Tag != "local_1" || sum.Upstreams[1].LatencyMs != 30 {
 		t.Fatalf("local %+v", sum.Upstreams[1])
+	}
+}
+
+func TestLazyHitsAlreadyCounted(t *testing.T) {
+	// Снимок mosdns v5.3.4 после заполнения кеша и двух устаревших ответов.
+	samples, err := Parse(strings.NewReader(`
+mosdns_cache_query_total{tag="cache_main"} 3
+mosdns_cache_hit_total{tag="cache_main"} 2
+mosdns_cache_lazy_hit_total{tag="cache_main"} 2
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := Summarize(samples); sum.CacheHitRatio != 2.0/3 || sum.CacheLazyHits != 2 {
+		t.Fatalf("двойной учёт устаревших ответов: %+v", sum)
 	}
 }
 
