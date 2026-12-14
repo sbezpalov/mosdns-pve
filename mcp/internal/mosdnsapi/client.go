@@ -170,12 +170,19 @@ func (c *Client) getOK(ctx context.Context, target string, allowNotFound bool) e
 		return fmt.Errorf("GET %s: %w", target, err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	const maxFlushBytes = 4096
+	n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxFlushBytes+1))
 	if resp.StatusCode == http.StatusNotFound && allowNotFound {
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s вернул %s", target, resp.Status)
+	}
+	if readErr != nil {
+		return fmt.Errorf("не удалось дочитать ответ GET %s: %w", target, readErr)
+	}
+	if n > maxFlushBytes {
+		return fmt.Errorf("ответ GET %s превышает %d байт", target, maxFlushBytes)
 	}
 	return nil
 }

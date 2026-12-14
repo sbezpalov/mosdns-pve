@@ -149,6 +149,37 @@ func TestReadyStopsSlowProbeAtReadinessDeadline(t *testing.T) {
 	}
 }
 
+func TestFlushCacheRejectsTruncatedSuccess(t *testing.T) {
+	for _, target := range []string{"cache_main", "cache_servfail"} {
+		t.Run(target, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/plugins/"+target+"/flush" {
+					w.Header().Set("Content-Length", "100")
+					_, _ = w.Write([]byte("partial"))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client := &Client{BaseURL: srv.URL}
+			if err := client.FlushCache(context.Background()); err == nil {
+				t.Fatal("оборванный HTTP 200 засчитан как успешная очистка")
+			}
+		})
+	}
+}
+
+func TestFlushCacheResponseLimit(t *testing.T) {
+	for _, size := range []int{4096, 4097} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(make([]byte, size))
+		}))
+		t.Cleanup(srv.Close)
+		client := &Client{BaseURL: srv.URL}
+		if err := client.FlushCache(context.Background()); (err == nil) != (size == 4096) {
+			t.Errorf("размер %d, ошибка %v", size, err)
+		}
+	}
+}
+
 func TestFlushCacheAllowsOnlyMissingSecondaryCache(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusFound, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
