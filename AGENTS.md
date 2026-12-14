@@ -116,6 +116,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   bash tests/update-lists-test.sh
   bash tests/periodic-test.sh
   bash tests/install-mosdns-test.sh
+  bash tests/download-curl-test.sh
   bash tests/install-mcp-test.sh
   bash tests/mosdns-ctl-test.sh
   bash tests/upgrade-kit-test.sh

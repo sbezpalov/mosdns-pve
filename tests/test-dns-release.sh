@@ -30,7 +30,7 @@ tests_ensure_python3 "$work/bin"
 export PYTHONUTF8=1
 
 archive="$work/mosdns.zip"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
+curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
   "https://github.com/IrineSistiana/mosdns/releases/download/$version/mosdns-$target.zip" \
   -o "$archive"
 python3 -B -X utf8 - "$archive" "$work/$binary" "$digest" <<'PY'

@@ -81,7 +81,7 @@ else
   download() {
     local limit=$1
     shift
-    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 3 --max-time "$limit" "$@"
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --retry 3 --max-time "$limit" "$@"
   }
   msg "поиск последнего cloud-образа Alpine ($ALPINE_BRANCH, $ALPINE_ARCH, cloudinit)"
   listing=$(download 60 "$BASE/") || fail "не удалось получить $BASE/"

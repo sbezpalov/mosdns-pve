@@ -173,7 +173,7 @@ if [ -n "$archive" ]; then
 else
   need_cmd curl jq
   download() {
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time "$1" "$2" -o "$3"
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time "$1" "$2" -o "$3"
   }
   rel_json=$work/release.json
   if [ "$version" = latest ]; then

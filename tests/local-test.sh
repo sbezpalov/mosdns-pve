@@ -54,11 +54,11 @@ status() { q "$@" +noall +comments | sed -n 's/.*status: \([A-Z]*\).*/\1/p'; }
 if [ -z "$MOSDNS_BIN" ]; then
   case "$(uname -m)" in x86_64) A=amd64 ;; aarch64) A=arm64 ;; *) say "архитектура не поддержана"; exit 2 ;; esac
   say "== скачивание mosdns (последний релиз v5)"
-  curl -fsSL --proto '=https' --proto-redir '=https' 'https://api.github.com/repos/IrineSistiana/mosdns/releases?per_page=30' -o "$WORK/rel.json" || exit 2
+  curl -q -fsSL --proto '=https' --proto-redir '=https' 'https://api.github.com/repos/IrineSistiana/mosdns/releases?per_page=30' -o "$WORK/rel.json" || exit 2
   jq -e '[.[] | select((.prerelease|not) and (.draft|not) and (.tag_name|startswith("v5.")))][0]' "$WORK/rel.json" > "$WORK/sel.json" || exit 2
   URL=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.browser_download_url' "$WORK/sel.json")
   SUM=$(jq -r --arg a "mosdns-linux-$A.zip" '.assets[]|select(.name==$a)|.digest // empty' "$WORK/sel.json")
-  curl -fsSL --proto '=https' --proto-redir '=https' "$URL" -o "$WORK/m.zip" || exit 2
+  curl -q -fsSL --proto '=https' --proto-redir '=https' "$URL" -o "$WORK/m.zip" || exit 2
   [ -n "$SUM" ] || { say "у релиза нет sha256 digest"; exit 2; }
   [ "$(sha256sum "$WORK/m.zip" | cut -d' ' -f1)" = "${SUM#sha256:}" ] || { say "sha256 не совпал"; exit 2; }
   say "sha256 совпал"

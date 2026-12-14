@@ -22,7 +22,7 @@ jobs:
           version=v0.11.0
           archive="shellcheck-$version.linux.x86_64.tar.xz"
           cd "$RUNNER_TEMP"
-          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
             --output "$archive" "https://github.com/koalaman/shellcheck/releases/download/$version/$archive"
           printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' "$archive" \
             | sha256sum --check
@@ -80,6 +80,7 @@ jobs:
           bash tests/update-lists-test.sh
           bash tests/periodic-test.sh
           bash tests/install-mosdns-test.sh
+          bash tests/download-curl-test.sh
           bash tests/install-mcp-test.sh
           bash tests/mosdns-ctl-test.sh
           bash tests/upgrade-kit-test.sh
