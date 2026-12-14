@@ -77,13 +77,16 @@ func SetDNSListen(data []byte, addr string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !validate.LoopbackHostPort(current.API) {
-		return nil, fmt.Errorf("api.http сейчас %s и слушает не только loopback; инструмент его не меняет и не продолжает правку", current.API)
+	apiPort, ok := validate.LoopbackPort(current.API)
+	if !ok {
+		return nil, fmt.Errorf("для api.http нужен адрес loopback с портом от 1 до 65535")
 	}
-	if _, apiPort, err := net.SplitHostPort(current.API); err == nil {
-		if _, dnsPort, perr := net.SplitHostPort(checked); perr == nil && apiPort == dnsPort {
-			return nil, fmt.Errorf("порт %s занят API mosdns (%s) и через этот инструмент не меняется", apiPort, current.API)
-		}
+	_, dnsPort, err := net.SplitHostPort(checked)
+	if err != nil {
+		return nil, err
+	}
+	if apiPort == dnsPort {
+		return nil, fmt.Errorf("порт %s занят API mosdns (%s) и через этот инструмент не меняется", apiPort, current.API)
 	}
 	plugins := mapValue(rootOf(doc), "plugins")
 	changed := 0

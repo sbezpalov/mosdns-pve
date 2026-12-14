@@ -156,8 +156,13 @@ func TestUpstreamAndListen(t *testing.T) {
 			t.Fatalf("Listen(%q) принят", raw)
 		}
 	}
-	if !LoopbackHostPort("127.0.0.1:9099") || LoopbackHostPort("0.0.0.0:53") {
-		t.Fatal("LoopbackHostPort ошибся")
+	for _, raw := range []string{"127.0.0.1:9099", "[::1]:09099", "localhost:9099"} {
+		if port, ok := LoopbackPort(raw); !ok || port != "9099" {
+			t.Errorf("LoopbackPort(%q) = %q, %v", raw, port, ok)
+		}
+	}
+	if _, ok := LoopbackPort("0.0.0.0:53"); ok {
+		t.Fatal("принят внешний адрес API")
 	}
 }
 

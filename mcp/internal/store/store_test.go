@@ -159,6 +159,15 @@ plugins:
 		t.Fatal("порт API принят как DNS listen")
 	}
 	customAPI := strings.Replace(cfg, `http: "127.0.0.1:9099"`, `http: "127.0.0.1:19099"`, 1)
+	for _, port := range []string{"019099", "", "0", "+19099", "65536", "19099 "} {
+		badAPI := strings.Replace(customAPI, ":19099", ":"+port, 1)
+		if out, err := SetDNSListen([]byte(badAPI), "0.0.0.0:19099"); err == nil || len(out) != 0 {
+			t.Errorf("конфликт или некорректный порт API %q не отклонён", port)
+		}
+	}
+	if _, err := SetDNSListen([]byte(customAPI), "0.0.0.0:53"); err != nil {
+		t.Fatalf("нестандартный порт API не конфликтует с DNS: %v", err)
+	}
 	if _, err := SetDNSListen([]byte(customAPI), "0.0.0.0:19099"); err == nil {
 		t.Fatal("порт нестандартного api.http принят как DNS listen")
 	}

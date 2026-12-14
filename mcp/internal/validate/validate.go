@@ -270,17 +270,21 @@ func Listen(raw string) (string, error) {
 	return net.JoinHostPort(ip.String(), normPort), nil
 }
 
-// LoopbackHostPort сообщает, слушает ли адрес только петлевой интерфейс.
-func LoopbackHostPort(raw string) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(raw))
+// LoopbackPort возвращает десятичный порт петлевого интерфейса без ведущих нулей.
+func LoopbackPort(raw string) (string, bool) {
+	host, port, err := net.SplitHostPort(raw)
 	if err != nil {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
+		return "", false
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return "", false
+	}
+	n, err := parsePort(port)
+	if err != nil {
+		return "", false
+	}
+	return strconv.Itoa(n), true
 }
 
 func parsePort(raw string) (int, error) {
