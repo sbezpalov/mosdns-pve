@@ -42,6 +42,24 @@ try {
     throw 'A second installation removed the first staging directory'
   }
 
+  $script:RepoRoot = Join-Path $fixture 'kit'
+  foreach ($dir in @('lib', 'cloud-init', 'mosdns/conf.d', 'vm', 'installer/remote')) {
+    New-Item -ItemType Directory -Path (Join-Path $script:RepoRoot $dir) -Force | Out-Null
+  }
+  $privateFiles = @('mosdns/conf.d/dns-proxy.conf', 'mosdns/threat-feed.token', 'vm/test.key', 'vm/test.pem')
+  $publicFiles = @('mosdns/conf.d/forward-foreign.yaml', 'vm/inco-enterprise-ca.pem')
+  foreach ($rel in ($privateFiles + $publicFiles)) {
+    Set-Content -LiteralPath (Join-Path $script:RepoRoot $rel) -Value 'fixture'
+  }
+  foreach ($selector in @('Get-KitRelativePath', 'Get-UpgradeKitRelativePath')) {
+    $selected = @(& $selector)
+    foreach ($rel in $privateFiles) {
+      if ($selected -contains $rel) { throw "$selector included private file: $rel" }
+    }
+    foreach ($rel in $publicFiles) {
+      if ($selected -notcontains $rel) { throw "$selector omitted required file: $rel" }
+    }
+  }
   $script:RepoRoot = $root
   $defaults = Read-ExampleDefault
   if (-not $defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -or $defaults['INSTALL_ZABBIX_AGENT'] -ne 'no') {

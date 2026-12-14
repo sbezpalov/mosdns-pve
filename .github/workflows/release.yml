@@ -61,7 +61,8 @@ jobs:
             cp -a "$f" "$pkg/$f"
           done
           find "$pkg" -depth \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name 'params.env' -o -name '*.token' \) -exec rm -rf -- {} +
-          find "$pkg" -type f -name '*.pem' ! -path "$pkg/vm/inco-enterprise-ca.pem" -delete
+          find "$pkg" ! -type d \( -iname 'dns-proxy.conf' -o -iname '*.key' -o -iname '*.token' -o -iname '*.pem' \) \
+            ! -path "$pkg/vm/inco-enterprise-ca.pem" -delete
 
           source_epoch=$(git log -1 --format=%ct)
           kit_tgz="dist/mosdns-pve_${ver}.tar.gz"

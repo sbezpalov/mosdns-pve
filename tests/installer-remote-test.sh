@@ -1170,12 +1170,28 @@ SH
 cat > "$mock_ssh_dir/scp" <<'SH'
 #!/bin/sh
 printf 'SCP: %s\n' "$*" >> "$MOCK_SCP_LOG"
+for arg do
+  case "$arg" in
+    */mosdns-pve-kit.tar.gz) tar -tzf "$arg" > "$MOCK_SCP_LOG.entries"; exit $? ;;
+  esac
+done
+exit 1
 SH
 chmod +x "$mock_ssh_dir/ssh" "$mock_ssh_dir/scp"
 printf 'dummy-key\n' > "$WORK/mock.key"
+mock_repo=$WORK/upgrade-repo
+mkdir -p "$mock_repo/mosdns/conf.d" "$mock_repo/vm" "$mock_repo/installer"
+cp "$ROOT/remote-upgrade.sh" "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$mock_repo/"
+cp -R "$ROOT/installer/remote" "$mock_repo/installer/"
+touch "$mock_repo/mosdns/conf.d/dns-proxy.conf" "$mock_repo/mosdns/threat-feed.token" \
+  "$mock_repo/vm/private.key" "$mock_repo/vm/private.pem" "$mock_repo/vm/inco-enterprise-ca.pem"
 MOCK_SSH_LOG="$WORK/mock-ssh.log" MOCK_SCP_LOG="$WORK/mock-scp.log" MOCK_VERIFY_SCRIPT="$WORK/mock-verify-script.sh" \
-  PATH="$mock_ssh_dir:$PATH" bash "$ROOT/remote-upgrade.sh" --host 'fd00::53' --key-file "$WORK/mock.key" > "$WORK/remote-ipv6.log" 2>&1 \
+  PATH="$mock_ssh_dir:$PATH" bash "$mock_repo/remote-upgrade.sh" --host 'fd00::53' --key-file "$WORK/mock.key" > "$WORK/remote-ipv6.log" 2>&1 \
   || fail "remote-upgrade mock IPv6 завершился ошибкой: $(cat "$WORK/remote-ipv6.log")"
+if grep -Ei 'dns-proxy\.conf|\.token$|private\.(key|pem)$' "$WORK/mock-scp.log.entries"; then
+  fail "в архив обновления попали локальные настройки или ключи"
+fi
+grep -Fxq 'vm/inco-enterprise-ca.pem' "$WORK/mock-scp.log.entries" || fail "в архиве нет штатного CA"
 grep -Fq '[fd00::53]:/tmp/mosdns-pve-upgrade.Test123456/mosdns-pve-kit.tar.gz' "$WORK/mock-scp.log" \
   || fail "scp в remote-upgrade не экранировал IPv6 адрес скобками"
 grep -Fq 'mosdns_api_ok()' "$WORK/mock-verify-script.sh" \

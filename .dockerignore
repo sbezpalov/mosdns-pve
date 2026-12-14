@@ -24,6 +24,7 @@ params.env
 **/*.key
 **/*.pub
 **/*.token
+**/dns-proxy.conf
 **/__pycache__
 *.py[cod]
 *.local
