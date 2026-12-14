@@ -294,6 +294,53 @@ func (c cancelAfterManifest) Err() error {
 	return c.Context.Err()
 }
 
+func TestFailedReplacementRestoresDamagedSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, lastGoodName)
+	if err := os.Mkdir(active, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(active, "config.yaml")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceDamagedSnapshot(filepath.Join(dir, "missing"), active); err == nil {
+		t.Fatal("публикация без подготовленного снимка принята")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+		t.Fatalf("исходный снимок потерян: %q %v", got, err)
+	}
+}
+
+func TestRotationPreservesValidPreviousAfterDamage(t *testing.T) {
+	dir := t.TempDir()
+	const rel = "config.yaml"
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []string{"first", "second", "third"} {
+		write(filepath.Join(dir, rel), version)
+		if version == "third" {
+			write(filepath.Join(dir, ".mcp-backup", lastGoodName, rel), "damaged")
+		}
+		if err := SaveLastGood(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for previous, want := range map[bool]string{true: "first", false: "third"} {
+		files, err := LastGoodBackupsAt(dir, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(files[rel]); err != nil || string(got) != want {
+			t.Fatalf("previous=%t: %q, ожидалось %q, ошибка %v", previous, got, want, err)
+		}
+	}
+}
+
 func TestCanceledPublicationKeepsBothSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, ".mcp-backup", lastGoodName)

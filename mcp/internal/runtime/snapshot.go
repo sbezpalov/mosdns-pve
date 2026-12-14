@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -105,13 +106,24 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 			}
 		}
 	}
-	// После начала ротации доводим публикацию до конца даже при отмене запроса.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if info, err := os.Lstat(final); err == nil {
 		if !info.IsDir() {
 			return fmt.Errorf("снимок %s должен быть каталогом", final)
+		}
+		if _, err := snapshotBackups(final, true); err != nil {
+			var pathErr *os.PathError
+			if errors.As(err, &pathErr) && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("проверка снимка перед ротацией: %w", err)
+			}
+			// Не вытесняем предыдущий снимок повреждённым.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return replaceDamagedSnapshot(staging, final)
+		}
+		// После начала ротации доводим публикацию до конца даже при отмене запроса.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := os.RemoveAll(previous); err != nil {
 			return err
@@ -121,8 +133,29 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 		}
 	} else if !os.IsNotExist(err) {
 		return err
+	} else if err := ctx.Err(); err != nil {
+		return err
 	}
 	return os.Rename(staging, final)
+}
+
+func replaceDamagedSnapshot(staging, final string) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(final), ".damaged-")
+	if err != nil {
+		return err
+	}
+	old := filepath.Join(tmp, lastGoodName)
+	if err := os.Rename(final, old); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := os.Rename(staging, final); err != nil {
+		if restoreErr := os.Rename(old, final); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		return errors.Join(err, os.Remove(tmp))
+	}
+	_ = os.RemoveAll(tmp)
+	return nil
 }
 
 // RestoreLastGood проверяет снимок целиком до подмены файлов конфигурации.
