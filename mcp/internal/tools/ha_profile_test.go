@@ -354,13 +354,19 @@ func TestProfilePartialRejectsAmbiguousGroups(t *testing.T) {
 	p.Upstreams = []store.Upstream{{Group: "doh", Tag: "new_doh", Addr: "https://new.example/query"}}
 	for _, plugins := range []string{
 		dot + ", " + dot,
+		dot + ", " + strings.Replace(dot, "tag: dot,", "tag: backup,", 1),
+		"{tag: forward_dot, args: {upstreams: [{tag: dot, addr: 'tls://dns.example', dial_addr: [192.0.2.1]}]}}",
 		"{tag: forward_dot, args: {upstreams: []}}",
 		"{tag: forward_dot, args: {upstreams: wrong}}",
 		"{tag: forward_dot, args: {}}",
 	} {
 		files := profileFiles()
 		files[file] = "plugins: [" + plugins + "]"
-		result, err := explainFixture(t, files).ImportProfile(t.Context(), p, true, false, false)
+		s := explainFixture(t, files)
+		if exported, err := s.ExportProfile(t.Context()); err == nil || exported.Fingerprint != "" {
+			t.Errorf("export accepted malformed group %q", plugins)
+		}
+		result, err := s.ImportProfile(t.Context(), p, true, false, false)
 		if err == nil || !strings.Contains(err.Error(), file) || len(result.Preview) != 0 {
 			t.Errorf("invalid partial merge for %q: %v", plugins, err)
 		}

@@ -44,6 +44,7 @@ func ReadUpstreams(data []byte, groupForTag map[string]string) ([]Upstream, erro
 		return nil, fmt.Errorf("в файле upstream нет списка plugins")
 	}
 	var out []Upstream
+	seen := make(map[string]bool)
 	for _, plugin := range plugins.Content {
 		tagNode := mapValue(plugin, "tag")
 		if tagNode == nil {
@@ -53,12 +54,19 @@ func ReadUpstreams(data []byte, groupForTag map[string]string) ([]Upstream, erro
 		if group == "" {
 			continue
 		}
+		if seen[tagNode.Value] {
+			return nil, fmt.Errorf("повторный плагин %s", tagNode.Value)
+		}
+		seen[tagNode.Value] = true
 		args := mapValue(plugin, "args")
 		list := mapValue(args, "upstreams")
-		if list == nil || list.Kind != yaml.SequenceNode {
-			continue
+		if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
+			return nil, fmt.Errorf("у плагина %s нет непустого списка upstreams", tagNode.Value)
 		}
 		for _, item := range list.Content {
+			if dial := mapValue(item, "dial_addr"); dial != nil && dial.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("dial_addr в группе %s должен быть скаляром", group)
+			}
 			entry := Upstream{Group: group, Tag: scalar(mapValue(item, "tag")), Addr: scalar(mapValue(item, "addr")), DialAddr: scalar(mapValue(item, "dial_addr"))}
 			if entry.Tag == "" || entry.Addr == "" {
 				return nil, fmt.Errorf("upstream без tag или addr в группе %s", group)
