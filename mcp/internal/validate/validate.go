@@ -229,18 +229,14 @@ func localUpstream(addr string) (string, error) {
 	case strings.HasPrefix(addr, "tcp://"):
 		body = strings.TrimPrefix(addr, "tcp://")
 	}
-	if _, err := IPv4(body); err == nil {
-		return addr, nil
-	}
-	host, port, err := net.SplitHostPort(body)
-	if err != nil {
-		return "", fmt.Errorf("локальный upstream должен быть IPv4 или tcp://IPv4")
-	}
-	if _, err := IPv4(host); err != nil {
+	host, port, hasPort := strings.Cut(body, ":")
+	if ip, err := IPv4(host); err != nil || host != ip {
 		return "", fmt.Errorf("для локального upstream нужен IPv4")
 	}
-	if _, err := parsePort(port); err != nil {
-		return "", fmt.Errorf("для локального upstream нужен порт от 1 до 65535")
+	if hasPort {
+		if _, err := parsePort(port); err != nil {
+			return "", fmt.Errorf("для локального upstream нужен порт от 1 до 65535")
+		}
 	}
 	return addr, nil
 }

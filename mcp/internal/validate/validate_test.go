@@ -26,6 +26,24 @@ func TestRejectedUpstreamDoesNotEchoInput(t *testing.T) {
 	}
 }
 
+func TestLocalUpstreamRejectsNonIPv4Endpoints(t *testing.T) {
+	for _, group := range []string{"local", "router", "ad"} {
+		for _, addr := range []string{
+			"tcp:// 192.0.2.1", "udp://192.0.2.1\t:53", "192.0.2.1 :53",
+			"[192.0.2.1]:53", "tcp://::ffff:192.0.2.1", "[::ffff:192.0.2.1]:53",
+		} {
+			if _, err := UpstreamAddr(group, addr); err == nil {
+				t.Errorf("%s: принят адрес %q", group, addr)
+			}
+		}
+		for _, addr := range []string{"192.0.2.1", "tcp://192.0.2.1:53", "udp://192.0.2.1:5353"} {
+			if got, err := UpstreamAddr(group, addr); err != nil || got != addr {
+				t.Errorf("%s: проверка %q вернула %q, %v", group, addr, got, err)
+			}
+		}
+	}
+}
+
 func TestDomain(t *testing.T) {
 	ok := []string{"example.com", "aqara.com", "domain:example.com", "full:wb.home.arpa", "keyword:ads"}
 	for _, name := range ok {
