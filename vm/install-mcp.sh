@@ -136,6 +136,7 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
 stage_bin=
+backup_dir=
 backup_bin=
 rollback_pending=0
 cleanup() {
@@ -146,6 +147,7 @@ cleanup() {
   if [ "$rollback_pending" -eq 1 ] && [ ! -e "$stage_bin" ]; then
     if ! mv -fT "$backup_bin" "$MCP_BIN"; then
       log "ОШИБКА: не удалось вернуть mosdns-mcp, копия сохранена в $backup_bin"
+      backup_dir=
     elif restart_mcp; then
       log "прежняя версия mosdns-mcp восстановлена и запущена"
     else
@@ -155,6 +157,7 @@ cleanup() {
   fi
   if [ -n "$stage_bin" ]; then rm -f -- "$stage_bin"; fi
   if [ -n "$backup_bin" ]; then rm -f -- "$backup_bin"; fi
+  if [ -n "$backup_dir" ]; then rmdir -- "$backup_dir"; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -463,9 +466,10 @@ restart_mcp() {
 } 8>&-
 
 if [ "$start_svc" -eq 1 ]; then
-  if [ -f "$MCP_BIN" ] && [ ! -L "$MCP_BIN" ]; then
-    backup_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.previous.XXXXXX")
-    cp -p "$MCP_BIN" "$backup_bin"
+  if [ -f "$MCP_BIN" ] || [ -L "$MCP_BIN" ]; then
+    backup_dir=$(mktemp -d "${bin_dir%/}/.mosdns-mcp.previous.XXXXXX")
+    backup_bin=$backup_dir/previous
+    cp -pP "$MCP_BIN" "$backup_bin"
   fi
   if [ -n "${RC_UPDATE_CMD:-}" ]; then
     # shellcheck disable=SC2086

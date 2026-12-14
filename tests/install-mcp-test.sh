@@ -234,4 +234,29 @@ if compgen -G "$(dirname "$MOSDNS_MCP_BIN")/.mosdns-mcp.*" >/dev/null; then
   fail "остался временный бинарник после ошибки TLS"
 fi
 
+# 8. При откате возвращаем относительную ссылку, сохраняя файл оператора.
+case "$(uname -s)" in
+  MINGW*|MSYS*) export MSYS="${MSYS:-} winsymlinks:sys" ;;
+esac
+bin_dir=$(dirname "$MOSDNS_MCP_BIN")
+mv "$MOSDNS_MCP_BIN" "$bin_dir/previous-release"
+ln -s previous-release "$MOSDNS_MCP_BIN"
+[ -L "$MOSDNS_MCP_BIN" ] || fail "тест требует символическую ссылку"
+: > "$RC_LOG"
+if EXPECTED_BIN_SHA="$previous_sha" sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  > "$WORK/symlink.log" 2>&1; then
+  fail "скрыта ошибка обновления по символической ссылке"
+fi
+[ -L "$MOSDNS_MCP_BIN" ] && [ "$(readlink "$MOSDNS_MCP_BIN")" = previous-release ] || fail "откат потерял ссылку"
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "изменена цель ссылки"
+grep -Fxq 'previous-version-started' "$RC_LOG" || fail "прежняя версия по ссылке не запущена"
+if compgen -G "$bin_dir/.mosdns-mcp.*" >/dev/null; then fail "осталась копия после отката ссылки"; fi
+target_sha=$(sha256sum "$bin_dir/previous-release")
+sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" > "$WORK/symlink-ok.log" 2>&1
+if [ -L "$MOSDNS_MCP_BIN" ] || ! cmp -s "$MOSDNS_MCP_BIN" "$PKG/mosdns-mcp"; then
+  fail "ссылка не заменена бинарником"
+fi
+[ "$(sha256sum "$bin_dir/previous-release")" = "$target_sha" ] || fail "при обновлении изменена цель ссылки"
+if compgen -G "$bin_dir/.mosdns-mcp.*" >/dev/null; then fail "осталась копия после обновления ссылки"; fi
+
 printf 'Проверка mosdns-mcp-install пройдена.\n'
