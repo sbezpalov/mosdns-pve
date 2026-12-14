@@ -93,6 +93,30 @@ func sharedProfileHosts(hosts []store.HostRecord) ([]store.HostRecord, error) {
 	return shared, nil
 }
 
+// profileRules сохраняет порядок и написание первого вхождения, как MutateRule.
+func profileRules(file string, lines []string, fromFile bool) ([]string, error) {
+	rules := make([]string, 0, len(lines))
+	seen := make(map[string]bool)
+	for i, line := range lines {
+		if fromFile {
+			line, _, _ = strings.Cut(line, "#")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+		}
+		rule, err := validate.Domain(line)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", file, i+1, err)
+		}
+		key := strings.ToLower(rule)
+		if !seen[key] {
+			seen[key] = true
+			rules = append(rules, rule)
+		}
+	}
+	return rules, nil
+}
+
 // ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
 func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	hostsData, err := s.read("hosts-home.txt")
@@ -138,7 +162,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 			}
 			return nil, err
 		}
-		return ensureEmptySlice(store.ListRules(string(raw))), nil
+		return profileRules(rel, strings.Split(string(raw), "\n"), true)
 	}
 
 	allow, err := readRuleList(store.RuleAllow, false)
@@ -411,12 +435,13 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 					continue
 				}
 			}
-			text := ""
-			for _, dom := range item.domains {
-				text, err = store.MutateRule(text, "add", dom)
-				if err != nil {
-					return nil, fmt.Errorf("%s: %w", item.kind, err)
-				}
+			rules, err := profileRules(rel, item.domains, false)
+			if err != nil {
+				return nil, err
+			}
+			text := strings.Join(rules, "\n")
+			if text != "" {
+				text += "\n"
 			}
 			changes = append(changes, runtime.Change{Rel: rel, Data: []byte(text)})
 		}

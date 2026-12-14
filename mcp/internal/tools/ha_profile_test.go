@@ -115,8 +115,26 @@ func profileFiles() map[string]string {
 	}
 }
 
+func TestProfileRejectsUnrepresentableRules(t *testing.T) {
+	for _, rule := range []string{"one.example two.example", "regexp:.*"} {
+		files := profileFiles()
+		files["extra-block.txt"] = "# managed\n" + rule + "\n"
+		if _, err := explainFixture(t, files).ExportProfile(t.Context()); err == nil || !strings.Contains(err.Error(), "extra-block.txt:2") {
+			t.Errorf("export %q: %v", rule, err)
+		}
+	}
+	for _, rule := range []string{"", "one.example#comment", "regexp:.*"} {
+		p := testProfile()
+		p.ExtraBlock = []string{rule}
+		if _, err := explainFixture(t, profileFiles()).ImportProfile(t.Context(), p, true, false, false); err == nil || !strings.Contains(err.Error(), "extra-block.txt:1") {
+			t.Errorf("import %q: %v", rule, err)
+		}
+	}
+}
+
 func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 	files := profileFiles()
+	files["extra-allow.txt"] = "Full.example\nfull.example # duplicate\nfull:full.example\n"
 	source := explainFixture(t, files)
 	p, err := source.ExportProfile(t.Context())
 	if err != nil {
@@ -130,6 +148,9 @@ func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 		files[name] = data
 	}
 	target := explainFixture(t, files)
+	if got := files["extra-allow.txt"]; got != "Full.example\nfull:full.example\n" {
+		t.Fatalf("unexpected rule order or duplicates: %q", got)
+	}
 	after, err := target.ExportProfile(t.Context())
 	if err != nil || after.Fingerprint != p.Fingerprint {
 		t.Fatalf("profile changed: before=%+v after=%+v err=%v", p, after, err)
