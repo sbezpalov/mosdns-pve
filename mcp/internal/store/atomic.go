@@ -171,6 +171,12 @@ func Backup(dir, path string) (string, error) {
 // Restore возвращает файл из копии. Пустая копия значит, что файла раньше не было.
 func Restore(path, backup string) error {
 	if backup == "" {
+		if _, err := checkRegularPath(path); err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}

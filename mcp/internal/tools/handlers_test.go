@@ -623,8 +623,20 @@ func TestSnapshotFailureRollsBackReload(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "сохранить подтверждённый снимок") {
 				t.Fatalf("ошибка снимка не сообщена: result=%+v err=%v", result, err)
 			}
-			if result.Applied || result.Reloaded || calls != 2 {
-				t.Fatalf("ожидался откат и повторный reload: result=%+v calls=%d err=%v", result, calls, err)
+			if result.Applied || result.Reloaded {
+				t.Fatalf("изменение ошибочно подтверждено: %+v", result)
+			}
+			if info, statErr := os.Lstat(badSnapshotInput); statErr != nil || !info.IsDir() {
+				t.Fatalf("повреждён каталог на месте ad-zones.txt: %v", statErr)
+			}
+			if tc.mutation {
+				// Точечный откат правил не затрагивает ad-zones.txt.
+				if calls != 2 || !strings.Contains(err.Error(), "служба перезагружена") {
+					t.Fatalf("ожидался откат и повторный reload: calls=%d err=%v", calls, err)
+				}
+			} else if calls != 1 || !strings.Contains(err.Error(), "откат не удался") {
+				// Полный снимок требует отсутствия ad-zones.txt.
+				t.Fatalf("после неполного отката повторный reload недопустим: calls=%d err=%v", calls, err)
 			}
 			if got := readFile(t, dir, "extra-block.txt"); got != original {
 				t.Fatalf("правила после отката: %q", got)

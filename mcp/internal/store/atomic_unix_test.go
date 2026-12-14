@@ -147,6 +147,12 @@ func TestAtomicRejectsSymlinksAndFIFOs(t *testing.T) {
 		if err := Restore(path, target); err == nil {
 			t.Fatalf("Restore перезаписал %s", path)
 		}
+		if err := Restore(path, ""); err == nil {
+			t.Fatalf("Restore принял %s для удаления", path)
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("Restore повредил %s: %v", path, err)
+		}
 	}
 	if _, err := os.Lstat(dangling); err != nil {
 		t.Fatalf("битая ссылка повреждена: %v", err)
