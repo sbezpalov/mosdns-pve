@@ -56,6 +56,14 @@ SH
 cat > "$WORK/bin/rc-service-mock" <<'SH'
 #!/bin/sh
 printf 'rc-service\n' >> "$RC_LOG"
+if [ -n "${NESTED_INSTALL:-}" ]; then
+  if TEST_LOCK_BUSY=yes sh "$NESTED_INSTALL" --archive "$NESTED_ARCHIVE" --sha256 "$NESTED_SHA" \
+    --no-start > "$RC_LOG.nested" 2>&1; then
+    exit 1
+  fi
+  grep -Fq 'блокировку установки mosdns-mcp' "$RC_LOG.nested" || exit 1
+  printf 'overlap-blocked\n' >> "$RC_LOG"
+fi
 if [ "${INTERRUPT_RESTART:-}" = yes ] && [ ! -e "$RC_LOG.interrupted" ]; then
   : > "$RC_LOG.interrupted"
   kill -TERM "$PPID"
@@ -71,6 +79,13 @@ cat > "$WORK/bin/openssl" <<'SH'
 exit 0
 SH
 chmod +x "$WORK/bin/"*
+if ! command -v flock >/dev/null 2>&1; then
+  cat > "$WORK/bin/flock" <<'SH'
+#!/bin/sh
+[ "$1" = -n ] && [ "$2" = 8 ] && [ "${TEST_LOCK_BUSY:-}" != yes ]
+SH
+  chmod +x "$WORK/bin/flock"
+fi
 export PATH="$WORK/bin:$PATH"
 export RC_LOG="$WORK/rc.log"
 export RC_UPDATE_CMD="$WORK/bin/rc-update-mock"
@@ -155,6 +170,12 @@ sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
 grep -Fq 'SHA256 Fingerprint=AA:BB:CC:DD' "$WORK/tls.log" || fail "не выведен отпечаток TLS сертификата"
 grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDNS_MCP_CONFD" \
   || fail "TLS не прописан в confd"
+
+# Во время restart ещё нельзя публиковать следующую версию, в том числе с --no-start.
+NESTED_INSTALL="$ROOT/vm/install-mcp.sh" NESTED_ARCHIVE="$ARCHIVE" NESTED_SHA="$GOOD_SHA" \
+  sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" > "$WORK/overlap.log" 2>&1 \
+  || fail "не удалось отклонить параллельный запуск"
+grep -Fxq 'overlap-blocked' "$RC_LOG" || fail "повторный запуск не проверен"
 
 # 5. OpenRC принимает только прежний бинарник. Установка должна сообщить об отказе.
 printf '\n# previous release\n' >> "$MOSDNS_MCP_BIN"

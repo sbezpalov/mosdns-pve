@@ -293,8 +293,12 @@ chmod 0755 "$pkg_bin"
 ver_out=$("$pkg_bin" version 2>/dev/null || "$pkg_bin" --version 2>/dev/null) || die "бинарник mosdns-mcp не запускается"
 log "проверен бинарник: $(printf '%s' "$ver_out" | head -n 1)"
 
+need_cmd flock
 bin_dir=$(dirname -- "$MCP_BIN")
-(umask 022; mkdir -p -- "$bin_dir" "$MCP_LOG_DIR" "$MCP_ETC_DIR")
+(umask 022; mkdir -p -- "$bin_dir")
+exec 8>>"$MCP_BIN.install.flock"
+flock -n 8 || die "не удалось получить блокировку установки mosdns-mcp"
+(umask 022; mkdir -p -- "$MCP_LOG_DIR" "$MCP_ETC_DIR")
 chmod 0755 "$MCP_ETC_DIR"
 chmod 0750 "$MCP_LOG_DIR"
 stage_bin=$(mktemp "${bin_dir%/}/.mosdns-mcp.XXXXXX")
@@ -412,6 +416,7 @@ if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
   log "создана конфигурация $MCP_CONFD (существующие настройки сохраняются)"
 fi
 
+# Блокировку держит установщик, запущенная служба не должна её наследовать.
 restart_mcp() {
   if [ -n "${RC_SERVICE_CMD:-}" ]; then
     # shellcheck disable=SC2086
@@ -419,7 +424,7 @@ restart_mcp() {
   elif command -v rc-service >/dev/null 2>&1; then
     rc-service mosdns-mcp restart
   fi
-}
+} 8>&-
 
 if [ "$start_svc" -eq 1 ]; then
   if [ -f "$MCP_BIN" ] && [ ! -L "$MCP_BIN" ]; then
