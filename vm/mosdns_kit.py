@@ -155,9 +155,23 @@ def _read_config(binary: str, path: Path) -> dict:
         return json.loads(_require_regular(parsed).read_bytes())
 
 
+def _config_strings(config: dict, key: str) -> list[str]:
+    value = config.get(key)
+    if value is None:
+        return []
+    if isinstance(value, str):
+        # v5.3.4 splits top-level include, but hosts takes literal filenames.
+        if key == "include":
+            return value.split(",") if value else []
+        return [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{key}: ожидалась строка или список строк")
+    return value
+
+
 def _plugins_in_order(binary: str, directory: Path, config: dict, parents: tuple[Path, ...]):
     # mosdns v5 загружает include относительно рабочего каталога до локальных plugins.
-    for include in config.get("include") or []:
+    for include in _config_strings(config, "include"):
         path = (directory / include).resolve(strict=True)
         if path in parents:
             raise ValueError(f"циклический include: {path}")
@@ -220,8 +234,8 @@ def _local_dns_ipv4(plugins: list[dict], directory: Path) -> list[str]:
         if plugin.get("tag") != "hosts_local" or plugin.get("type") != "hosts":
             continue
         args = plugin.get("args") or {}
-        rules = list(args.get("entries") or [])
-        for file in args.get("files") or []:
+        rules = list(_config_strings(args, "entries"))
+        for file in _config_strings(args, "files"):
             with _require_regular(directory / file).open(encoding="utf-8") as stream:
                 rules.extend(line.partition("#")[0] for line in stream)
         addresses: list[str] = []

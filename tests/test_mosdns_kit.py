@@ -21,6 +21,24 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_scalar_listener_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "fragment.yaml").touch()
+            (root / "hosts.txt").write_text("dns.home.arpa 192.0.2.54\n", encoding="ascii")
+            args = {"entries": "dns.home.arpa 192.0.2.53"}
+            nested = {"plugins": [{"type": "hosts", "tag": "hosts_local", "args": args}]}
+            with patch.object(mosdns_kit, "_read_config", return_value=nested) as read:
+                plugins = list(mosdns_kit._plugins_in_order("unused", root, {"include": "fragment.yaml"}, ()))
+                read.assert_called_once_with("unused", (root / "fragment.yaml").resolve())
+            self.assertEqual(mosdns_kit._local_dns_ipv4(plugins, root), ["192.0.2.53"])
+            args["files"] = "hosts.txt"
+            self.assertEqual(mosdns_kit._local_dns_ipv4(plugins, root), ["192.0.2.54"])
+            self.assertEqual(mosdns_kit._config_strings({"include": "a,b"}, "include"), ["a", "b"])
+            self.assertEqual(mosdns_kit._config_strings({"files": "a,b"}, "files"), ["a,b"])
+            with self.assertRaisesRegex(ValueError, "entries"):
+                mosdns_kit._config_strings({"entries": [None]}, "entries")
+
     def test_include_requires_regular_file_before_conversion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
