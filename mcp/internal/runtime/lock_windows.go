@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 )
 
+const lockOpenFlags = 0
+
 func lockDir(ctx context.Context, dir string) (func(), error) {
 	root, releaseMem, err := acquireInProcessLock(ctx, dir)
 	if err != nil {
@@ -19,7 +21,7 @@ func lockDir(ctx context.Context, dir string) (func(), error) {
 		releaseMem()
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(backup, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := openLockFile(filepath.Join(backup, "lock"))
 	if err != nil {
 		releaseMem()
 		return nil, err

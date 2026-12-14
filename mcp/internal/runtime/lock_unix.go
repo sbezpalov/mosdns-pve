@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const lockOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
 func lockDir(ctx context.Context, dir string) (func(), error) {
 	root, releaseMem, err := acquireInProcessLock(ctx, dir)
 	if err != nil {
@@ -45,9 +47,9 @@ func tryMaintenanceLock(path string) (func(), error) {
 }
 
 func lockFileCtx(ctx context.Context, path string) (func(), error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := openLockFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("блокировка %s: %w", path, err)
+		return nil, err
 	}
 	var ticker *time.Ticker
 	stopTicker := func() {
@@ -103,9 +105,9 @@ func waitForStartup(ctx context.Context, path string) (*os.File, error) {
 }
 
 func flockFile(path string, operation int) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := openLockFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("блокировка %s: %w", path, err)
+		return nil, err
 	}
 	if err := syscall.Flock(int(file.Fd()), operation); err != nil {
 		_ = file.Close()
