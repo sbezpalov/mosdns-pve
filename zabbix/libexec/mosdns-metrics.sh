@@ -348,7 +348,19 @@ PY
 
 cmd_socks5() {
   # Не передаём агенту адреса и текст ошибок. В sidecar нет конфигурации VM.
-  if [ ! -e "$MOSDNS_DIR/conf.d/dns-proxy.conf" ] && [ ! -h "$MOSDNS_DIR/conf.d/dns-proxy.conf" ]; then
+  conf_dir=$MOSDNS_DIR/conf.d
+  # test -e также возвращает false, когда агент не может пройти в каталог.
+  for parent in "$MOSDNS_DIR" "$conf_dir"; do
+    if [ ! -e "$parent" ] && [ ! -h "$parent" ]; then
+      echo 2
+      return
+    fi
+    if [ ! -d "$parent" ] || [ ! -x "$parent" ]; then
+      echo 3
+      return
+    fi
+  done
+  if [ ! -e "$conf_dir/dns-proxy.conf" ] && [ ! -h "$conf_dir/dns-proxy.conf" ]; then
     echo 2
     return
   fi

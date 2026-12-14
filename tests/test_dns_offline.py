@@ -398,6 +398,15 @@ class RoutingTest(unittest.TestCase):
                                         timeout=9, check=True)
                 self.assertEqual((result.stdout.strip(), result.stderr), (str(expected), ""))
 
+            # A broken configuration directory must not silence automatic alerts.
+            conf = tree / "conf.d"
+            other = tree / "conf.saved"
+            conf.rename(other)
+            check(2)  # Docker sidecar without the VM configuration directory.
+            conf.touch()
+            check(3)
+            conf.unlink()
+            other.rename(conf)
             check(2)
             policy.write_text("DNS_PROXY_MODE=direct\n", encoding="ascii")
             check(2)
