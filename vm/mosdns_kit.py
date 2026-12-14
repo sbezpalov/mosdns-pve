@@ -568,13 +568,14 @@ def _read_manifest(manifest_path: Path) -> dict[str, str]:
         return {}
     entries: dict[str, str] = {}
     try:
-        lines = manifest_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        with manifest_path.open(encoding="utf-8") as stream:
+            for line in stream:
+                m = _SHA256_LINE_RE.fullmatch(line.removesuffix("\n"))
+                if not m or m.group(2) in entries:
+                    return {}
+                entries[m.group(2)] = m.group(1)
+    except (OSError, UnicodeError):
         return {}
-    for line in lines:
-        m = _SHA256_LINE_RE.match(line)
-        if m:
-            entries[m.group(2)] = m.group(1)
     return entries
 
 

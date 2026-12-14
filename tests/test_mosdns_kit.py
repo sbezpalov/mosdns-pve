@@ -245,6 +245,21 @@ class MosdnsKitTests(unittest.TestCase):
                 1,
             )
 
+    def test_damaged_manifest_cannot_confirm_stock_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "allow-domains.txt"
+            (root / name).write_bytes(b"custom.example\n")
+            manifest = root / "manifest"
+            self.assertEqual(mosdns_kit.main(["stock-manifest", "write", tmp, str(manifest), name]), 0)
+            match = ["stock-manifest", "match", str(manifest), tmp, name]
+            valid = manifest.read_bytes()
+            conflict = b"0" * 64 + b"  allow-domains.txt\n"
+            for content in (conflict + valid, valid + b"truncated", valid + b"\xff"):
+                with self.subTest(content=content):
+                    manifest.write_bytes(content)
+                    self.assertEqual(mosdns_kit.main(match), 1)
+
     def test_check_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ok_json = Path(tmp) / "ok.json"
