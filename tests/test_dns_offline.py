@@ -19,6 +19,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,9 @@ def query(port, name, kind=1, *, tcp=False, timeout=1):
     with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
         sock.bind(("127.0.0.1", 0))
+        # Before mosdns binds, a UDP client on the target port receives its own query.
+        if sock.getsockname()[1] == port:
+            raise OSError(errno.EADDRINUSE, "DNS probe bound the listener port")
         sock.connect(("127.0.0.1", port))
         if tcp:
             sock.sendall(LENGTH.pack(len(payload)) + payload)
@@ -221,6 +225,18 @@ def router(binary, tree, *, ports=None, ready_rcode=3, config=None):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+class ProbeTest(unittest.TestCase):
+    def test_client_cannot_query_its_own_port(self):
+        with patch.object(socket, "socket") as factory:
+            client = factory.return_value.__enter__.return_value
+            client.getsockname.return_value = ("127.0.0.1", 5353)
+            with self.assertRaises(OSError) as failure:
+                query(5353, "probe.home.arpa")
+            self.assertEqual(failure.exception.errno, errno.EADDRINUSE)
+            client.connect.assert_not_called()
+            client.sendall.assert_not_called()
 
 
 class RoutingTest(unittest.TestCase):
