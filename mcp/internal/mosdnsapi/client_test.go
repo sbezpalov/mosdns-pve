@@ -25,6 +25,29 @@ func TestParseBaseLoopbackOnly(t *testing.T) {
 	}
 }
 
+func TestInvalidBaseNeverFlushesRoot(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	for _, suffix := range []string{"?", "/?"} {
+		client := &Client{BaseURL: srv.URL + suffix}
+		if err := client.FlushCache(context.Background()); err == nil {
+			t.Errorf("ложный успех очистки кеша для суффикса %q", suffix)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("неожиданных запросов к корню API: %d", n)
+	}
+	for _, port := range []string{"", "0", "65536"} {
+		if _, err := ParseBase("http://127.0.0.1:" + port); err == nil {
+			t.Errorf("принят недопустимый порт %q", port)
+		}
+	}
+}
+
 func TestMetricsAndReady(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/metrics" {

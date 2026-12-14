@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,8 +42,13 @@ var mosdnsMetricName = regexp.MustCompile(`^mosdns_[A-Za-z0-9_:]+$`)
 // Другой хост отклоняется: у API нет авторизации.
 func ParseBase(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("API mosdns должен быть http://127.0.0.1:порт")
+	}
+	if u.Port() != "" || strings.HasSuffix(u.Host, ":") {
+		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+			return "", fmt.Errorf("порт API mosdns должен быть в диапазоне 1–65535")
+		}
 	}
 	if u.Path != "" && u.Path != "/" {
 		return "", fmt.Errorf("API mosdns указывается без пути")
