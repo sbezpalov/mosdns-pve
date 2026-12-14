@@ -10,6 +10,11 @@ set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 PORT=${PORT:-15353}
+# Основной API использует PORT+1, пробный DNS и его API — PORT+10 и PORT+11.
+if [[ ! $PORT =~ ^[1-9][0-9]{0,4}$ ]] || (( PORT > 65524 )); then
+  printf 'PORT должен быть целым числом от 1 до 65524 без ведущих нулей\n' >&2
+  exit 2
+fi
 API_PORT=$((PORT + 1))
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-local-test.XXXXXX") || exit 2
 MOSDNS_BIN=${1:-}

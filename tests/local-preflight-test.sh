@@ -29,6 +29,15 @@ check_failure() {
 
 TMPDIR="$work/missing" check_failure
 [ ! -e "$PREFLIGHT_MARKER" ] || { echo 'после отказа mktemp началась подготовка Python' >&2; exit 1; }
+for value in '65525' '65535' '0' '015353' '2+3' '-1' '655360000000000000000'; do
+  PORT="$value" TMPDIR="$work/tmp" check_failure
+  [ ! -e "$PREFLIGHT_MARKER" ] || { echo "принят PORT=$value" >&2; exit 1; }
+done
+for value in 1 65524; do
+  PORT="$value" TMPDIR="$work/tmp" check_failure
+  [ -s "$PREFLIGHT_MARKER" ] || { echo "отклонён PORT=$value" >&2; exit 1; }
+  rm -f -- "$PREFLIGHT_MARKER"
+done
 TMPDIR="$work/tmp" check_failure
 [ -s "$PREFLIGHT_MARKER" ] || { echo 'не выполнена проверка Python' >&2; exit 1; }
 if compgen -G "$work/tmp/mosdns-local-test.*" >/dev/null; then
