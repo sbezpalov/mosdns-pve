@@ -1287,7 +1287,7 @@ function Get-KitRelativePath {
     foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File)) {
       $rel = $file.FullName.Substring($script:RepoRoot.Length).TrimStart('\', '/')
       $unixRel = $rel -replace '\\', '/'
-      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$|\.(token|key)$|(^|/)dns-proxy\.conf$') { continue }
+      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$|\.(token|key|ppk|local)$|(^|/)(dns-proxy\.conf|params\.env|\.env(\..*)?)$') { continue }
       if ($unixRel -match '\.pem$' -and $unixRel -ne 'vm/inco-enterprise-ca.pem') { continue }
       [void]$rels.Add($unixRel)
     }
@@ -1797,7 +1797,7 @@ function Get-UpgradeKitRelativePath {
     foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File)) {
       $rel = $file.FullName.Substring($script:RepoRoot.Length).TrimStart('\', '/')
       $unixRel = $rel -replace '\\', '/'
-      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$|\.(token|key)$|(^|/)dns-proxy\.conf$') { continue }
+      if ($unixRel -match '(^|/)__pycache__(/|$)|\.py[cod]$|\.(token|key|ppk|local)$|(^|/)(dns-proxy\.conf|params\.env|\.env(\..*)?)$') { continue }
       if ($unixRel -match '\.pem$' -and $unixRel -ne 'vm/inco-enterprise-ca.pem') { continue }
       [void]$rels.Add($unixRel)
     }

@@ -46,7 +46,8 @@ try {
   foreach ($dir in @('lib', 'cloud-init', 'mosdns/conf.d', 'vm', 'installer/remote')) {
     New-Item -ItemType Directory -Path (Join-Path $script:RepoRoot $dir) -Force | Out-Null
   }
-  $privateFiles = @('mosdns/conf.d/dns-proxy.conf', 'mosdns/threat-feed.token', 'vm/test.key', 'vm/test.pem')
+  $privateFiles = @('mosdns/conf.d/dns-proxy.conf', 'mosdns/threat-feed.token', 'vm/test.key', 'vm/test.pem',
+    'vm/test.ppk', 'vm/.env', 'vm/.env.prod', 'vm/params.env', 'mosdns/settings.local')
   $publicFiles = @('mosdns/conf.d/forward-foreign.yaml', 'vm/inco-enterprise-ca.pem')
   foreach ($rel in ($privateFiles + $publicFiles)) {
     Set-Content -LiteralPath (Join-Path $script:RepoRoot $rel) -Value 'fixture'

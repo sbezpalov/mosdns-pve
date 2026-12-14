@@ -1188,11 +1188,13 @@ mkdir -p "$mock_repo/mosdns/conf.d" "$mock_repo/vm" "$mock_repo/installer"
 cp "$ROOT/remote-upgrade.sh" "$ROOT/config.yaml" "$ROOT/update-lists.sh" "$mock_repo/"
 cp -R "$ROOT/installer/remote" "$mock_repo/installer/"
 touch "$mock_repo/mosdns/conf.d/dns-proxy.conf" "$mock_repo/mosdns/threat-feed.token" \
+  "$mock_repo/vm/.env" "$mock_repo/vm/.env.prod" "$mock_repo/vm/params.env" \
+  "$mock_repo/vm/private.ppk" "$mock_repo/mosdns/settings.local" \
   "$mock_repo/vm/private.key" "$mock_repo/vm/private.pem" "$mock_repo/vm/inco-enterprise-ca.pem"
 MOCK_SSH_LOG="$WORK/mock-ssh.log" MOCK_SCP_LOG="$WORK/mock-scp.log" MOCK_VERIFY_SCRIPT="$WORK/mock-verify-script.sh" \
   PATH="$mock_ssh_dir:$PATH" bash "$mock_repo/remote-upgrade.sh" --host 'fd00::53' --key-file "$WORK/mock.key" > "$WORK/remote-ipv6.log" 2>&1 \
   || fail "remote-upgrade mock IPv6 завершился ошибкой: $(cat "$WORK/remote-ipv6.log")"
-if grep -Ei 'dns-proxy\.conf|\.token$|private\.(key|pem)$' "$WORK/mock-scp.log.entries"; then
+if grep -Ei 'dns-proxy\.conf|\.(token|local)$|private\.(key|pem|ppk)$|/(params)?\.env($|\.)' "$WORK/mock-scp.log.entries"; then
   fail "в архив обновления попали локальные настройки или ключи"
 fi
 grep -Fxq 'vm/inco-enterprise-ca.pem' "$WORK/mock-scp.log.entries" || fail "в архиве нет штатного CA"

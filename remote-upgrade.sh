@@ -137,6 +137,7 @@ else
   find "$STAGE" \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name '*.pyd' -o -name '*.token' \) -exec rm -rf -- {} +
   find "$STAGE" ! -type d \( -iname 'dns-proxy.conf' -o -iname '*.key' -o -iname '*.token' -o -iname '*.pem' \) \
     ! -path "$STAGE/vm/inco-enterprise-ca.pem" -delete
+  find "$STAGE" ! -type d \( -iname 'params.env' -o -iname '.env' -o -iname '.env.*' -o -iname '*.local' -o -iname '*.ppk' \) -delete
   KIT_TAR="$WORK/mosdns-pve-kit.tar.gz"
   tar_entries=(config.yaml update-lists.sh vm mosdns)
   [ ! -d "$STAGE/zabbix" ] || tar_entries+=(zabbix)
