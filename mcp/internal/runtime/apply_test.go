@@ -294,6 +294,28 @@ func (c cancelAfterManifest) Err() error {
 	return c.Context.Err()
 }
 
+func TestFailedRotationRestoresBothVersions(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, ".mcp-backup", lastGoodName)
+	previous := active + ".previous"
+	for _, content := range []string{"first", "second"} {
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveLastGood(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rotateSnapshot(active+".missing", active, previous); err == nil {
+		t.Fatal("не замечена ошибка публикации")
+	}
+	for root, want := range map[string]string{active: "second", previous: "first"} {
+		if got, err := os.ReadFile(filepath.Join(root, "config.yaml")); err != nil || string(got) != want {
+			t.Errorf("после ошибки публикации %s: %q, ожидалось %q, ошибка %v", root, got, want, err)
+		}
+	}
+}
+
 func TestFailedReplacementRestoresDamagedSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, lastGoodName)
@@ -304,7 +326,7 @@ func TestFailedReplacementRestoresDamagedSnapshot(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceDamagedSnapshot(filepath.Join(dir, "missing"), active); err == nil {
+	if err := rotateSnapshot(filepath.Join(dir, "missing"), active, ""); err == nil {
 		t.Fatal("публикация без подготовленного снимка принята")
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {

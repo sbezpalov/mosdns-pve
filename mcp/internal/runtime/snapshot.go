@@ -119,18 +119,13 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return replaceDamagedSnapshot(staging, final)
+			return rotateSnapshot(staging, final, "")
 		}
 		// После начала ротации доводим публикацию до конца даже при отмене запроса.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(previous); err != nil {
-			return err
-		}
-		if err := os.Rename(final, previous); err != nil {
-			return err
-		}
+		return rotateSnapshot(staging, final, previous)
 	} else if !os.IsNotExist(err) {
 		return err
 	} else if err := ctx.Err(); err != nil {
@@ -139,20 +134,46 @@ func saveLastGood(ctx context.Context, dir, token string) error {
 	return os.Rename(staging, final)
 }
 
-func replaceDamagedSnapshot(staging, final string) error {
-	tmp, err := os.MkdirTemp(filepath.Dir(final), ".damaged-")
+// rotateSnapshot освобождает место для новой версии, сохраняя вытесненный
+// каталог до успешного переименования. Пустой previous исключает из ротации
+// повреждённую текущую версию и оставляет предыдущую на месте.
+func rotateSnapshot(staging, final, previous string) error {
+	displaced := previous
+	if displaced == "" {
+		displaced = final
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(final), ".rotation-")
 	if err != nil {
 		return err
 	}
 	old := filepath.Join(tmp, lastGoodName)
-	if err := os.Rename(final, old); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+	moved := true
+	if err := os.Rename(displaced, old); err != nil {
+		if previous == "" || !os.IsNotExist(err) {
+			return errors.Join(err, os.Remove(tmp))
+		}
+		moved = false
 	}
-	if err := os.Rename(staging, final); err != nil {
-		if restoreErr := os.Rename(old, final); restoreErr != nil {
-			return errors.Join(err, restoreErr)
+	restore := func(err error) error {
+		if moved {
+			if restoreErr := os.Rename(old, displaced); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
 		}
 		return errors.Join(err, os.Remove(tmp))
+	}
+	if previous != "" {
+		if err := os.Rename(final, previous); err != nil {
+			return restore(err)
+		}
+	}
+	if err := os.Rename(staging, final); err != nil {
+		if previous != "" {
+			if restoreErr := os.Rename(previous, final); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
+		}
+		return restore(err)
 	}
 	_ = os.RemoveAll(tmp)
 	return nil
