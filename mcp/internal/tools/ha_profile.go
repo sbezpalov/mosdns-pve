@@ -143,6 +143,35 @@ func profilePTRNets(lines []string, fromFile bool) ([]string, error) {
 	return networks, nil
 }
 
+func profileZones(zones []store.Zone) ([]store.Zone, error) {
+	var unique []store.Zone
+	hasActive := false
+	seenZone := map[string]bool{}
+	for _, z := range zones {
+		if strings.Contains(z.Name, ":") {
+			return nil, fmt.Errorf("local_zones: модификаторы с ':' не допускаются (%q)", z.Name)
+		}
+		checked, err := validate.Domain(z.Name)
+		if err != nil {
+			return nil, fmt.Errorf("local_zones: %w", err)
+		}
+		key := strings.ToLower(checked)
+		if active, seen := seenZone[key]; seen {
+			if active != z.Active {
+				return nil, fmt.Errorf("local_zones: зона %s одновременно включена и выключена", key)
+			}
+			continue
+		}
+		seenZone[key] = z.Active
+		hasActive = hasActive || z.Active
+		unique = append(unique, store.Zone{Name: checked, Active: z.Active})
+	}
+	if !hasActive {
+		return nil, fmt.Errorf("профиль должен содержать хотя бы одну активную локальную зону")
+	}
+	return unique, nil
+}
+
 // ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
 func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	hostsData, err := s.read("hosts-home.txt")
@@ -172,6 +201,10 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	zones, err := store.ParseProfileZones(string(zonesData))
 	if err != nil {
 		return HAProfile{}, err
+	}
+	zones, err = profileZones(zones)
+	if err != nil {
+		return HAProfile{}, fmt.Errorf("local-zones.txt: %w", err)
 	}
 	var adZones []string
 	if adData, err := s.read(store.ForwardZonesFile); err == nil {
@@ -242,7 +275,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		SchemaVersion: 1,
 		Hosts:         sharedHosts,
 		PTRNets:       networks,
-		LocalZones:    ensureEmptyZoneSlice(zones),
+		LocalZones:    zones,
 		ForwardZones:  ensureEmptySlice(adZones),
 		Allow:         allow,
 		ExtraAllow:    extraAllow,
@@ -279,15 +312,9 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 	if prof.SchemaVersion != 1 {
 		return ChangeResult{}, fmt.Errorf("неподдерживаемая schema_version профиля: %d (ожидается 1)", prof.SchemaVersion)
 	}
-	hasActiveZone := false
-	for _, z := range prof.LocalZones {
-		if z.Active {
-			hasActiveZone = true
-			break
-		}
-	}
-	if len(prof.LocalZones) == 0 || !hasActiveZone {
-		return ChangeResult{}, fmt.Errorf("профиль должен содержать хотя бы одну активную локальную зону")
+	localZones, err := profileZones(prof.LocalZones)
+	if err != nil {
+		return ChangeResult{}, err
 	}
 	networks, err := profilePTRNets(prof.PTRNets, false)
 	if err != nil {
@@ -317,23 +344,9 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		lanActive := false
 		var zLines []string
 		zLines = append(zLines, "# Локальные зоны mosdns.")
-		seenZone := map[string]bool{}
-		for _, z := range prof.LocalZones {
-			if strings.Contains(z.Name, ":") {
-				return nil, fmt.Errorf("local_zones: модификаторы с ':' не допускаются (%q)", z.Name)
-			}
-			checked, err := validate.Domain(z.Name)
-			if err != nil {
-				return nil, fmt.Errorf("local_zones: %w", err)
-			}
+		for _, z := range localZones {
+			checked := z.Name
 			key := strings.ToLower(checked)
-			if active, seen := seenZone[key]; seen {
-				if active != z.Active {
-					return nil, fmt.Errorf("local_zones: зона %s одновременно включена и выключена", key)
-				}
-				continue
-			}
-			seenZone[key] = z.Active
 			if key == "lan" {
 				lanActive = z.Active
 			}
@@ -622,13 +635,6 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 func ensureEmptySlice(s []string) []string {
 	if s == nil {
 		return []string{}
-	}
-	return s
-}
-
-func ensureEmptyZoneSlice(s []store.Zone) []store.Zone {
-	if s == nil {
-		return []store.Zone{}
 	}
 	return s
 }

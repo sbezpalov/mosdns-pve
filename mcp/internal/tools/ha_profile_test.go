@@ -290,6 +290,21 @@ func TestProfileExplicitSuffixZone(t *testing.T) {
 	}
 }
 
+func TestProfileExportZoneStates(t *testing.T) {
+	files := profileFiles()
+	for _, raw := range []string{"", "#lan: lan\n", "home.arpa\nLAN\n#lan: lan\n", "bad..zone\n", "home.arpa other\n"} {
+		files["local-zones.txt"] = raw
+		if _, err := explainFixture(t, files).ExportProfile(t.Context()); err == nil {
+			t.Errorf("export accepted zones %q", raw)
+		}
+	}
+	files["local-zones.txt"] = "home.arpa\ndomain:HOME.ARPA.\n#lan: lan\n"
+	p, err := explainFixture(t, files).ExportProfile(t.Context())
+	if err != nil || len(p.LocalZones) != 2 || p.LocalZones[0].Name != "home.arpa" || p.LocalZones[1].Active {
+		t.Fatalf("exported zones=%v err=%v", p.LocalZones, err)
+	}
+}
+
 func TestProfileConflictingZoneStates(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",

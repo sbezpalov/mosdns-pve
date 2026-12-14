@@ -34,6 +34,12 @@ func parseZones(content string, strict bool) ([]Zone, error) {
 			active = false
 			trim = strings.TrimSpace(strings.TrimPrefix(trim, "#lan:"))
 		}
+		if strict {
+			data, _, _ := strings.Cut(trim, "#")
+			if len(strings.Fields(data)) > 1 {
+				return nil, fmt.Errorf("local-zones.txt:%d: укажите одну зону на строку", i+1)
+			}
+		}
 		token, ok := ruleToken(trim)
 		if !ok {
 			continue
