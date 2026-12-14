@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import json
+import os
 import random
 import re
 import runpy
@@ -370,6 +371,69 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "98.10.10.10.in-addr.arpa", 12), (0, ["ad98.ad.test"]))
         # обратная ad-зона вне ptr-nets (частная сеть) тоже уходит на AD DNS
         self.assertEqual(query(self.port, "1.55.16.172.in-addr.arpa", 12), (0, ["ad55.ad.test"]))
+
+    @unittest.skipUnless(shutil.which("sh"), "Zabbix collector needs POSIX sh")
+    def test_zabbix_socks5(self):
+        with self.restart_fixture() as tree, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            policy = tree / "conf.d/dns-proxy.conf"
+            route = tree / "conf.d/forward-foreign.yaml"
+            route.write_text("""plugins:
+  - tag: forward_doh
+    type: forward
+    args:
+      upstreams:
+        - addr: https://first.invalid/dns-query
+          dial_addr: 192.0.2.1
+        - addr: https://second.invalid/dns-query
+          dial_addr: 192.0.2.2:8443
+""", encoding="ascii")
+            env = dict(os.environ, MOSDNS_DIR=tree.as_posix(), MOSDNS_LIB_DIR=(ROOT / "vm").as_posix(),
+                       MOSDNS_BIN=self.binary.as_posix())
+
+            def check(expected):
+                result = subprocess.run(["sh", "zabbix/libexec/mosdns-metrics.sh", "socks5"],
+                                        env=env, cwd=ROOT, capture_output=True, text=True,
+                                        timeout=9, check=True)
+                self.assertEqual((result.stdout.strip(), result.stderr), (str(expected), ""))
+
+            check(2)
+            policy.write_text("DNS_PROXY_MODE=direct\n", encoding="ascii")
+            check(2)
+            policy.write_text("DNS_PROXY_MODE=proxy-fallback\n", encoding="ascii")
+            check(3)
+            policy.write_text(f"DNS_PROXY_MODE=proxy-fallback\nDNS_PROXY_ADDR=127.0.0.1:{port}\n",
+                              encoding="ascii")
+            check(0)
+            listener.listen()
+            listener.settimeout(6)
+            received = []
+
+            def serve():
+                for reply in (None, b"\x05\x00\x00\x01", b"\x05\x05\x00\x01",
+                              b"\x05\x00\x00\x01" + bytes(6)):
+                    conn, _ = listener.accept()
+                    with conn, conn.makefile("rb") as stream:
+                        conn.settimeout(3)
+                        received.append(stream.read(3))
+                        if reply is None:
+                            conn.sendall(b"\x05\xff")
+                            continue
+                        conn.sendall(b"\x05\x00")
+                        received.append(stream.read(10))
+                        conn.sendall(reply)
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            check(0)  # Rejected authentication and truncated CONNECT reply.
+            check(1)  # First resolver refused, second reachable.
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            greeting = b"\x05\x01\x00"
+            prefix = greeting + b"\x01\xc0\x00\x02"
+            self.assertEqual(received, [greeting, greeting, prefix + b"\x02\x20\xfb",
+                                        greeting, prefix + b"\x01\x01\xbb", greeting, prefix + b"\x02\x20\xfb"])
 
     def test_proxy_fallback(self):
         helper = runpy.run_path(str(ROOT / "vm/start-mosdns.py"))

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Чтение Prometheus-метрик mosdns v5.3.4 только с loopback и состояния списков.
-# Команды: up | metrics | lld | lists | mcp
+# Команды: up | metrics | lld | lists | mcp | socks5
 # URL по умолчанию: http://127.0.0.1:9099/metrics
 # MOSDNS_METRICS_URL допускается лишь для http://127.0.0.1 или http://[::1]
 # и только с путём /metrics (для проверки на другом порту loopback).
@@ -32,7 +32,7 @@ trap cleanup EXIT
 trap on_signal INT TERM
 
 usage() {
-  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld|lists|mcp' >&2
+  printf '%s\n' 'usage: mosdns-metrics.sh up|metrics|lld|lists|mcp|socks5' >&2
   exit 2
 }
 
@@ -346,6 +346,108 @@ PY
     "$installed" "$enabled" "$tls_enabled" "$cert_days_left"
 }
 
+cmd_socks5() {
+  # Не передаём агенту адреса и текст ошибок. В sidecar нет конфигурации VM.
+  if [ ! -e "$MOSDNS_DIR/conf.d/dns-proxy.conf" ] && [ ! -h "$MOSDNS_DIR/conf.d/dns-proxy.conf" ]; then
+    echo 2
+    return
+  fi
+  python3 -I -B - "$MOSDNS_DIR" "$MOSDNS_LIB_DIR" "$MOSDNS_BIN" 2>/dev/null <<'PY' || echo 3
+import ipaddress
+import json
+import runpy
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def targets(directory, binary):
+    # Читаем те же числовые dial_addr, без резолвинга через проверяемый DNS.
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "forward.json"
+        subprocess.run([binary, "config", "conv", "-i", directory / "conf.d/forward-foreign.yaml",
+                        "-o", out], timeout=2, check=True, stdout=subprocess.DEVNULL)
+        plugins = json.loads(out.read_bytes())["plugins"]
+    group = next(p for p in plugins if p.get("tag") == "forward_doh")
+    for up in group["args"]["upstreams"]:
+        url = urlsplit(up["addr"])
+        if url.scheme != "https":
+            continue
+        dial = up.get("dial_addr") or url.hostname
+        try:
+            ip = ipaddress.ip_address(dial)
+            port = url.port or 443
+        except ValueError:
+            try:
+                parsed = urlsplit("//" + dial)
+                ip = ipaddress.ip_address(parsed.hostname)
+                port = parsed.port or url.port or 443
+            except ValueError:
+                continue
+        yield bytes([1 if ip.version == 4 else 4]) + ip.packed + port.to_bytes(2, "big")
+
+
+def connect(proxy, target, deadline):
+    with socket.socket() as sock:
+        def remaining():
+            sock.settimeout(max(0.001, deadline - time.monotonic()))
+
+        def read(size):
+            data = b""
+            while len(data) < size:
+                remaining()
+                part = sock.recv(size - len(data))
+                if not part:
+                    raise EOFError
+                data += part
+            return data
+
+        remaining()
+        sock.connect(proxy)
+        sock.sendall(b"\x05\x01\x00")
+        if read(2) != b"\x05\x00":
+            return False
+        sock.sendall(b"\x05\x01\x00" + target)
+        reply = read(4)
+        if reply[:3] != b"\x05\x00\x00":
+            return False
+        size = read(1)[0] if reply[3] == 3 else {1: 4, 4: 16}.get(reply[3])
+        if not size:
+            return False
+        read(size + 2)
+        return True
+
+
+def probe(directory, lib, binary):
+    settings = runpy.run_path(str(lib / "start-mosdns.py"))["proxy_settings"]
+    policy = settings(directory / "conf.d/dns-proxy.conf")
+    if policy is None:
+        return 2
+    host, port = policy[0].split(":")
+    routes = list(dict.fromkeys(targets(directory, binary)))
+    if not routes:
+        return 3
+    end = time.monotonic() + 4
+    for i, route in enumerate(routes):
+        now = time.monotonic()
+        if now >= end:
+            break
+        try:
+            if connect((host, int(port)), route, now + (end - now) / (len(routes) - i)):
+                return 1
+        except (OSError, EOFError):
+            pass
+    return 0
+
+
+print(probe(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))
+PY
+}
+
 [ "$#" -eq 1 ] || usage
 case $1 in
   up|health) cmd_up ;;
@@ -353,5 +455,9 @@ case $1 in
   lld) cmd_lld ;;
   lists) cmd_lists ;;
   mcp) cmd_mcp ;;
+  socks5)
+    MOSDNS_LIB_DIR=${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}
+    MOSDNS_BIN=${MOSDNS_BIN:-/usr/local/bin/mosdns}
+    cmd_socks5 ;;
   *) usage ;;
 esac

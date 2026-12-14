@@ -144,7 +144,7 @@ doas rc-service zabbix-agent2 start
 | `ServerActive` | тот же или другой адрес для активных проверок (`HostnameItem=system.hostname` уже задан в drop-in) |
 | `Timeout` | 8 секунд, чтобы UserParameter успел прочитать `/metrics` |
 | `Plugins.Docker.Endpoint` | закомментирован. Для мониторинга Docker укажите разрешённый агенту Unix-сокет |
-| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists`, `mosdns.mcp` |
+| `UserParameter` | `mosdns.api.up`, `mosdns.metrics`, `mosdns.metrics.lld`, `mosdns.lists`, `mosdns.mcp`, `mosdns.socks5.status` |
 
 Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
 
@@ -155,6 +155,46 @@ doas rc-service zabbix-agent2 start
 > и перезапустите службу: `rc-service zabbix-agent2 restart`.
 
 `UnsafeUserParameters` не нужен: ключи не принимают аргументы из данных элемента.
+
+<a id="socks5"></a>
+### Проверка резервного SOCKS5 на VM и LXC
+
+В шаблоне `7.0-6` агент каждую минуту читает локальные настройки и через SOCKS5
+пробует открыть TCP-соединение к числовым адресам группы `forward_doh`.
+Достаточно одного успешного CONNECT. На все попытки отведено четыре секунды.
+Проверка не зависит от кеша, доступности API или загрузки основного канала.
+Она не отправляет DNS-запросов, не проверяет TLS и DoT. Счётчики mosdns
+при этом не увеличиваются. В Zabbix передаётся только код состояния.
+
+| `mosdns.socks5.status` | Что означает |
+|---|---|
+| 1 | Через SOCKS5 доступен хотя бы один адрес DoH |
+| 0 | Ни одна попытка не удалась. Проверьте доступность прокси, его ACL и путь до резолверов |
+| 2 | Режим `direct` или файл настройки отсутствует. Для штатного Docker sidecar это ожидаемо |
+| 3 | Проверьте права, настройки прокси, числовые `dial_addr`, Python 3 и версию комплекта |
+
+Обновите комплект с агентом и импортируйте [шаблон](templates/mosdns-pve.yaml).
+При обновлении существующий drop-in сохраняется. Если ключа ещё нет, добавьте
+в `/etc/zabbix/zabbix_agent2.d/mosdns.conf` ровно одну строку
+
+```ini
+UserParameter=mosdns.socks5.status,/usr/local/libexec/mosdns-metrics.sh socks5
+```
+
+На госте с настроенным резервом разрешите группе агента чтение только файла
+политики прокси. Проверьте результат от имени агента, поскольку root читает
+файл даже при исходных правах `0600`.
+
+```sh
+chown root:zabbix /etc/mosdns/conf.d/dns-proxy.conf
+chmod 0640 /etc/mosdns/conf.d/dns-proxy.conf
+rc-service zabbix-agent2 restart
+su -s /bin/sh zabbix -c '/usr/local/libexec/mosdns-metrics.sh socks5'
+```
+
+Убедитесь, что в последних данных узла появилось значение `1`. Задайте
+`{$MOSDNS.SOCKS5.MONITOR}=1` на этом узле. Макрос управляет оповещениями,
+сбор продолжается и при `0`. Для отключения резерва сначала сбросьте макрос.
 
 ### PSK
 
@@ -203,6 +243,7 @@ doas rc-service zabbix-agent2 start
 | `{$MOSDNS.LISTS.STALE.SEC}` | `259200` | порог устаревания `ru-domains`, `ads-domains`, `geoip-ru`, с (3 суток) |
 | `{$MOSDNS.THREAT.STALE.SEC}` | `172800` | порог устаревания включённых TI-фидов `threat-domains`, `threat-ips`, с (2 суток) |
 | `{$MOSDNS.MCP.MONITOR}` | `0` | `1` включает контроль `mosdns-mcp` (процесс, служба, срок действия TLS-сертификата) |
+| `{$MOSDNS.SOCKS5.MONITOR}` | `0` | `1` включает оповещения о недоступности резерва и отсутствии данных |
 | `{$MOSDNS.MCP.CERT.WARN.DAYS}` | `30` | за сколько дней предупреждать об истечении сертификата `mosdns-mcp` |
 
 ## Триггеры
@@ -211,6 +252,8 @@ doas rc-service zabbix-agent2 start
 |---|---|
 | mosdns: процесс не запущен | `proc.num[mosdns]=0` |
 | mosdns: API /metrics недоступен | `mosdns.api.up=0` (подавляется, если процесс уже не запущен) |
+| mosdns: резервный SOCKS5 недоступен | При включённых оповещениях три значения подряд отличаются от `1`. Первая успешная проверка закрывает проблему |
+| mosdns: нет данных проверки SOCKS5 | При включённых оповещениях пять минут нет значений `mosdns.socks5.status` |
 | mosdns: UDP/53 не слушается | нет слушателя UDP/53 |
 | mosdns: TCP/53 не слушается | нет слушателя TCP/53 |
 | mosdns: ошибки upstream выше порога | скорость суммы `mosdns_forward_err_total` выше макроса |

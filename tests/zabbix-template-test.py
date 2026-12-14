@@ -40,6 +40,7 @@ ALLOWED_METRICS = {
 REQUIRED_KEYS = {
     "mosdns.metrics",
     "mosdns.api.up",
+    "mosdns.socks5.status",
     "mosdns.cache.query",
     "mosdns.cache.hit",
     "mosdns.cache.lazy_hit",
@@ -374,7 +375,26 @@ def main():
             fail("правило LLD Docker должно быть выключено")
 
     items_by_key = {item["key"]: item for item in items}
-    for key in ("mosdns.metrics", "mosdns.api.up", "mosdns.lists", "mosdns.mcp"):
+    probe = items_by_key["mosdns.socks5.status"]
+    if probe["delay"] != "1m" or probe.get("type", "ZABBIX_PASSIVE") != "ZABBIX_PASSIVE":
+        fail("проверка SOCKS5 должна запускаться агентом каждую минуту независимо от метрик DNS")
+    switch = next(m for m in template["macros"] if m["macro"] == "{$MOSDNS.SOCKS5.MONITOR}")
+    if switch["value"] != "0":
+        fail("оповещения SOCKS5 должны включаться на уровне узла")
+    path = "/Mosdns PVE by Zabbix agent 2/mosdns.socks5.status"
+    guard = "{$MOSDNS.SOCKS5.MONITOR}=1 and "
+    if {t["expression"] for t in probe["triggers"]} != {
+        guard + f'count({path},#3,"ne",1)=3', guard + f"nodata({path},5m)=1",
+    }:
+        fail("ожидались три неудачи подряд или пять минут без данных SOCKS5")
+    states = next(m for m in maps if m["name"] == probe["valuemap"]["name"])
+    if {row["value"] for row in states["mappings"]} != {"0", "1", "2", "3"}:
+        fail("неполная карта состояний SOCKS5")
+    for dropin in ("zabbix/zabbix_agent2.d/mosdns.conf", "docker/zabbix-agent2-sidecar.conf"):
+        lines = (ROOT / dropin).read_text(encoding="utf-8").splitlines()
+        if lines.count("UserParameter=mosdns.socks5.status,/usr/local/libexec/mosdns-metrics.sh socks5") != 1:
+            fail(f"{dropin}: отсутствует или повторяется ключ SOCKS5")
+    for key in ("mosdns.metrics", "mosdns.api.up", "mosdns.lists", "mosdns.mcp", "mosdns.socks5.status"):
         if items_by_key[key].get("timeout") != "10s":
             fail(f"{key}: должен иметь timeout: 10s (выше Timeout=8 агента)")
     lld_rule = next(r for r in (template.get("discovery_rules") or []) if r.get("key") == "mosdns.metrics.lld")
