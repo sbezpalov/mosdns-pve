@@ -27,7 +27,13 @@ MOSDNS_LIB=${MOSDNS_LIB:-/usr/local/lib/mosdns/common.sh}
 . "$MOSDNS_LIB"
 
 CONF=${MOSDNS_UPDATE_CONF:-${MOSDNS_DIR:-/etc/mosdns}/update-lists.conf}
-if [ -r "$CONF" ]; then
+# Для имени без слеша POSIX-команда "." ищет файл в PATH.
+case "$CONF" in
+  /*) ;;
+  *) CONF=./$CONF ;;
+esac
+if [ "$CONF" != /dev/null ] && { [ -n "${MOSDNS_UPDATE_CONF:-}" ] || [ -e "$CONF" ] || [ -L "$CONF" ]; }; then
+  [ -f "$CONF" ] && [ -r "$CONF" ] || die "ожидался доступный обычный файл настроек обновления: $CONF"
   # shellcheck disable=SC1090
   . "$CONF"
 fi
