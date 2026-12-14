@@ -21,6 +21,32 @@ import mosdns_kit  # noqa: E402
 
 
 class MosdnsKitTests(unittest.TestCase):
+    def test_invalid_listener_configuration(self) -> None:
+        servers = [{"type": proto + "_server", "args": {"entry": "main"}} for proto in ("udp", "tcp")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            for config, mode, message in (
+                ([], "verify", "объект"),
+                ({"plugins": [None]}, "verify", "plugins"),
+                ({"plugins": servers + [{"tag": "hosts_local", "type": "hosts", "args": []}]},
+                 "verify", "hosts_local.args"),
+                ({"plugins": servers, "include": {}}, "verify", "include"),
+                ({"plugins": servers + [{"tag": "hosts_local", "type": "hosts",
+                                        "args": {"entries": [None]}}]}, "verify", "entries"),
+                ({"plugins": servers}, "trial", "аргумент"),
+            ):
+                with self.subTest(config=config, mode=mode):
+                    path.write_text(json.dumps(config), encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-X", "utf8", str(ROOT / "vm/mosdns_kit.py"),
+                         "listeners", mode, "unused", str(path), tmp],
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertTrue(result.stderr.startswith("ОШИБКА:"), result.stderr)
+                    self.assertIn(message, result.stderr)
+
     def test_scalar_listener_sources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -285,6 +311,8 @@ class MosdnsKitTests(unittest.TestCase):
             ok_json.write_text(json.dumps({"api": {"http": "127.0.0.1:9099"}}), encoding="utf-8")
             bad_json.write_text(json.dumps({"api": {"http": "0.0.0.0:9099"}}), encoding="utf-8")
             self.assertEqual(mosdns_kit.main(["check-api", str(ok_json)]), 0)
+            self.assertEqual(mosdns_kit.main(["check-api", str(bad_json)]), 1)
+            bad_json.write_text("[]", encoding="utf-8")
             self.assertEqual(mosdns_kit.main(["check-api", str(bad_json)]), 1)
 
 

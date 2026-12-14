@@ -142,6 +142,13 @@ def _require_regular(path: Path) -> Path:
     return path
 
 
+def _config_json(path: Path) -> dict:
+    config = json.loads(_require_regular(path).read_bytes())
+    if not isinstance(config, dict):
+        raise ValueError(f"ожидался объект конфигурации: {path}")
+    return config
+
+
 def _read_config(binary: str, path: Path) -> dict:
     _require_regular(path)
     with tempfile.TemporaryDirectory(prefix="mosdns-include-") as work:
@@ -152,7 +159,7 @@ def _read_config(binary: str, path: Path) -> dict:
             stdout=subprocess.DEVNULL,
             timeout=30,
         )
-        return json.loads(_require_regular(parsed).read_bytes())
+        return _config_json(parsed)
 
 
 def _config_strings(config: dict, key: str) -> list[str]:
@@ -179,7 +186,12 @@ def _plugins_in_order(binary: str, directory: Path, config: dict, parents: tuple
             raise ValueError(f"слишком глубокий include: {path}")
         nested = _read_config(binary, path)
         yield from _plugins_in_order(binary, directory, nested, (*parents, path))
-    yield from config.get("plugins") or []
+    plugins = config.get("plugins")
+    if plugins is None:
+        return
+    if not isinstance(plugins, list) or not all(isinstance(item, dict) for item in plugins):
+        raise ValueError("plugins: ожидался список объектов")
+    yield from plugins
 
 
 def _listeners(plugins: list[dict]) -> list[tuple[dict, str, bool]]:
@@ -233,7 +245,11 @@ def _local_dns_ipv4(plugins: list[dict], directory: Path) -> list[str]:
     for plugin in plugins:
         if plugin.get("tag") != "hosts_local" or plugin.get("type") != "hosts":
             continue
-        args = plugin.get("args") or {}
+        args = plugin.get("args")
+        if args is None:
+            return []
+        if not isinstance(args, dict):
+            raise ValueError("hosts_local.args: ожидался объект")
         rules = list(_config_strings(args, "entries"))
         for file in _config_strings(args, "files"):
             with _require_regular(directory / file).open(encoding="utf-8") as stream:
@@ -293,10 +309,12 @@ def cmd_listeners(argv: list[str]) -> int:
     if len(argv) < 4:
         raise SystemExit("ОШИБКА: недостаточно аргументов listeners")
     mode, binary, parsed, directory, *arguments = argv
+    if mode == "trial" and len(arguments) != 3:
+        raise SystemExit("ОШИБКА: trial требует три аргумента (порт DNS, порт API и путь к плану)")
     sys.stdout.reconfigure(newline="\n")
     try:
         resolved_dir = Path(directory).resolve()
-        config = json.loads(_require_regular(Path(parsed)).read_bytes())
+        config = _config_json(Path(parsed))
         plugins = list(_plugins_in_order(binary, resolved_dir, config, ()))
         servers = _listeners(plugins)
         endpoints = list(_dns_endpoints(servers))
@@ -335,7 +353,7 @@ def cmd_check_api(argv: list[str]) -> int:
     parser.add_argument("config_json")
     args = parser.parse_args(argv)
     try:
-        api = json.loads(_require_regular(Path(args.config_json)).read_bytes()).get("api")
+        api = _config_json(Path(args.config_json)).get("api")
     except (OSError, ValueError):
         return 1
     return 0 if isinstance(api, dict) and api.get("http") == "127.0.0.1:9099" else 1
