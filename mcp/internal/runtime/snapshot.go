@@ -143,7 +143,13 @@ func LastGoodBackupsAt(dir string, previous bool) (map[string]string, error) {
 	backupRoot := filepath.Join(dir, ".mcp-backup")
 	names := []string{lastGoodName, lastGoodName + ".previous", "last-good", "last-good.previous"}
 	if previous {
-		names = []string{lastGoodName + ".previous", "last-good.previous"}
+		names = []string{lastGoodName + ".previous"}
+		// После миграции старый previous уже не предшествует текущему снимку.
+		if _, err := os.Lstat(filepath.Join(backupRoot, lastGoodName)); os.IsNotExist(err) {
+			names = append(names, "last-good.previous")
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range names {
 		snapshot := filepath.Join(backupRoot, name)

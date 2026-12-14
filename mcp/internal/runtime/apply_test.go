@@ -353,6 +353,47 @@ func TestEmptyLegacySnapshotPreservesConfig(t *testing.T) {
 	}
 }
 
+func TestPreviousSnapshotAfterMigration(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, ".mcp-backup", "last-good.previous")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const rel = "config.yaml"
+	if err := os.WriteFile(filepath.Join(legacy, rel), []byte("# legacy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		files, err := LastGoodBackupsAt(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" {
+			if files != nil {
+				t.Fatal("после миграции выбран устаревший снимок")
+			}
+			return
+		}
+		if data, err := os.ReadFile(files[rel]); err != nil || string(data) != want {
+			t.Fatalf("предыдущий снимок %q, ожидался %q: %v", data, want, err)
+		}
+	}
+	check("# legacy\n")
+	for _, version := range []string{"# first\n", "# second\n"} {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(version), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveLastGood(dir); err != nil {
+			t.Fatal(err)
+		}
+		if version == "# first\n" {
+			check("")
+		}
+	}
+	check("# first\n")
+}
+
 func TestLastGoodRestoresLegacySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, ".mcp-backup", "last-good.previous")
