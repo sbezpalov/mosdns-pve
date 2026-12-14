@@ -8,18 +8,14 @@
 # Исходящий UDP/53 не нужен: «локальный резолвер» в тесте работает по DoH (tests/forward-local.test.yaml).
 set -uo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 PORT=${PORT:-15353}
 API_PORT=$((PORT + 1))
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-local-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-local-test.XXXXXX") || exit 2
 MOSDNS_BIN=${1:-}
 PASS=0
 FAIL=0
 PID=
-
-# shellcheck source=tests/lib-python.sh
-. "$ROOT/tests/lib-python.sh"
-tests_ensure_python3 "$WORK/bin" || true
 
 cleanup() {
   [ -n "$PID" ] && kill "$PID" 2>/dev/null
@@ -27,6 +23,10 @@ cleanup() {
   [ "${KEEP:-0}" = 1 ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+# shellcheck source=tests/lib-python.sh
+. "$ROOT/tests/lib-python.sh" || exit 2
+tests_ensure_python3 "$WORK/bin" || exit 2
 
 say() { printf '%s\n' "$*"; }
 
