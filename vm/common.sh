@@ -38,9 +38,18 @@ need_cmd() {
   done
 }
 
+# Проверяем до chmod и открытия. Запись в FIFO может зависнуть ещё до flock.
+check_lock_path() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+    log "ОШИБКА: недопустимый файл блокировки ($1)"
+    return 1
+  fi
+}
+
 lock_maintenance() {
   need_cmd flock
   mkdir -p "$(dirname "$1")"
+  check_lock_path "$1" || exit 1
   if [ ! -e "$1" ] && [ ! -L "$1" ]; then
     (umask 077; : >> "$1")
   fi
@@ -56,6 +65,7 @@ lock_maintenance() {
 }
 
 try_lock_kit_publication() {
+  check_lock_path "$kit_pending.flock" || return 1
   exec 6>>"$kit_pending.flock" || return 1
   flock -n -E 75 6
 }
@@ -64,6 +74,7 @@ try_lock_kit_publication() {
 lock_startup() {
   startup_dir=${1:-$MOSDNS_DIR}
   (umask 022; mkdir -p -- "$startup_dir") || return 1
+  check_lock_path "$startup_dir/.startup.flock" || return 1
   if [ ! "$startup_dir/.startup.flock" -ef /proc/self/fd/5 ]; then
     exec 5>>"$startup_dir/.startup.flock" || return 1
   fi
@@ -72,6 +83,7 @@ lock_startup() {
 
 # Удерживаем разделяемую блокировку во время проверки готовности.
 startup_read_lock() {
+  check_lock_path "$1/.startup.flock" || return 1
   [ -f "$1/.startup.flock" ] || return 1
   exec 5<"$1/.startup.flock" || return 1
   flock -s -n 5
@@ -224,6 +236,7 @@ recover_kit_for_start() {
 }
 
 try_lock_binary_publication() {
+  check_lock_path "$MOSDNS_BIN.publish.flock" || return 1
   exec 7>>"$MOSDNS_BIN.publish.flock" || return 1
   flock -n -E 75 7
 }
@@ -281,6 +294,7 @@ mosdns_list_names='ru-domains ads-domains geoip-ru threat-domains threat-ips'
 
 # Код 75 означает, что снимок принадлежит ещё работающему обновлятору.
 try_lock_list_publication() {
+  check_lock_path "$1/.publish.flock" || return 1
   exec 8>>"$1/.publish.flock" || return 1
   flock -n -E 75 8
 }
