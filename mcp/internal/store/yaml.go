@@ -23,13 +23,18 @@ func decodeYAML(data []byte) (*yaml.Node, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("yaml должен быть документом с корневым отображением")
 	}
-	if err := checkMappingKeys(&doc); err != nil {
+	if err := checkConfigNodes(&doc); err != nil {
 		return nil, err
 	}
 	return &doc, nil
 }
 
-func checkMappingKeys(node *yaml.Node) error {
+func checkConfigNodes(node *yaml.Node) error {
+	// Редактор работает с независимыми узлами. Удаление якоря оставило бы
+	// ссылку без цели, а правка якоря изменила бы и другие записи.
+	if node.Kind == yaml.AliasNode {
+		return fmt.Errorf("строка %d: замените ссылку YAML явным значением", node.Line)
+	}
 	if node.Kind == yaml.MappingNode {
 		// mapValue сравнивает именно Value, независимо от кавычек и тега.
 		seen := make(map[string]int, len(node.Content)/2)
@@ -38,6 +43,9 @@ func checkMappingKeys(node *yaml.Node) error {
 			if key.Kind != yaml.ScalarNode {
 				return fmt.Errorf("ожидается скалярный ключ YAML в строке %d", key.Line)
 			}
+			if key.ShortTag() == "!!merge" {
+				return fmt.Errorf("строка %d: укажите объединяемые поля YAML явно", key.Line)
+			}
 			if first, ok := seen[key.Value]; ok {
 				return fmt.Errorf("повтор ключа YAML в строках %d и %d", first, key.Line)
 			}
@@ -45,7 +53,7 @@ func checkMappingKeys(node *yaml.Node) error {
 		}
 	}
 	for _, child := range node.Content {
-		if err := checkMappingKeys(child); err != nil {
+		if err := checkConfigNodes(child); err != nil {
 			return err
 		}
 	}
