@@ -117,6 +117,17 @@ func TestRulesAndPTRNets(t *testing.T) {
 	}
 }
 
+func TestAddressUpdatePreservesConcurrency(t *testing.T) {
+	for _, group := range []string{"ad", "router"} {
+		cfg := "plugins: [{tag: forward_" + group + ", args: {concurrent: 1, upstreams: " +
+			"[{tag: one, addr: 192.0.2.1}, {tag: two, addr: 192.0.2.2}]}}]"
+		out, err := MutateUpstream([]byte(cfg), group, "update", "one", "192.0.2.3", "")
+		if err != nil || !strings.Contains(string(out), "concurrent: 1") || !strings.Contains(string(out), "192.0.2.3") {
+			t.Errorf("%s: unrelated options changed: %s, %v", group, out, err)
+		}
+	}
+}
+
 func TestUpstreamEditsRequireUniqueTags(t *testing.T) {
 	const one = "plugins: [{tag: forward_local, args: {upstreams: [{tag: primary, addr: 192.0.2.1}]}}]"
 	const two = "plugins: [{tag: forward_local, args: {upstreams: [{tag: primary, addr: 192.0.2.1}, {tag: PRIMARY, addr: 192.0.2.2}]}}]"

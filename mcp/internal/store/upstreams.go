@@ -216,7 +216,7 @@ func MutateUpstream(data []byte, group, action, tag, addr, dialAddr string, clea
 		}
 		list.Content = append(list.Content[:index], list.Content[index+1:]...)
 	}
-	if (group == "ad" || group == "router") && argsNode != nil && argsNode.Kind == yaml.MappingNode {
+	if action != "update" && (group == "ad" || group == "router") {
 		if len(list.Content) >= 2 {
 			if err := mapSetInt(argsNode, "concurrent", "2"); err != nil {
 				return nil, err
