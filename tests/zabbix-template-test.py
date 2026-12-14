@@ -375,6 +375,12 @@ def main():
             fail("правило LLD Docker должно быть выключено")
 
     items_by_key = {item["key"]: item for item in items}
+    # mosdns v5.3.4 counts stale hits in hit_total as well as lazy_hit_total.
+    for counter in ("hit", "lazy_hit"):
+        key = f"mosdns.cache.{counter}.ratio"
+        expected = f"100*last(//mosdns.cache.{counter}.rate)/last(//mosdns.cache.query.rate)"
+        if items_by_key[key].get("params") != expected:
+            fail(f"{key}: ожидается доля одного счётчика без сложения hit и lazy_hit")
     probe = items_by_key["mosdns.socks5.status"]
     if probe["delay"] != "1m" or probe.get("type", "ZABBIX_PASSIVE") != "ZABBIX_PASSIVE":
         fail("проверка SOCKS5 должна запускаться агентом каждую минуту независимо от метрик DNS")

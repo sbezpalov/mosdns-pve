@@ -440,7 +440,7 @@ DNS_PROXY_THRESHOLD_MS=800
 Она не меняет локальные зоны, группу российских резолверов и загрузку фидов.
 Профиль [security-only](#security-only) выбирается отдельно.
 
-В [шаблоне Zabbix 7.0-7](zabbix/README.md#socks5) элемент `mosdns.socks5.status`
+В [шаблоне Zabbix 7.0-8](zabbix/README.md#socks5) элемент `mosdns.socks5.status`
 проверяет резерв каждую минуту, даже если все запросы идут напрямую.
 По умолчанию оповещения автоматические (`{$MOSDNS.SOCKS5.MONITOR}=2`).
 В режиме `direct` и без файла прокси тревог нет. Если каталог `conf.d`

@@ -16,7 +16,7 @@ zabbix_export:
         Элементы Docker выключены: их включают на варианте compose вместе с макросом {$MOSDNS.DOCKER.MONITOR}.
       vendor:
         name: mosdns-pve
-        version: 7.0-7
+        version: 7.0-8
       groups:
         - name: Templates/Applications
       tags:
@@ -221,8 +221,8 @@ zabbix_export:
           delay: '{$MOSDNS.METRICS.INTERVAL}'
           value_type: FLOAT
           units: '%'
-          params: '100*(last(//mosdns.cache.hit.rate)+last(//mosdns.cache.lazy_hit.rate))/last(//mosdns.cache.query.rate)'
-          description: 'Доля ответов из кеша (включая lazy_hit) в процентах.'
+          params: '100*last(//mosdns.cache.hit.rate)/last(//mosdns.cache.query.rate)'
+          description: 'Доля ответов из кеша в процентах. Счётчик hit уже включает устаревшие ответы lazy_hit.'
 
         - uuid: 7b4c9e10a2f34d81b560c0de00000105
           name: 'mosdns: доля устаревших ответов кеша'
