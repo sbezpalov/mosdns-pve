@@ -389,6 +389,21 @@ if [ "$want_tls" -eq 1 ] && is_non_loopback "$MCP_LISTEN"; then
   elif [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; then
     die "TLS сертификат и ключ должны быть обычными файлами: $tls_dir"
   fi
+  # Отпечаток проверяет только сертификат. Проверяем также ключ до публикации.
+  python3 -B - "$cert_file" "$key_file" <<'PY' || die "не удалось проверить пару TLS"
+import os, ssl, stat, sys
+cert, key = sys.argv[1:]
+for path in (cert, key):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+        sys.exit("для TLS нужны обычные файлы размером до 1 МиБ")
+    if path == key and os.name == "posix" and info.st_mode & 0o077:
+        sys.exit("приватный ключ TLS должен быть доступен только владельцу")
+try:
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=b"")
+except (OSError, ValueError):
+    sys.exit("некорректная пара TLS: проверьте сертификат и приватный ключ")
+PY
   use_tls=1
   if ! fp=$("$stage_bin" fingerprint "$cert_file" 2>/dev/null); then
     need_cmd openssl

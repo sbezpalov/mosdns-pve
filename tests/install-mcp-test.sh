@@ -31,15 +31,7 @@ SH
 cp "$ROOT/mcp/openrc/mosdns-mcp" "$PKG/openrc/mosdns-mcp"
 cp "$ROOT/mcp/logrotate-mosdns-mcp" "$PKG/logrotate-mosdns-mcp"
 cp "$ROOT/mcp/mosdns-mcp.env.example" "$PKG/mosdns-mcp.env.example"
-cat > "$PKG/scripts/gen-self-signed-cert.sh" <<'SH'
-#!/bin/sh
-cert=$1; key=$2
-mkdir -p -- "$(dirname -- "$cert")" "$(dirname -- "$key")"
-printf 'CERT-PEM\n' > "$cert"
-printf 'KEY-PEM\n' > "$key"
-chmod 0644 "$cert"
-chmod 0600 "$key"
-SH
+cp "$ROOT/mcp/scripts/gen-self-signed-cert.sh" "$PKG/scripts/gen-self-signed-cert.sh"
 chmod +x "$PKG/mosdns-mcp" "$PKG/openrc/mosdns-mcp" "$PKG/scripts/gen-self-signed-cert.sh"
 
 ARCHIVE=$WORK/mosdns-mcp_0.2.0_linux_${arch}.tar.gz
@@ -74,10 +66,7 @@ if [ -n "${EXPECTED_BIN_SHA:-}" ]; then
   printf 'previous-version-started\n' >> "$RC_LOG"
 fi
 SH
-cat > "$WORK/bin/openssl" <<'SH'
-#!/bin/sh
-exit 0
-SH
+command -v openssl >/dev/null || fail "нет openssl для проверки пары TLS"
 chmod +x "$WORK/bin/"*
 if ! command -v flock >/dev/null 2>&1; then
   cat > "$WORK/bin/flock" <<'SH'
@@ -219,7 +208,19 @@ if RC_UPDATE_CMD=false sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha25
 fi
 [ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "ошибка rc-update заменила бинарник"
 
-# 6. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
+# 6. Два валидных файла от разных пар не должны пройти проверку.
+tls_dir=$MOSDNS_MCP_ETC_DIR/tls
+sh "$MOSDNS_MCP_GEN_CERT" "$WORK/other.pem" "$WORK/other.key" other.example > "$WORK/other.log" 2>&1
+cp "$WORK/other.key" "$tls_dir/key.pem"
+if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+  --listen 192.0.2.20:8765 --no-start > "$WORK/mismatch.log" 2>&1; then
+  fail "установщик принял ключ от другого сертификата"
+fi
+grep -Fq 'некорректная пара TLS' "$WORK/mismatch.log" || fail "нет диагностики несовпадения TLS"
+cmp "$WORK/other.key" "$tls_dir/key.pem" || fail "установщик изменил ключ оператора"
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "несовпадение TLS после замены бинарника"
+
+# 7. Неполное состояние TLS (есть только cert.pem без key.pem) отвергается
 previous_calls=$(cat "$RC_LOG")
 rm -f -- "$MOSDNS_MCP_ETC_DIR/tls/key.pem"
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
