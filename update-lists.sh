@@ -273,23 +273,6 @@ etag_key() {
   printf '%s' "$1" | python3 -B -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
-etag_http_status() {
-  python3 -B - "$1" <<'PY'
-import sys
-code = ""
-try:
-    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if line.startswith("HTTP/"):
-                parts = line.split()
-                if len(parts) >= 2 and parts[1].isdigit():
-                    code = parts[1]
-except OSError:
-    pass
-sys.stdout.write(code)
-PY
-}
-
 etag_header_value() {
   python3 -B - "$1" <<'PY'
 import sys
@@ -319,7 +302,8 @@ limited_curl() ( # HELPER BUDGET OUT URL [CURL_OPTIONS...]
   # Для пустого остатка curl с лимитом 0 отключил бы ограничение.
   if [ "$budget" = 0 ]; then curl_limit=1; fi
   # curl игнорирует пользовательский curlrc, только если -q идёт первым.
-  set -- -q "$@" --globoff --max-filesize "$curl_limit" -o "$file" -- "$url"
+  # -f пропускает 206 и редиректы без перехода. Проверяем итоговый код отдельно.
+  set -- -q "$@" --globoff --max-filesize "$curl_limit" -o "$file" -w '%{http_code}' -- "$url"
   case "$(uname -s)" in
     Linux|Darwin) python3 "$helper" curl-with-limit "$budget" "$@" ;;
     *) curl "$@" ;;
@@ -346,7 +330,8 @@ fetch_base() { # SOURCE URL OUT
       fb_etag=$(cat -- "$fb_etag_file" 2>/dev/null || true)
     fi
   fi
-  (
+  fb_code=$(
+    exec 2>/dev/null
     set -f
     if [ "$USE_ETAG" = yes ]; then
       if [ -n "$fb_etag" ]; then
@@ -360,12 +345,12 @@ fetch_base() { # SOURCE URL OUT
       # shellcheck disable=SC2086
       limited_curl "$FEED_HELPER" "$base_remaining" "$3" "$2" $CURL_OPTS
     fi
-  ) >/dev/null 2>&1 || {
+  ) || {
     curl_status=$?
     log "ошибка загрузки $1 (curl $curl_status, остаток бюджета $base_remaining байт)"
     return 1
   }
-  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ] && [ "$(etag_http_status "$fb_hdr")" = 304 ]; then
+  if [ "$USE_ETAG" = yes ] && [ -f "$fb_hdr" ] && [ "$fb_code" = 304 ]; then
     response_tag=$(etag_header_value "$fb_hdr") || return 1
     # If-None-Match допускает слабое сравнение. Без условного запроса
     # оставшееся на диске тело нельзя считать подтверждённым.
@@ -381,6 +366,10 @@ fetch_base() { # SOURCE URL OUT
     cp -f "$fb_body_cache" "$3" || return 1
     base_remaining=$((base_remaining - received))
     return 0
+  fi
+  if [ "$fb_code" != 200 ]; then
+    log "не получен полный ответ HTTP 200 для $1"
+    return 1
   fi
   if ! received=$(download_size "$3" "$base_remaining"); then
     log "превышен остаток бюджета ($base_remaining байт) при загрузке $1"
@@ -575,7 +564,8 @@ fetch_threat_url() ( # fetch_threat_url URL OUT REMAINING
   if [ -n "$THREAT_TOKEN_FILE" ]; then
     set -- "$@" -K "$WORK/threat-curl.cfg"
   fi
-  limited_curl "$THREAT_HELPER" "$budget" "$file" "$url" "$@" --cacert "$WORK/threat-ca.pem"
+  code=$(limited_curl "$THREAT_HELPER" "$budget" "$file" "$url" "$@" --cacert "$WORK/threat-ca.pem") || exit $?
+  [ "$code" = 200 ] || exit 22
 )
 
 update_threat_layer() { # update_threat_layer NAME KIND URLS OUT

@@ -36,10 +36,12 @@ has_cacert=0
 max_redirs=
 max_filesize=
 dump_hdr=
+write_out=
 if_none_match=
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
+    -w) write_out=$2; shift 2 ;;
     -K) has_k=1; [ -f "$2" ] || exit 3; shift 2 ;;
     --cacert) has_cacert=1; [ -s "$2" ] || exit 4; shift 2 ;;
     --max-redirs) max_redirs=$2; shift 2 ;;
@@ -56,6 +58,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$url" ] && [ -n "$out" ] || exit 2
+[ "$write_out" = '%{http_code}' ] || exit 91
+http_code=200
 case "$url" in
   https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt)
     [ "$has_cacert:$has_k" = 1:0 ] || exit 5
@@ -70,7 +74,7 @@ case "$url" in
     printf '; DROP IPv6\n2606:4700::/32 ; test\n' > "$out"
     ;;
   https://mirror-fixture.invalid/invalid-geo6\?*)
-    dd if="$FIXTURE_DIR/geo6-wrong-family" of="$out" bs=1024 2>/dev/null
+    dd if="$FIXTURE_DIR/geo6-wrong-family" of="$out" bs=1024 2>/dev/null || exit 1
     ;;
   https://mirror-fixture.invalid/*)
     printf 'test curl stdout for %s\n' "$url"
@@ -78,6 +82,7 @@ case "$url" in
     exit 22
     ;;
   https://fixture/*)
+    http_code=${TI_HTTP_CODE:-200}
     [ "$has_cacert" -eq 1 ] || exit 5
     name=${url#https://fixture/}
     if [ -n "${TI_LIMIT_TRACE:-}" ]; then
@@ -94,9 +99,10 @@ case "$url" in
       exit 63
     fi
     # Записываем ровно размер фикстуры без оптимизации копирования целого файла.
-    dd if="$FIXTURE_DIR/$name" of="$out" bs=1 2>/dev/null
+    dd if="$FIXTURE_DIR/$name" of="$out" bs=1 2>/dev/null || exit 1
     ;;
   *)
+    if [ "$url" = "$DLC_URL" ]; then http_code=${DLC_HTTP_CODE:-200}; fi
     if [ -n "${BASE_CURL_TRACE:-}" ]; then
       printf '%s\n' "$max_filesize" > "$BASE_CURL_TRACE/${url##*/}"
     fi
@@ -106,19 +112,22 @@ case "$url" in
     if [ -n "$dump_hdr" ]; then
       if [ "$url" = "$DLC_URL" ] && [ -n "${DLC_FORCE_304:-}" ]; then
         printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$DLC_FORCE_304" > "$dump_hdr"
+        printf '304'
         : > "$out"
         exit 0
       fi
       if [ -n "${ETAG_WANT:-}" ] && [ "$if_none_match" = "$ETAG_WANT" ]; then
         printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$ETAG_WANT" > "$dump_hdr"
+        printf '304'
         : > "$out"
         exit 0
       fi
       printf 'HTTP/1.1 200 OK\r\nETag: "%s"\r\n\r\n' "${ETAG_NEW:-v1}" > "$dump_hdr"
     fi
-    dd if="$url" of="$out" bs=1024 2>/dev/null
+    dd if="$url" of="$out" bs=1024 2>/dev/null || exit 1
     ;;
 esac
+printf '%s' "$http_code"
 SH
 cat > "$WORK/bin/mosdns" <<'SH'
 #!/bin/sh
@@ -298,6 +307,12 @@ check_unexpected_304() {
   mkdir "$cache"
   key=$(dlc_cache_key)
   cp "$DLC_URL" "$cache/$key.body"
+  if USE_ETAG=no DLC_HTTP_CODE=206 updater > "$WORK/partial.log" 2>&1; then
+    printf 'Принят частичный ответ HTTP 206 с корректным архивом.\n' >&2
+    exit 1
+  fi
+  grep -Fq 'не получен полный ответ HTTP 200' "$WORK/partial.log"
+  unchanged
   if USE_ETAG=yes DLC_FORCE_304='"v1"' updater > "$WORK/no-tag.log" 2>&1; then
     printf 'Принят HTTP 304 без условного запроса.\n' >&2
     exit 1
@@ -763,6 +778,12 @@ check_stale_policy() {
   grep -Fxq '10.0.0.0/7' "$MOSDNS_DIR/lists/threat-ips.txt"
   cache_file="$MOSDNS_DIR/lists/.threat-cache/threat-ips.txt"
   cache_mtime=$(stat -c %Y "$cache_file")
+
+  # Валидное тело редиректа с авторизацией не должно заменить проверенный кеш.
+  printf '8.8.8.8\n' > "$WORK/ti-mixed-ips.txt"
+  TI_HTTP_CODE=302 threat_updater "$domain_urls" "$mixed_ips"
+  grep -Fxq '11.0.0.0/8' "$MOSDNS_DIR/lists/threat-ips.txt"
+  [ "$(stat -c %Y "$cache_file")" = "$cache_mtime" ]
 
   TI_CURL_FAIL=1 threat_updater "$domain_urls" "$mixed_ips"
   if grep -Eq '^(10\.0\.0\.0|192\.0\.2\.99)' "$MOSDNS_DIR/lists/threat-ips.txt"; then
