@@ -33,6 +33,30 @@ def run_helper(*args, timeout=15, input_text=None):
 
 
 class ThreatFeedsHelperTest(unittest.TestCase):
+    def test_cache_age_bounds_are_checked_before_rounding(self):
+        helper = runpy.run_path(str(HELPER))
+        urls = b"https://example.test/domains"
+        payload = b"domain:test.example\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            output = Path(tmp) / "out"
+            cache.write_bytes(b"# mosdns-ti-cache-v1 " + hashlib.sha256(urls).hexdigest().encode() + b"\n" + payload)
+            args = argparse.Namespace(file=cache, out=output, max_days=1, kind="domains",
+                                      max_entries=1, max_bytes=len(payload))
+            for age in (-60 * 86400, -0.5, 0, 86400, 86400.5):
+                output.write_bytes(b"original")
+                with self.subTest(age=age), patch("sys.stdin") as stdin, patch("sys.stdout") as stdout, \
+                        patch("time.time", return_value=cache.stat().st_mtime + age):
+                    stdin.buffer.read.return_value = urls
+                    if 0 <= age <= 86400:
+                        helper["cmd_restore_cache"](args)
+                        self.assertEqual(output.read_bytes(), payload)
+                        stdout.write.assert_any_call(str(age))
+                    else:
+                        with self.assertRaises(SystemExit):
+                            helper["cmd_restore_cache"](args)
+                        self.assertEqual(output.read_bytes(), b"original")
+
     def test_restore_cache_checks_original_and_stored_sizes(self):
         urls = "https://example.test/domains"
         digest = hashlib.sha256(urls.encode("ascii")).hexdigest()

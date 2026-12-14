@@ -534,7 +534,9 @@ def cmd_restore_cache(args: argparse.Namespace) -> None:
     try:
         with _open_regular(args.file) as source:
             metadata = os.fstat(source.fileno())
-            age = int(max(0, time.time() - metadata.st_mtime))
+            age = time.time() - metadata.st_mtime
+            if age < 0:
+                raise ValueError("время записи сохранённой копии в будущем")
             if args.max_days <= 0 or age > args.max_days * 86400:
                 raise ValueError("истёк срок хранения")
             size = _cache_payload_size(args, source, metadata.st_size, urls)
@@ -547,7 +549,7 @@ def cmd_restore_cache(args: argparse.Namespace) -> None:
     except (OSError, ValueError) as exc:
         _warn(f"сохранённая копия threat-{args.kind} пропущена ({exc})")
         raise SystemExit(1) from None
-    print(age)
+    print(int(age))
 
 
 def cmd_curl_with_limit(args: argparse.Namespace) -> None:
