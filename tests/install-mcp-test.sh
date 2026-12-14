@@ -143,6 +143,29 @@ for invalid_token in '' ' leading-space' $'first\nsecond' $'bad\x7fvalue' $'\xc2
   [ ! -e "$MOSDNS_MCP_BIN" ] && [ ! -e "$MOSDNS_MCP_CONFD" ] || fail "ошибка токена после установки"
 done
 rm -f -- "$MOSDNS_MCP_ETC_DIR/token"
+# Специальные файлы и каталоги не должны приводить к частичной установке.
+mkdir -p "$(dirname "$MOSDNS_MCP_BIN")" "$(dirname "$MOSDNS_MCP_CONFD")"
+for dest in "$MOSDNS_MCP_BIN" "$MOSDNS_MCP_CONFD"; do
+  mkdir "$dest"
+  if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start > "$WORK/dest.log" 2>&1; then
+    fail "принят каталог вместо файла назначения"
+  fi
+  grep -Fq 'файл назначения' "$WORK/dest.log" || fail "ошибка обнаружена после начала установки"
+  rmdir "$dest"
+  [ ! -e "$MOSDNS_MCP_ETC_DIR/token" ] && [ ! -e "$MOSDNS_MCP_INIT" ] || fail "частичная установка"
+done
+if command -v timeout >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1; then
+  lock_file=$MOSDNS_MCP_BIN.install.flock
+  rm -f -- "$lock_file"
+  mkfifo "$lock_file"
+  status=0
+  timeout 30 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start \
+    > "$WORK/lock.log" 2>&1 || status=$?
+  [ "$status" -eq 1 ] || fail "неверное завершение на FIFO вместо файла блокировки ($status)"
+  grep -Fq 'файл блокировки' "$WORK/lock.log" || fail "нет диагностики FIFO"
+  [ -p "$lock_file" ] || fail "заменён специальный файл блокировки"
+  rm -f -- "$lock_file"
+fi
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
   --listen 127.0.0.1:8765 --no-tls --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1

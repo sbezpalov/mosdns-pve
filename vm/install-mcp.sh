@@ -299,8 +299,18 @@ log "проверен бинарник: $(printf '%s' "$ver_out" | head -n 1)"
 need_cmd flock
 bin_dir=$(dirname -- "$MCP_BIN")
 (umask 022; mkdir -p -- "$bin_dir")
-exec 8>>"$MCP_BIN.install.flock"
+lock_file=$MCP_BIN.install.flock
+# Открытие FIFO на запись зависнет до вызова flock -n.
+if [ -L "$lock_file" ] || { [ -e "$lock_file" ] && [ ! -f "$lock_file" ]; }; then
+  die "нужен обычный файл блокировки: $lock_file"
+fi
+exec 8>>"$lock_file"
 flock -n 8 || die "не удалось получить блокировку установки mosdns-mcp"
+for dest in "$MCP_BIN" "$MCP_CONFD" "$MCP_INIT" "$MCP_LOGROTATE" "$MCP_GEN_CERT"; do
+  if [ -e "$dest" ] && [ ! -f "$dest" ]; then
+    die "ожидается обычный файл назначения: $dest"
+  fi
+done
 token_file=$MCP_ETC_DIR/token
 # Существующий conf.d может ссылаться на другой источник токена.
 if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ] && { [ -e "$token_file" ] || [ -L "$token_file" ]; }; then
