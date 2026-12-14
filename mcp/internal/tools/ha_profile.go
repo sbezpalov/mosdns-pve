@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
@@ -306,6 +307,14 @@ func profileFingerprint(p HAProfile) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+func writeProfileUpstream(b *strings.Builder, u store.Upstream) {
+	b.WriteString("        - tag: " + strconv.Quote(u.Tag) + "\n")
+	b.WriteString("          addr: " + strconv.Quote(u.Addr) + "\n")
+	if u.DialAddr != "" {
+		b.WriteString("          dial_addr: " + strconv.Quote(u.DialAddr) + "\n")
+	}
+}
+
 // ImportProfile синхронизирует общий профиль на текущий (ведомый) узел за одну атомарную транзакцию,
 // сохраняя собственные записи dns.home.arpa / dns.lan и config.yaml узла-получателя.
 func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, confirm, reload bool) (ChangeResult, error) {
@@ -533,11 +542,7 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 				}
 				b.WriteString("      upstreams:\n")
 				for _, u := range ups {
-					b.WriteString("        - tag: " + u.Tag + "\n")
-					b.WriteString("          addr: " + u.Addr + "\n")
-					if u.DialAddr != "" {
-						b.WriteString("          dial_addr: " + u.DialAddr + "\n")
-					}
+					writeProfileUpstream(&b, u)
 				}
 				return b.String()
 			}
@@ -591,11 +596,7 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 					}
 					fb.WriteString("      upstreams:\n")
 					for _, u := range ups {
-						fb.WriteString("        - tag: " + u.Tag + "\n")
-						fb.WriteString("          addr: " + u.Addr + "\n")
-						if u.DialAddr != "" {
-							fb.WriteString("          dial_addr: " + u.DialAddr + "\n")
-						}
+						writeProfileUpstream(&fb, u)
 						if enablePipeline {
 							fb.WriteString("          enable_pipeline: true\n")
 						}

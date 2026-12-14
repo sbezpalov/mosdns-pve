@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 const passPolicy = "plugins: [{tag: aaaa_policy, type: sequence, args: [{exec: return}]}]"
@@ -218,6 +219,53 @@ func TestProfileRequiresRequestedAAAATemplate(t *testing.T) {
 	}
 }
 
+func TestProfileUpstreamYAMLStrings(t *testing.T) {
+	p := testProfile()
+	p.Upstreams = []store.Upstream{
+		{Group: "local", Tag: "001", Addr: "192.0.2.1"},
+		{Group: "doh", Tag: "null", Addr: "https://dns.example/query:"},
+		{Group: "dot", Tag: "true", Addr: "tls://dns.example", DialAddr: "2001:db8::"},
+	}
+	result, err := explainFixture(t, profileFiles()).ImportProfile(t.Context(), p, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, up := range p.Upstreams {
+		filename, plugin, err := store.UpstreamFile(up.Group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Plugins []struct {
+				Tag  string
+				Args any
+			}
+		}
+		if err := yaml.Unmarshal([]byte(result.Preview[filename]), &doc); err != nil {
+			t.Errorf("%s: %v", filename, err)
+			continue
+		}
+		found := false
+		for _, item := range doc.Plugins {
+			if item.Tag == plugin {
+				args, _ := item.Args.(map[string]any)
+				upstreams, _ := args["upstreams"].([]any)
+				if len(upstreams) != 1 {
+					t.Fatalf("%s: expected one upstream", plugin)
+				}
+				server, _ := upstreams[0].(map[string]any)
+				if server["tag"] != up.Tag || server["addr"] != up.Addr || (up.DialAddr != "" && server["dial_addr"] != up.DialAddr) {
+					t.Errorf("changed YAML fields: %v", server)
+				}
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing plugin %s", plugin)
+		}
+	}
+}
+
 func TestProfileUsesValidatedUpstreams(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",
@@ -230,7 +278,7 @@ func TestProfileUsesValidatedUpstreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := result.Preview["conf.d/forward-local.yaml"]
-	if strings.Contains(doc, "dial_addr:") || !strings.Contains(doc, "tag: local_1\n") || !strings.Contains(doc, "addr: 192.0.2.1\n") {
+	if strings.Contains(doc, "dial_addr:") || !strings.Contains(doc, "tag: \"local_1\"\n") || !strings.Contains(doc, "addr: \"192.0.2.1\"\n") {
 		t.Errorf("noncanonical upstream: %q", doc)
 	}
 	p.Upstreams = append(p.Upstreams, store.Upstream{Group: "local", Tag: "LOCAL_1", Addr: "192.0.2.2"})
