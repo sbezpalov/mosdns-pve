@@ -112,24 +112,60 @@ jq -n --arg digest "sha256:$GOOD_SHA" --arg arch "$arch" '[{
   assets:[{name:("mosdns-mcp_0.2.1_linux_" + $arch + ".tar.gz"),
            browser_download_url:"https://example.invalid/mcp.tar.gz", digest:$digest}]
 }]' > "$WORK/releases.json"
-if MOCK_RELEASES="$WORK/releases.json" MOCK_ARCHIVE="$ARCHIVE" sh -c '
+install_release() {
+  MOCK_RELEASES="$WORK/releases.json" MOCK_ARCHIVE="$ARCHIVE" MOCK_SUMS="$WORK/SHA256SUMS" sh -c '
   curl() {
     while [ "$#" -gt 3 ]; do shift; done
     [ "$2" = -o ] || return 2
     case "$1" in
       https://api.github.com/*/releases\?*) cp "$MOCK_RELEASES" "$3" ;;
-      https://example.invalid/mcp.tar.gz) cp "$MOCK_ARCHIVE" "$3" ;;
+      https://example.invalid/mcp.tar.gz) touch "$MOCK_ARCHIVE.requested"; cp "$MOCK_ARCHIVE" "$3" ;;
+      https://example.invalid/sums) cp "$MOCK_SUMS" "$3" ;;
       *) return 2 ;;
     esac
   }
   installer=$1
   shift
   . "$installer"
-' sh "$ROOT/vm/install-mcp.sh" --no-start > "$WORK/latest.log" 2>&1; then
+' sh "$ROOT/vm/install-mcp.sh" --no-start
+}
+if install_release > "$WORK/latest.log" 2>&1; then
   fail "latest принял бинарник другой версии"
 fi
 grep -Fq 'v0.2.0 вместо v0.2.1' "$WORK/latest.log" || fail "latest не сверил версию с тегом"
 [ ! -e "$VM" ] && [ ! -e "$RC_LOG" ] || fail "публикация до сверки с тегом"
+
+asset=${ARCHIVE##*/}
+jq -n --arg asset "$asset" '[{
+  tag_name:"v0.2.0", draft:false, prerelease:false,
+  assets:[{name:$asset, browser_download_url:"https://example.invalid/mcp.tar.gz"},
+          {name:"SHA256SUMS", browser_download_url:"https://example.invalid/sums"}]
+}]' > "$WORK/releases.json"
+rm -f -- "$ARCHIVE.requested"
+for suffix in "  ./$asset" " *$asset" "  $asset" " *./$asset"; do
+  printf '%s  %s\n%s%s\n' "$GOOD_SHA" "$asset" "$BAD_SHA" "$suffix" > "$WORK/SHA256SUMS"
+  if install_release > "$WORK/sums.log" 2>&1; then
+    fail "приняты разные суммы одного архива"
+  fi
+  grep -Fq 'SHA256SUMS' "$WORK/sums.log" || fail "нет диагностики неоднозначной суммы"
+  [ ! -e "$ARCHIVE.requested" ] && [ ! -e "$VM" ] || fail "загрузка до проверки SHA256SUMS"
+done
+for line in "$GOOD_SHA  other.tar.gz" "$GOOD_SHA  $asset extra" "bad  $asset"; do
+  printf '%s\n' "$line" > "$WORK/SHA256SUMS"
+  if install_release > "$WORK/sums.log" 2>&1; then fail "принята неверная запись SHA256SUMS"; fi
+  [ ! -e "$ARCHIVE.requested" ] && [ ! -e "$VM" ] || fail "загрузка без проверяемой суммы"
+done
+cp "$WORK/releases.json" "$WORK/unique.json"
+jq '.[0].assets += [.[0].assets[1]]' "$WORK/unique.json" > "$WORK/releases.json"
+printf '%s  %s\n' "$GOOD_SHA" "$asset" > "$WORK/SHA256SUMS"
+if install_release > "$WORK/sums.log" 2>&1; then fail "приняты два файла SHA256SUMS"; fi
+grep -Fq 'однозначно определить SHA256SUMS' "$WORK/sums.log" || fail "нет диагностики дубликата SHA256SUMS"
+cp "$WORK/unique.json" "$WORK/releases.json"
+printf '%s  other.tar.gz\n%s  %s\n' "$BAD_SHA" "$GOOD_SHA" "$asset" > "$WORK/SHA256SUMS"
+if TEST_MCP_VERSION='mosdns-mcp 0.1.9' install_release > "$WORK/sums.log" 2>&1; then
+  fail "установка другой версии через SHA256SUMS"
+fi
+grep -Fq 'v0.1.9 вместо v0.2.0' "$WORK/sums.log" || fail "не найдена единственная сумма архива"
 
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 0.0.0.0/0 > "$WORK/badacl.log" 2>&1; then
   fail "принят открытый ACL 0.0.0.0/0"

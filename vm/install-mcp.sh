@@ -129,10 +129,11 @@ print(",".join(normalized))
 PY
 ) || die "некорректные параметры --listen или --acl"
 
-if [ -n "$sha256_want" ]; then
-  printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' || die "ожидается SHA-256 из 64 шестнадцатеричных цифр"
-  sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
-fi
+validate_checksum() {
+  case "$1" in *[!0-9a-fA-F]*) die "некорректный символ в SHA-256" ;; esac
+  [ "${#1}" -eq 64 ] || die "ожидается SHA-256 из 64 шестнадцатеричных цифр"
+}
+[ -z "$sha256_want" ] || validate_checksum "$sha256_want"
 
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
@@ -213,32 +214,45 @@ else
 
   if [ -z "$sha256_want" ] && [ -n "$digest" ]; then
     case "$digest" in
-      sha256:*) sha256_want=${digest#sha256:} ;;
+      sha256:*) sha256_want=${digest#sha256:}; [ -n "$sha256_want" ] || die "пустой digest SHA-256" ;;
       *) die "неподдерживаемый тип digest: $digest" ;;
     esac
   fi
   if [ -z "$sha256_want" ]; then
-    sums_url=$(jq -r '[.assets[] | select(.name == "SHA256SUMS")][0].browser_download_url // empty' "$rel_json")
+    sums_url=$(jq -r '[.assets[] | select(.name == "SHA256SUMS")] |
+      if length > 1 then error("duplicate SHA256SUMS") else .[0].browser_download_url // empty end' "$rel_json") \
+      || die "не удалось однозначно определить SHA256SUMS"
     if [ -n "$sums_url" ]; then
       case "$sums_url" in https://*) ;; *) die "SHA256SUMS не HTTPS" ;; esac
       download 60 "$sums_url" "$work/SHA256SUMS" || die "не удалось скачать SHA256SUMS"
-      sha256_want=$(awk -v a="$asset" '$2 == a || $2 == ("*" a) || $2 == ("./" a) { print $1; exit }' "$work/SHA256SUMS")
+      sha256_want=$(awk -v a="$asset" '
+        { sub(/\r$/, ""); name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name) }
+        name == a {
+          if (seen++ || NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/) exit 1
+          print $1
+        }
+      ' "$work/SHA256SUMS") || die "повторная или некорректная запись $asset в SHA256SUMS"
     fi
   fi
   tar_path=$work/$asset
-  download 300 "$url" "$tar_path" || die "не удалось скачать $url"
 fi
 
 if [ -n "$sha256_want" ]; then
-  printf '%s\n' "$sha256_want" | grep -Eq '^[0-9a-fA-F]{64}$' || die "ожидается SHA-256 из 64 hex символов"
+  validate_checksum "$sha256_want"
   sha256_want=$(printf '%s' "$sha256_want" | tr '[:upper:]' '[:lower:]')
+elif [ "${REQUIRE_SHA256:-1}" = 1 ]; then
+  die "SHA-256 не задан и отсутствует в релизе; укажите --sha256 или MOSDNS_MCP_SHA256"
+fi
+
+if [ -z "$archive" ]; then
+  download 300 "$url" "$tar_path" || die "не удалось скачать $url"
+fi
+if [ -n "$sha256_want" ]; then
   have=$(sha256sum "$tar_path")
   have=${have%% *}
   have=$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')
   [ "$have" = "$sha256_want" ] || die "SHA-256 не совпадает: ожидалось $sha256_want, получено $have"
   log "SHA-256 архива mosdns-mcp совпадает ($have)"
-elif [ "${REQUIRE_SHA256:-1}" = 1 ]; then
-  die "SHA-256 не задан и отсутствует в релизе; укажите --sha256 или MOSDNS_MCP_SHA256"
 else
   log "ПРЕДУПРЕЖДЕНИЕ: установка mosdns-mcp без проверки SHA-256"
 fi
