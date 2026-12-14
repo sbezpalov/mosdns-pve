@@ -4,6 +4,7 @@ package validate
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -145,8 +146,18 @@ func UpstreamAddr(group, raw string) (string, error) {
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 			return "", fmt.Errorf("для DoH нужен адрес https://хост/путь, получено %q", raw)
 		}
-		if strings.ContainsAny(addr, "\r\n\t ") {
+		if strings.ContainsAny(addr, "\r\n\t ") || strings.HasSuffix(u.Host, ":") {
 			return "", fmt.Errorf("недопустимый адрес DoH %q", raw)
+		}
+		host := u.Hostname()
+		if strings.HasPrefix(u.Host, "[") {
+			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
+				return "", fmt.Errorf("недопустимый IPv6 хост DoH %q", host)
+			}
+		} else if strings.ContainsAny(host, "[]:") || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+			return "", fmt.Errorf("недопустимый хост DoH %q", host)
+		} else if strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == "" && net.ParseIP(host) == nil {
+			return "", fmt.Errorf("недопустимый IPv4 хост DoH %q", host)
 		}
 		if p := u.Port(); p != "" {
 			if _, err := parsePort(p); err != nil {

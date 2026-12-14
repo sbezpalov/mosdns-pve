@@ -102,3 +102,17 @@ func TestUpstreamAndListen(t *testing.T) {
 		t.Fatal("LoopbackHostPort ошибся")
 	}
 }
+
+func TestDoHAuthority(t *testing.T) {
+	for _, host := range []string{"dns.example:", "[::1]:", "2001:db8::1", "[dns.example]", "[192.0.2.1]", "dns..example", "999.999.999.999"} {
+		if _, err := UpstreamAddr("doh", "https://"+host+"/dns-query"); err == nil {
+			t.Errorf("принят некорректный адрес DoH %q", host)
+		}
+	}
+	for _, host := range []string{"dns.example", "dns.example.:443", "[2001:db8::1]:8443", "192.0.2.1", "пример.рф"} {
+		addr := "https://" + host + "/dns-query"
+		if got, err := UpstreamAddr("doh", addr); err != nil || got != addr {
+			t.Errorf("UpstreamAddr(%q) = %q, %v", addr, got, err)
+		}
+	}
+}

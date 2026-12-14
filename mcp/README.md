@@ -72,6 +72,11 @@ MCP подтверждает изменение после сохранения 
 | Серверы | В каждой группе теги уникальны без учёта регистра и пробелов по краям. Пустой `dial_addr` опускается. Если профиль задаёт только DoH или только DoT, серверы второй группы берутся из `conf.d/forward-foreign.yaml`. Ошибка чтения или разбора существующего файла прерывает импорт. |
 | AAAA | Экспорт распознаёт штатные последовательности `block` и `pass` в `conf.d/aaaa-policy.yaml`. Импорт и `mosdns_set_policy` проверяют, что содержимое `conf.d/aaaa-policy.block.yaml` или `conf.d/aaaa-policy.pass.yaml` соответствует запрошенному режиму. |
 
+Для `mosdns_set_upstream` и импорта профиля адрес DoH задаётся как URL
+с HTTPS. IPv6 указывайте в квадратных скобках. Допустимы, например,
+`https://dns.example/dns-query` и `https://[2001:db8::1]:8443/dns-query`.
+После двоеточия обязателен порт от 1 до 65535.
+
 ## Что есть у API mosdns v5.3.4
 
 Сверено с тегом `v5.3.4` репозитория IrineSistiana/mosdns (`coremain/mosdns.go`, `plugin/executable/cache/cache.go`, `plugin/executable/forward/utils.go`):
