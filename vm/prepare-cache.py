@@ -107,6 +107,37 @@ def exec_reference(rule):
     return "", ""
 
 
+def upstream_marks(plugins, sequences, calls, cached):
+    # A mark set before a sequence call survives entry into a fallback branch.
+    # Only inspect the caller prefix leading to the cache. Filters applied to
+    # the returned answer do not affect the cached value.
+    callers = {}
+    for tag, edges in calls.items():
+        for index, (_, target) in enumerate(edges):
+            if target:
+                callers.setdefault(target, []).append((tag, index))
+    for tag, plugin in plugins.items():
+        if plugin["type"] == "fallback":
+            args = plugin["args"]
+            for branch in ("primary", "secondary"):
+                callers.setdefault(args[branch], []).append((tag, 0))
+    pending = list(cached)
+    visited = set()
+    prefixes = {}
+    while pending:
+        target = pending.pop()
+        if target in visited:
+            continue
+        visited.add(target)
+        for tag, end in callers.get(target, ()):
+            pending.append(tag)
+            prefixes[tag] = max(prefixes.get(tag, 0), end)
+    for tag, end in prefixes.items():
+        for rule in sequences.get(tag, ())[:end]:
+            if rule.get("exec", "").split(None, 1)[:1] == ["mark"]:
+                yield rule
+
+
 def routing_files(config_dir, plugins, preserve_auto_lists=False):
     dump = (config_dir / CACHE_DUMP).resolve()
     caches = {
@@ -126,11 +157,26 @@ def routing_files(config_dir, plugins, preserve_auto_lists=False):
                 goto_callers.setdefault(target, set()).add(caller)
     visited = set()
     files = set()
+    rules = list(upstream_marks(plugins, sequences, calls, pending))
     # The cache wraps the rest of its sequence. Follow the branches that can
     # produce its response. A jump can return into the caller while a cache
     # fill is still running; a goto chain transfers execution into the cached
     # sequence after evaluating earlier matchers or marks.
-    while pending:
+    while pending or rules:
+        if rules:
+            for match in strings(rules.pop().get("matches")):
+                parts = match.strip().removeprefix("!").lstrip().split(None, 1)
+                if not parts:
+                    continue
+                matcher = parts[0]
+                value = parts[1] if len(parts) > 1 else ""
+                if matcher.startswith("$"):
+                    pending.append(matcher[1:])
+                elif matcher in FILE_MATCHERS:
+                    words = value.split()
+                    pending.extend(word[1:] for word in words if word.startswith("$"))
+                    files.update(word[1:] for word in words if word.startswith("&"))
+            continue
         tag = pending.pop()
         if tag in visited or tag not in plugins:
             continue
@@ -142,19 +188,7 @@ def routing_files(config_dir, plugins, preserve_auto_lists=False):
             pending.extend(target for _, target in calls[tag] if target)
             pending.extend(jump_callers.get(tag, ()))
             pending.extend(goto_callers.get(tag, ()))
-            for rule in sequences[tag]:
-                for match in strings(rule.get("matches")):
-                    parts = match.strip().removeprefix("!").lstrip().split(None, 1)
-                    if not parts:
-                        continue
-                    matcher = parts[0]
-                    value = parts[1] if len(parts) > 1 else ""
-                    if matcher.startswith("$"):
-                        pending.append(matcher[1:])
-                    elif matcher in FILE_MATCHERS:
-                        words = value.split()
-                        pending.extend(word[1:] for word in words if word.startswith("$"))
-                        files.update(word[1:] for word in words if word.startswith("&"))
+            rules.extend(sequences[tag])
         elif kind == "fallback":
             pending.extend((args["primary"], args["secondary"]))
         elif kind in {"domain_set", "ip_set", "hosts", "arbitrary"}:

@@ -693,6 +693,14 @@ class RoutingTest(unittest.TestCase):
             "      - exec: $seq_goto_entry\n",
         )
 
+        call_config = goto_config.replace("goto seq_public_resolve", "$seq_public_resolve").replace(
+            "goto-domains.txt", "call-domains.txt",
+        )
+        fallback_config = default.replace(
+            "      - exec: $seq_public_resolve\n",
+            "      - matches: qname &before-fallback.txt\n        exec: mark 1\n"
+            "      - exec: $seq_public_resolve\n",
+        )
         for config, relative, name, rule, before, after in (
             (custom_domains, "local domains.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
@@ -701,6 +709,10 @@ class RoutingTest(unittest.TestCase):
             (jump_config, "jump-domains.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
             (goto_config, "goto-domains.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+            (call_config, "call-domains.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+            (fallback_config, "before-fallback.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
         ):
             with self.subTest(file=relative), self.restart_fixture() as tree:

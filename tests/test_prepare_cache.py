@@ -18,6 +18,22 @@ SPEC.loader.exec_module(MOD)
 
 
 class PrepareCacheTests(unittest.TestCase):
+    def test_parent_marks_only_track_inputs_before_cache_call(self):
+        with tempfile.TemporaryDirectory() as td:
+            plugins = {
+                "entry": {"type": "sequence", "args": [
+                    {"matches": "qname $routes", "exec": "mark 1"},
+                    {"exec": "$select"},
+                    {"matches": "qname &later.txt", "exec": "mark 2"},
+                ]},
+                "routes": {"type": "domain_set", "args": {"files": ["routes.txt"]}},
+                "select": {"type": "fallback", "args": {"primary": "direct", "secondary": "cached"}},
+                "direct": {"type": "sequence", "args": [{"exec": "accept"}]},
+                "cached": {"type": "sequence", "args": [{"exec": "$cache"}]},
+                "cache": {"type": "cache", "args": {"dump_file": str(MOD.CACHE_DUMP)}},
+            }
+            self.assertEqual(MOD.routing_files(Path(td), plugins), ["routes.txt"])
+
     def test_special_profile_does_not_block_startup_or_preserve_auto_lists(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
