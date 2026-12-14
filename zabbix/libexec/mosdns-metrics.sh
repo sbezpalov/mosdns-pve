@@ -386,20 +386,25 @@ def targets(directory, binary):
         plugins = json.loads(out.read_bytes())["plugins"]
     group = next(p for p in plugins if p.get("tag") == "forward_doh")
     for up in group["args"]["upstreams"]:
-        url = urlsplit(up["addr"])
-        if url.scheme != "https":
-            continue
-        dial = up.get("dial_addr") or url.hostname
         try:
-            ip = ipaddress.ip_address(dial)
-            port = url.port or 443
-        except ValueError:
-            try:
-                parsed = urlsplit("//" + dial)
-                ip = ipaddress.ip_address(parsed.hostname)
-                port = parsed.port or url.port or 443
-            except ValueError:
+            url = urlsplit(up["addr"])
+            if url.scheme != "https" or not url.hostname or url.netloc.endswith(":") or url.port == 0:
                 continue
+            port = url.port if url.port is not None else 443
+            dial = up.get("dial_addr") or url.hostname
+            try:
+                ip = ipaddress.ip_address(dial)
+            except ValueError:
+                parsed = urlsplit("//" + dial)
+                if parsed.username is not None or parsed.path or parsed.query or parsed.fragment or dial.endswith(":"):
+                    continue
+                ip = ipaddress.ip_address(parsed.hostname)
+                if parsed.port is not None:
+                    port = parsed.port
+        except ValueError:
+            continue
+        if port == 0:
+            continue
         yield bytes([1 if ip.version == 4 else 4]) + ip.packed + port.to_bytes(2, "big")
 
 

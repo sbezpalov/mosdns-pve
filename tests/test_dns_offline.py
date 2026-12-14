@@ -414,6 +414,16 @@ class RoutingTest(unittest.TestCase):
             check(3)
             policy.write_text(f"DNS_PROXY_MODE=proxy-fallback\nDNS_PROXY_ADDR=127.0.0.1:{port}\n",
                               encoding="ascii")
+            # Malformed endpoints must not silently turn into a valid HTTPS target.
+            original = route.read_text(encoding="ascii")
+            for addr, dial in (("first.invalid", "192.0.2.1:0"), ("first.invalid:0", "192.0.2.1"),
+                               ("first.invalid:", "192.0.2.1"), ("first.invalid", "192.0.2.1:"),
+                               ("first.invalid", "192.0.2.1/path")):
+                upstream = {"addr": f"https://{addr}/dns-query", "dial_addr": dial}
+                plugin = {"tag": "forward_doh", "type": "forward", "args": {"upstreams": [upstream]}}
+                route.write_text(json.dumps({"plugins": [plugin]}), encoding="ascii")
+                check(3)
+            route.write_text(original, encoding="ascii")
             check(0)
             listener.listen()
             listener.settimeout(6)
