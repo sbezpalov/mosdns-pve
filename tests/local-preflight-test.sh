@@ -102,6 +102,34 @@ SH
   done
 )
 bash -eu -s "$work" <<'SH'
+WORK=$1
+source <(sed -n '/^say() /p; /^expect() /,/^}/p; /^check_query_log() /,/^}/p' "$WORK/tests/local-test.sh")
+sleep() { :; }
+q() {
+  [ "$*" = '+short wb.home.arpa A' ] || return 2
+  printf '%s\n' "$ip"
+  return "$result"
+}
+check() {
+  local PASS=0 FAIL=0 result=$2 ip=$3
+  check_query_log "$1" > "$WORK/query.log" 2>&1
+  (( PASS == $4 && FAIL == 1 - $4 ))
+}
+ip=10.10.10.2
+check off 0 "$ip" 0
+: > "$WORK/mosdns.log"
+check off 0 "$ip" 1
+check off 9 "$ip" 0
+check off 0 '' 0
+check on 0 "$ip" 0
+echo '"qname": "wbXhome.arpa."' > "$WORK/mosdns.log"
+check on 0 "$ip" 0
+check off 0 "$ip" 0
+echo '"qname": "wb.home.arpa."' > "$WORK/mosdns.log"
+check on 0 "$ip" 1
+check on 9 "$ip" 0
+SH
+bash -eu -s "$work" <<'SH'
 source <(sed -n '/^say() /p; /^expect() /,/^}/p; /^check_absence() /,/^}/p' "$1/tests/local-test.sh")
 q() {
   [ "$5" = +answer ] || return 2

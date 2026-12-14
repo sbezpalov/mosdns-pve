@@ -7,6 +7,7 @@
 # Требуется: bash, curl, jq, python3 (для tests/dig-shim.py, если нет dig, нужен dnspython).
 # Исходящий UDP/53 не нужен: «локальный резолвер» в тесте работает по DoH (tests/forward-local.test.yaml).
 set -uo pipefail
+unset MOSDNS_QUERY_LOG
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 PORT=${PORT:-15353}
@@ -263,16 +264,28 @@ fi
 expect "PTR частной сети вне ptr-nets при мёртвом резолвере -> ответ получен" '^(NXDOMAIN|SERVFAIL|NOERROR)$' "$(status -x 192.168.1.1)"
 stop
 
+check_query_log() {
+  local answer pattern='"qname":' rc=0 expected=1
+  if ! answer=$(q +short wb.home.arpa A) || [ "$answer" != 10.10.10.2 ]; then
+    FAIL=$((FAIL + 1))
+    say "  FAIL querylog $1: нет ожидаемого ответа wb.home.arpa"
+    return
+  fi
+  if [ "$1" = on ]; then
+    pattern='"qname": "wb.home.arpa."'
+    expected=0
+  fi
+  sleep 1
+  grep -F "$pattern" "$WORK/mosdns.log" >/dev/null || rc=$?
+  expect "querylog $1 (код grep)" "^$expected$" "$rc"
+}
+
 say "== журнал запросов (env MOSDNS_QUERY_LOG)"
 MOSDNS_QUERY_LOG=1 start || { say "mosdns не стартовал (querylog)"; exit 1; }
-q +short example.com A >/dev/null
-sleep 1
-expect "query_summary пишет запросы при MOSDNS_QUERY_LOG=1" 'example\.com' "$(grep -m1 '"qname": "example.com."' "$WORK/mosdns.log" || true)"
+check_query_log on
 stop
 start || { say "mosdns не стартовал (без querylog)"; exit 1; }
-q +short example.org A >/dev/null
-sleep 1
-expect "без переменной журнал запросов пуст" '^$' "$(grep -m1 '"qname": "example.org."' "$WORK/mosdns.log" || true)"
+check_query_log off
 stop
 
 say "== ACL: клиент вне lan-clients.txt получает REFUSED"
