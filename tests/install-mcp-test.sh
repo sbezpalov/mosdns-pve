@@ -166,6 +166,24 @@ if command -v timeout >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1; then
   [ -p "$lock_file" ] || fail "заменён специальный файл блокировки"
   rm -f -- "$lock_file"
 fi
+# Проверяем отказ атомарной замены после записи временного файла.
+for target in "$MOSDNS_MCP_INIT" "$MOSDNS_MCP_ETC_DIR/token" "$MOSDNS_MCP_CONFD"; do
+  status=0
+  FAIL_DEST="$target" sh -c '
+    mv() {
+      if [ "$3" = "$FAIL_DEST" ]; then return 73; fi
+      command mv "$@"
+    }
+    installer=$1
+    shift
+    . "$installer"
+  ' sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start \
+    > "$WORK/rename.log" 2>&1 || status=$?
+  [ "$status" -eq 73 ] || fail "не смоделирован отказ переименования ($status)"
+  [ ! -e "$target" ] && [ ! -e "$MOSDNS_MCP_BIN" ] || fail "замена после отказа mv"
+  [ -z "$(find "$VM" \( -name '.token.*' -o -name '.mosdns-mcp*' \) -print)" ] || fail "после отказа mv остался временный файл"
+done
+rm -f -- "$MOSDNS_MCP_ETC_DIR/token"
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
 sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
   --listen 127.0.0.1:8765 --no-tls --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1

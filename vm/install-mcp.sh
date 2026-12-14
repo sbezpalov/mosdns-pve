@@ -136,6 +136,9 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
 stage_bin=
+im_tmp=
+token_tmp=
+conf_tmp=
 backup_dir=
 backup_bin=
 rollback_pending=0
@@ -155,7 +158,9 @@ cleanup() {
     fi
     backup_bin=
   fi
-  if [ -n "$stage_bin" ]; then rm -f -- "$stage_bin"; fi
+  for tmp in "$im_tmp" "$token_tmp" "$conf_tmp" "$stage_bin"; do
+    if [ -n "$tmp" ]; then rm -f -- "$tmp"; fi
+  done
   if [ -n "$backup_bin" ]; then rm -f -- "$backup_bin"; fi
   if [ -n "$backup_dir" ]; then rmdir -- "$backup_dir"; fi
   rm -rf -- "$work"
@@ -346,7 +351,8 @@ install_missing() {
   if [ ! -e "$im_dst" ] && [ ! -L "$im_dst" ]; then
     (umask 022; mkdir -p -- "$(dirname -- "$im_dst")")
     im_tmp=$(mktemp "$(dirname -- "$im_dst")/.mosdns-mcp-f.XXXXXX")
-    cp -f "$im_src" "$im_tmp" && chmod "$im_mode" "$im_tmp" && mv -fT "$im_tmp" "$im_dst"
+    cp -f "$im_src" "$im_tmp" && chmod "$im_mode" "$im_tmp" && mv -fT "$im_tmp" "$im_dst" || return $?
+    im_tmp=
   fi
 }
 
@@ -359,6 +365,7 @@ if [ ! -e "$token_file" ] && [ ! -L "$token_file" ]; then
   python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(32) + "\n")' > "$token_tmp"
   chmod 0600 "$token_tmp"
   mv -fT "$token_tmp" "$token_file"
+  token_tmp=
   log "сгенерирован локальный токен $token_file (режим 0600)"
 fi
 
@@ -462,6 +469,7 @@ if [ ! -e "$MCP_CONFD" ] && [ ! -L "$MCP_CONFD" ]; then
   } > "$conf_tmp"
   chmod 0600 "$conf_tmp"
   mv -fT "$conf_tmp" "$MCP_CONFD"
+  conf_tmp=
   log "создана конфигурация $MCP_CONFD (существующие настройки сохраняются)"
 fi
 
