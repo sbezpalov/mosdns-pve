@@ -360,6 +360,16 @@ assert d["threat_domains"] == {"present": 1, "enabled": 1, "rules": 3, "age_sec"
 assert d["threat_ips"] == {"present": 1, "enabled": 1, "rules": 1, "age_sec": 200000}, d["threat_ips"]
 PY
 
+# При сдвиге часов отметка из будущего не означает только что обновлённый список.
+lists_clock=$(MOSDNS_DIR="$lists_etc" MOSDNS_NOW="$((now_epoch - 300000))" "$SCRIPT" lists)
+python3 - "$lists_clock" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])["lists"]
+assert d["threat_domains"]["age_sec"] == 0, d
+assert d["threat_ips"]["age_sec"] is None, d
+assert d["ru_domains"]["age_sec"] is None, d
+PY
+
 # Флаги обновлятора учитывают вычисленную конфигурацию даже без доступа к ней.
 cat > "$lists_etc/update-lists.conf" <<'CONF'
 THREAT_DOMAIN_URLS="https://fixture.invalid/domains"

@@ -250,7 +250,7 @@ emit_list_json() {
     fi
     if mtime=$(file_mtime "$age_path") || { [ "$age_path" != "$path" ] && mtime=$(file_mtime "$path"); }; then
       age=$((now - mtime))
-      [ "$age" -ge 0 ] || age=0
+      [ "$age" -ge 0 ] || age=null
     else
       age=null
     fi

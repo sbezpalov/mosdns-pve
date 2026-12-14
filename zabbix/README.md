@@ -149,7 +149,7 @@ doas rc-service zabbix-agent2 start
 
 В `mosdns.mcp` признак установки требует обычного исполняемого файла, а признак автозапуска — файла в runlevel OpenRC или ссылки на него. Каталоги по этим путям не учитываются.
 
-Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
+Мониторинг в шаблоне `Mosdns PVE by Zabbix agent 2` задаёт `timeout: 10s` на элементах UserParameter (`mosdns.metrics`, `mosdns.api.up`, `mosdns.lists`, `mosdns.metrics.lld`) поверх `Timeout=8` в `mosdns.conf` и `TIMEOUT=5` в скрипте. Целочисленные счётчики Prometheus используют шаг препроцессинга `MULTIPLIER: 1` после `PROMETHEUS_PATTERN`, чтобы научная запись (`1e+06` от Go `expfmt`) корректно приводилась к `UNSIGNED`. При невозможности прочитать время изменения списка (`stat -c %Y` / `stat -f %m`) или при отметке времени из будущего скрипт отдаёт `"age_sec":null` без вывода в `stderr`.
 
 Команда `mosdns-upgrade --with-zabbix` устанавливает отсутствующий `/etc/zabbix/zabbix_agent2.d/mosdns.conf` (режим `0644`, существующий конфиг не перезаписывается).
 
