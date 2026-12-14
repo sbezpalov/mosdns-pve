@@ -41,7 +41,7 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_set_upstream` | добавить, заменить или удалить адрес в группе `local`, `router`, `doh`, `dot` или `ad` |
 | `mosdns_list_rules` | домены списка `allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru` (и read-only `threat_*`) |
 | `mosdns_set_rule` | добавить или удалить домен в одном из редактируемых списков (`allow`, `extra_allow`, `force_block`, `extra_block`, `extra_ru`) |
-| `mosdns_explain` | трассировка решения для домена или IP без включения `querylog` |
+| `mosdns_explain` | трассировка решения для домена или IP без включения `querylog`. При пересечении правил hosts учитывается приоритет точного имени и самого длинного суффикса. При неоднозначном выборе шаблона возвращается ошибка. |
 | `mosdns_flush_cache` | сброс `cache_main` и `cache_servfail` по loopback API при `confirm=true`. Ожидается HTTP 200, только для `cache_servfail` допускается также 404. |
 | `mosdns_rollback` | откат конфигурации к снимку `last-good.v1` или `previous` (`dry_run` / `confirm`) |
 | `mosdns_recover` | завершение прерванного отката через `mosdns-ctl recover` при `confirm=true` |

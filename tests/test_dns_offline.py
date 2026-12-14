@@ -337,6 +337,18 @@ class RoutingTest(unittest.TestCase):
         self.assertIsNotNone(counter)
         return int(counter[1])
 
+    def test_hosts_priority(self):
+        with self.restart_fixture() as tree:
+            shutil.copyfile(ROOT / "tests/fixtures/hosts-priority.txt", tree / "hosts-override.txt")
+            with router(self.binary, tree) as (port, _):
+                self.assertEqual(query(port, "host.sub.demo.test"), (0, []))
+                self.assertEqual(query(port, "host.sub.demo.test", 28),
+                                 (0, [socket.inet_pton(socket.AF_INET6, "2001:db8::7")]))
+                self.assertEqual(query(port, "child.host.sub.demo.test"), (0, ["192.0.2.8"]))
+                self.assertEqual(query(port, "rx.sub.demo.test"), (0, ["192.0.2.5"]))
+                self.assertEqual(query(port, "rx.demo.example"), (0, ["192.0.2.2"]))
+                self.assertEqual(query(port, "ambiguous.demo.test"), (0, ["192.0.2.3"]))
+
     def test_local_zone_and_acl(self):
         self.assertEqual(query(self.port, "wb.home.arpa"), (0, ["10.10.10.2"]))
         self.assertEqual(query(self.port, "wb.home.arpa", tcp=True), (0, ["10.10.10.2"]))

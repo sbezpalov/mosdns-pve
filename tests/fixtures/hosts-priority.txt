@@ -1,0 +1,10 @@
+keyword:demo 192.0.2.1
+regexp:^rx 192.0.2.2
+domain:demo.test 192.0.2.3
+domain:sub.demo.test 192.0.2.4
+domain:sub.demo.test 192.0.2.5
+full:host.sub.demo.test 192.0.2.6
+host.sub.demo.test 2001:db8::7
+domain:host.sub.demo.test 192.0.2.8
+keyword:ambiguous 192.0.2.9
+regexp:^rxambiguous 192.0.2.10

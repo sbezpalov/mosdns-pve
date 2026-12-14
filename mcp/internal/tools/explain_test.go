@@ -86,6 +86,45 @@ alias.home.arpa. 300 IN CNAME text.home.arpa. ; comment
 	}
 }
 
+func TestExplainHostsPriority(t *testing.T) {
+	data, err := os.ReadFile("../../../tests/fixtures/hosts-priority.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := explainFixture(t, map[string]string{
+		"hosts-override.txt":       string(data),
+		"local-zones.txt":          "home.arpa\n",
+		"hosts-home.txt":           "wb.home.arpa 192.0.2.12\n",
+		"generated/hosts-node.txt": "wb.home.arpa 192.0.2.11\n",
+	})
+	for _, tc := range []struct {
+		name, kind string
+		line       int
+		answer     string
+	}{
+		{"host.sub.demo.test", "A", 7, ""},
+		{"host.sub.demo.test", "AAAA", 7, "2001:db8::7"},
+		{"child.host.sub.demo.test", "A", 8, "192.0.2.8"},
+		{"rx.sub.demo.test", "A", 5, "192.0.2.5"},
+		{"rx.demo.example", "A", 2, "192.0.2.2"},
+		{"ambiguous.demo.test", "A", 3, "192.0.2.3"},
+		{"wb.home.arpa", "A", 1, "192.0.2.11"},
+	} {
+		got, err := s.Explain(t.Context(), tc.name, tc.kind, "")
+		if err != nil || got.Matched == nil || got.Matched.Line != tc.line || strings.Join(got.Matched.Answers, ",") != tc.answer {
+			t.Errorf("%s %s: %+v, %v", tc.name, tc.kind, got.Matched, err)
+		}
+	}
+	for _, name := range []string{"ambiguous.demo.example", "rxambiguous.example"} {
+		if _, err := s.Explain(t.Context(), name, "A", ""); err == nil || !strings.Contains(err.Error(), "неоднознач") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got, err := s.Explain(t.Context(), name, "HTTPS", ""); err != nil || got.Verdict != "ROUTE_FOREIGN" {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}
+
 func TestExplainSplitHorizonMissingFamily(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-override.txt": "v4.example 192.0.2.1\nv6.example 2001:db8::1\n",

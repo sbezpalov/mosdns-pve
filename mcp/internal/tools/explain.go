@@ -128,8 +128,12 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 			view.Matched = &arbMatch
 			return view, nil
 		}
-		if hostMatch, ok := s.findHostMatch([]string{"generated/hosts-node.txt", "hosts-home.txt"}, qname, qt); ok {
-			view.Matched = &hostMatch
+		hostMatch, err := s.findHostMatch([]string{"hosts-home.txt", "generated/hosts-node.txt"}, qname, qt)
+		if err != nil {
+			return ExplainView{}, err
+		}
+		if hostMatch != nil {
+			view.Matched = hostMatch
 			if len(hostMatch.Answers) > 0 {
 				view.Verdict = "LOCAL_HOST"
 				view.Route = "hosts_local"
@@ -167,15 +171,21 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 	}
 
 	// 3. Split-Horizon (если подключён hosts-override.txt).
-	if ovrMatch, ok := s.findHostMatch([]string{"hosts-override.txt"}, qname, qt); ok && (qt == "A" || qt == "AAAA") {
-		view.Verdict = "SPLIT_HORIZON"
-		view.Route = "hosts_override"
-		view.RCode = "NOERROR"
-		view.Matched = &ovrMatch
-		if len(ovrMatch.Answers) == 0 {
-			view.Notes = append(view.Notes, fmt.Sprintf("В hosts-override.txt нет адреса типа %s. Ответ пустой (NODATA).", qt))
+	if qt == "A" || qt == "AAAA" {
+		ovrMatch, err := s.findHostMatch([]string{"hosts-override.txt"}, qname, qt)
+		if err != nil {
+			return ExplainView{}, err
 		}
-		return view, nil
+		if ovrMatch != nil {
+			view.Verdict = "SPLIT_HORIZON"
+			view.Route = "hosts_override"
+			view.RCode = "NOERROR"
+			view.Matched = ovrMatch
+			if len(ovrMatch.Answers) == 0 {
+				view.Notes = append(view.Notes, fmt.Sprintf("В hosts-override.txt нет адреса типа %s. Ответ пустой (NODATA).", qt))
+			}
+			return view, nil
+		}
 	}
 
 	// 4. Зоны Active Directory (до политики AAAA и списков блокировки).
@@ -411,9 +421,10 @@ func (s *Service) findIPMatch(rels []string, ip netip.Addr) (ExplainMatch, bool)
 	return ExplainMatch{}, false
 }
 
-func (s *Service) findHostMatch(rels []string, qname, qtype string) (ExplainMatch, bool) {
-	var found ExplainMatch
-	var matched bool
+func (s *Service) findHostMatch(rels []string, qname, qtype string) (*ExplainMatch, error) {
+	var found *ExplainMatch
+	var priority, specificity int
+	var ambiguous bool
 	for _, rel := range rels {
 		scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
 			fields := strings.Fields(cleaned)
@@ -427,6 +438,27 @@ func (s *Service) findHostMatch(rels []string, qname, qtype string) (ExplainMatc
 			if !matchExplainDomainRule(qname, rule) {
 				return true
 			}
+			prefix, expr, _ := strings.Cut(rule, ":")
+			rank, length := 0, 0
+			switch strings.ToLower(prefix) {
+			case "full":
+				rank = 4
+			case "domain":
+				rank, length = 3, len(normalizeExplainName(expr))
+			case "regexp":
+				rank = 2
+			case "keyword":
+				rank = 1
+			}
+			if rank < priority || (rank == priority && length < specificity) {
+				return true
+			}
+			if rank > priority || length > specificity {
+				ambiguous = false
+			} else if rank <= 2 && found.Rule != fields[0] {
+				ambiguous = true
+			}
+			priority, specificity = rank, length
 			var answers []string
 			for _, tok := range fields[1:] {
 				addr, err := netip.ParseAddr(tok)
@@ -445,15 +477,14 @@ func (s *Service) findHostMatch(rels []string, qname, qtype string) (ExplainMatc
 					}
 				}
 			}
-			found = ExplainMatch{File: rel, Line: lineno, Rule: fields[0], Answers: answers}
-			matched = true
-			return false
+			found = &ExplainMatch{File: rel, Line: lineno, Rule: fields[0], Answers: answers}
+			return true
 		})
-		if matched {
-			return found, true
-		}
 	}
-	return ExplainMatch{}, false
+	if ambiguous {
+		return nil, fmt.Errorf("неоднозначные правила hosts для %s: совпало несколько шаблонов одного приоритета", qname)
+	}
+	return found, nil
 }
 
 func stripZoneComment(line string) string {

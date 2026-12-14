@@ -122,6 +122,9 @@ def find_ip_match(config_dir: Path, rel_files, ip_obj):
 
 
 def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
+    best = None
+    priority = (0, 0)
+    ambiguous = False
     for rel in rel_files:
         path = config_dir / rel
         for lineno, raw in enumerate(read_regular_lines(path), 1):
@@ -136,6 +139,17 @@ def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
                 rule = "full:" + rule
             if not match_domain_rule(qname, rule):
                 continue
+            prefix, expr = rule.split(":", 1)
+            kind = prefix.lower()
+            rank = {"full": 4, "domain": 3, "regexp": 2, "keyword": 1}[kind]
+            candidate = (rank, len(normalize_qname(expr)) if kind == "domain" else 0)
+            if candidate < priority:
+                continue
+            if candidate > priority:
+                ambiguous = False
+            elif kind in ("regexp", "keyword") and best["rule"] != parts[0]:
+                ambiguous = True
+            priority = candidate
             ips = []
             for tok in parts[1:]:
                 try:
@@ -146,10 +160,10 @@ def find_host_match(config_dir: Path, rel_files, qname: str, qtype: str):
                     ips.append(str(ip))
                 elif qtype == "AAAA" and ip.version == 6:
                     ips.append(str(ip))
-            if ips:
-                return {"file": rel, "line": lineno, "rule": parts[0], "answers": ips}
-            return {"file": rel, "line": lineno, "rule": parts[0], "answers": []}
-    return None
+            best = {"file": rel, "line": lineno, "rule": parts[0], "answers": ips}
+    if ambiguous:
+        raise ValueError(f"неоднозначные правила hosts для {qname}: совпало несколько шаблонов одного приоритета")
+    return best
 
 
 def find_arbitrary_match(config_dir: Path, rel_files, qname: str, qtype: str):
@@ -274,7 +288,7 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
         if m_arb:
             result.update(verdict="LOCAL_RECORD", route="local_records", rcode="NOERROR", matched=m_arb)
             return result
-        m_host = find_host_match(config_dir, ["generated/hosts-node.txt", "hosts-home.txt"], qname, qtype)
+        m_host = find_host_match(config_dir, ["hosts-home.txt", "generated/hosts-node.txt"], qname, qtype)
         if m_host and m_host["answers"]:
             result.update(verdict="LOCAL_HOST", route="hosts_local", rcode="NOERROR", matched=m_host)
             return result
@@ -295,8 +309,8 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
         return result
 
     # 3. Split-Horizon hosts-override (if present)
-    m_ovr = find_host_match(config_dir, ["hosts-override.txt"], qname, qtype)
-    if m_ovr and qtype in ("A", "AAAA"):
+    m_ovr = find_host_match(config_dir, ["hosts-override.txt"], qname, qtype) if qtype in ("A", "AAAA") else None
+    if m_ovr:
         result.update(verdict="SPLIT_HORIZON", route="hosts_override", rcode="NOERROR", matched=m_ovr)
         if not m_ovr["answers"]:
             result["notes"].append(f"В hosts-override.txt нет адреса типа {qtype}. Ответ пустой (NODATA).")

@@ -69,6 +69,26 @@ class ExplainDomainTests(unittest.TestCase):
         (self.dir / "lists/ads-domains.txt").write_bytes(b"# ADS_FILTER=off\n")
         self.assertIn("ADS_FILTER=off", MOD.explain(self.dir, "child.ads.example")["notes"])
 
+    def test_hosts_priority(self):
+        (self.dir / "hosts-override.txt").write_bytes((ROOT / "tests/fixtures/hosts-priority.txt").read_bytes())
+        for name, kind, line, answers in [
+            ("host.sub.demo.test", "A", 7, []),
+            ("host.sub.demo.test", "AAAA", 7, ["2001:db8::7"]),
+            ("child.host.sub.demo.test", "A", 8, ["192.0.2.8"]),
+            ("rx.sub.demo.test", "A", 5, ["192.0.2.5"]),
+            ("rx.demo.example", "A", 2, ["192.0.2.2"]),
+            ("ambiguous.demo.test", "A", 3, ["192.0.2.3"]),
+        ]:
+            with self.subTest(name=name, kind=kind):
+                match = MOD.explain(self.dir, name, kind)["matched"]
+                self.assertEqual((match["line"], match["answers"]), (line, answers))
+        for name in ("ambiguous.demo.example", "rxambiguous.example"):
+            with self.assertRaisesRegex(ValueError, "неоднознач"):
+                MOD.explain(self.dir, name)
+            self.assertEqual(MOD.explain(self.dir, name, "HTTPS")["verdict"], "ROUTE_FOREIGN")
+        (self.dir / "generated/hosts-node.txt").write_text("wb.home.arpa 192.0.2.11\n", encoding="ascii")
+        self.assertEqual(MOD.explain(self.dir, "wb.home.arpa")["matched"]["answers"], ["192.0.2.11"])
+
     def test_local_host_and_ptr(self):
         res = MOD.explain(self.dir, "wb.home.arpa")
         self.assertEqual(res["verdict"], "LOCAL_HOST")
