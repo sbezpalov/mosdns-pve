@@ -52,6 +52,8 @@ MCP подтверждает изменение после сохранения 
 | `mosdns_update_lists` | запуск `mosdns-update-lists` для обновления базовых списков и фидов с откатом |
 | `mosdns_reload` | `mosdns-ctl check`, затем `mosdns-ctl reload`, затем повторный `GET /metrics` |
 
+В `mosdns_set_rule` ограничение 253 символа относится к самому имени. Префиксы `domain:`, `full:` и `keyword:` в длину не входят. Каждая метка между точками может содержать до 63 символов.
+
 Имя в `mosdns_set_host` должно входить в зону из `local-zones.txt`. Собственное имя узла (`dns.home.arpa`/`dns.lan`) хранится отдельно в `generated/hosts-node.txt`. Выключенная зона `.lan` пишется строкой `#lan:` и в PTR не попадает, пока её не включит `mosdns-ctl lan on`. PTR собирается по тем же правилам, что `mosdns-ctl gen-ptr`: первое имя для IPv4 побеждает, а также обновляется `generated/local-names.txt`. Файлы `lists/`, которые подменяет `update-lists.sh`, инструменты не переписывают.
 
 Смена адреса самой VM — операция хоста Proxmox (`deploy-clone.sh`, cloud-init). Её в наборе нет. `mosdns_set_listen` меняет только адрес, на котором процесс mosdns принимает DNS, если он задан в `config.yaml`.

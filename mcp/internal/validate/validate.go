@@ -31,7 +31,11 @@ func Domain(raw string) (string, error) {
 	if strings.ContainsAny(name, " \t#/\\") || strings.Contains(name, "..") {
 		return "", fmt.Errorf("недопустимый домен %q", raw)
 	}
-	if len(name) > maxDomainLen {
+	domain := name
+	if _, suffix, ok := strings.Cut(name, ":"); ok {
+		domain = suffix
+	}
+	if len(domain) > maxDomainLen {
 		return "", fmt.Errorf("домен длиннее %d символов", maxDomainLen)
 	}
 	if !domainRE.MatchString(name) {

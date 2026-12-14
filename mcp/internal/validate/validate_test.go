@@ -44,6 +44,22 @@ func TestLocalUpstreamRejectsNonIPv4Endpoints(t *testing.T) {
 	}
 }
 
+func TestDomainLengthExcludesRulePrefix(t *testing.T) {
+	name := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
+	for _, prefix := range []string{"", "domain:", "full:", "keyword:"} {
+		rule := prefix + name
+		if got, err := Domain(rule); err != nil || got != rule {
+			t.Errorf("%q: имя длиной 253 не принято: %v", prefix, err)
+		}
+		if _, err := Domain(rule + "c"); err == nil {
+			t.Errorf("%q: принято имя длиной 254", prefix)
+		}
+		if _, err := Domain(prefix + strings.Repeat("a", 64) + ".test"); err == nil {
+			t.Errorf("%q: принята метка длиной 64", prefix)
+		}
+	}
+}
+
 func TestDomain(t *testing.T) {
 	ok := []string{"example.com", "aqara.com", "domain:example.com", "full:wb.home.arpa", "keyword:ads"}
 	for _, name := range ok {
