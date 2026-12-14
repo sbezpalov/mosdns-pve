@@ -349,6 +349,8 @@ def _check_not_html(path: str, text: str) -> None:
 
 
 def cmd_normalize_domains(args: argparse.Namespace) -> None:
+    if args.max_entries < 0:
+        _fail("лимит записей доменного TI-фида должен быть неотрицательным")
     files = _read_limited(args.inputs, args.max_bytes)
     domains: set[str] = set()
 
@@ -383,13 +385,12 @@ def cmd_normalize_domains(args: argparse.Namespace) -> None:
 
             if domain and _is_valid_domain(domain):
                 domains.add(domain)
+                if len(domains) > args.max_entries:
+                    _fail(f"TI-фид доменов превышает лимит {args.max_entries} уникальных доменов")
                 valid_lines += 1
 
         if data_lines > 0 and valid_lines == 0:
             _fail(f"TI-фид доменов {path} не содержит ни одного валидного домена")
-
-    if len(domains) > args.max_entries:
-        _fail(f"TI-фид доменов содержит {len(domains)} записей > лимита {args.max_entries}")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

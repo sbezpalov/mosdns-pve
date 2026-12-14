@@ -238,6 +238,23 @@ class ThreatFeedsHelperTest(unittest.TestCase):
                 0,
             )
 
+    def test_domain_limit_stops_before_the_next_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second, out = root / "first", root / "second", root / "out"
+            first.write_text("one.example\nONE.example\n", encoding="ascii")
+            second.write_text("two.example\n", encoding="ascii")
+            args = ["normalize-domains", "--out", str(out), "--max-entries", "2", str(first), str(second)]
+            result = run_helper(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = out.read_bytes()
+            second.write_text("two.example\nthree.example\n", encoding="ascii")
+            result = run_helper(*args, str(root / "missing"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("лимит", result.stderr)
+            self.assertNotIn("missing", result.stderr)
+            self.assertEqual(out.read_bytes(), expected)
+
     def test_byte_limit_applies_to_all_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
