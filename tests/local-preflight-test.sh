@@ -102,6 +102,18 @@ SH
   done
 )
 bash -eu -s "$work" <<'SH'
+source <(sed -n '/^say() /p; /^listed_domain() /,/^}/p' "$1/tests/local-test.sh")
+file=$1/domains
+for rule in domain:ok.ru full:ok.ru; do
+  echo "$rule" > "$file"
+  listed_domain ok.ru "$file"
+done
+printf '%s\n' domain:okxru full:ok.ru.example > "$file"
+if listed_domain ok.ru "$file"; then exit 1; fi
+if (listed_domain ok.ru "$file.missing" || exit 0) > "$1/read-error" 2>&1; then exit 1; fi
+grep -Fq 'FAIL' "$1/read-error"
+SH
+bash -eu -s "$work" <<'SH'
 WORK=$1
 source <(sed -n '/^say() /p; /^expect() /,/^}/p; /^check_query_log() /,/^}/p' "$WORK/tests/local-test.sh")
 sleep() { :; }

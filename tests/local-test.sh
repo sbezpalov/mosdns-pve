@@ -148,9 +148,19 @@ expect "PTR 10.10.10.3 -> ha.home.arpa" '^ha\.home\.arpa\.$' "$(q +short -x 10.1
 expect "PTR 10.10.10.200 (нет записи) -> NXDOMAIN" '^NXDOMAIN$' "$(status -x 10.10.10.200)"
 check_absence wb.lan A
 
+listed_domain() {
+  local rc=0
+  grep -Fx -e "domain:$1" -e "full:$1" "$2" >/dev/null || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    say "  FAIL не удалось прочитать $2"
+    exit 1
+  fi
+  return "$rc"
+}
+
 say "== российские сервисы не попали в рекламный список (регрессия: include с @ads)"
 for d in ok.ru vk.com sberbank.ru dzen.ru mail.ru yandex.ru gosuslugi.ru; do
-  if grep -qx "domain:$d" "$E/lists/ads-domains.txt"; then
+  if listed_domain "$d" "$E/lists/ads-domains.txt"; then
     FAIL=$((FAIL + 1)); say "  FAIL $d присутствует в ads-domains.txt"
   else
     PASS=$((PASS + 1)); say "  ok   $d нет в ads-domains.txt"
@@ -210,7 +220,7 @@ PY
 }
 RECHECK_DOMAIN=
 for d in yandex.com yandex.net yandex.cloud kinopoisk.dev; do
-  grep -qx "domain:$d" "$E/lists/ru-domains.txt" && continue
+  listed_domain "$d" "$E/lists/ru-domains.txt" && continue
   ip=$(q +short "$d" A | tail -n 1)
   if [ -n "$ip" ] && in_geoip_ru "$ip"; then RECHECK_DOMAIN=$d; RECHECK_IP=$ip; break; fi
 done
