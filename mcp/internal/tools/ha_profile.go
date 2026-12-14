@@ -173,6 +173,33 @@ func profileZones(zones []store.Zone) ([]store.Zone, error) {
 	return unique, nil
 }
 
+func profileUpstreams(upstreams []store.Upstream) ([]store.Upstream, error) {
+	checked := make([]store.Upstream, 0, len(upstreams))
+	seen := make(map[[2]string]bool)
+	for i, up := range upstreams {
+		var err error
+		up.Tag, err = validate.Tag(up.Tag)
+		if err != nil {
+			return nil, fmt.Errorf("upstreams[%d]: недопустимый тег", i)
+		}
+		up.Addr, err = validate.UpstreamAddr(up.Group, up.Addr)
+		if err != nil {
+			return nil, fmt.Errorf("upstreams[%d]: %w", i, err)
+		}
+		up.DialAddr, err = validate.DialAddr(up.DialAddr)
+		if err != nil {
+			return nil, fmt.Errorf("upstreams[%d]: %w", i, err)
+		}
+		key := [2]string{up.Group, strings.ToLower(up.Tag)}
+		if seen[key] {
+			return nil, fmt.Errorf("дубль upstream tag %q в группе %s", up.Tag, up.Group)
+		}
+		seen[key] = true
+		checked = append(checked, up)
+	}
+	return checked, nil
+}
+
 // ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
 func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	hostsData, err := s.read("hosts-home.txt")
@@ -256,6 +283,10 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	if err != nil {
 		return HAProfile{}, err
 	}
+	upstreams, err := profileUpstreams(routes.Upstreams)
+	if err != nil {
+		return HAProfile{}, err
+	}
 
 	const policyFile = "conf.d/aaaa-policy.yaml"
 	policy, err := s.read(policyFile)
@@ -283,7 +314,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		ForceBlock:    forceBlock,
 		ExtraBlock:    extraBlock,
 		ExtraRU:       extraRU,
-		Upstreams:     ensureEmptyUpstreamSlice(routes.Upstreams),
+		Upstreams:     upstreams,
 		AAAABlocked:   blocked,
 	}
 	fp, err := profileFingerprint(profile)
@@ -507,28 +538,11 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		// 7. Upstreams (если заданы в профиле).
 		if len(prof.Upstreams) > 0 {
 			byGroup := map[string][]store.Upstream{}
-			seenUp := map[string]map[string]bool{}
-			for _, up := range prof.Upstreams {
-				up.Tag, err = validate.Tag(up.Tag)
-				if err != nil {
-					return nil, err
-				}
-				up.Addr, err = validate.UpstreamAddr(up.Group, up.Addr)
-				if err != nil {
-					return nil, err
-				}
-				up.DialAddr, err = validate.DialAddr(up.DialAddr)
-				if err != nil {
-					return nil, err
-				}
-				if seenUp[up.Group] == nil {
-					seenUp[up.Group] = map[string]bool{}
-				}
-				tagKey := strings.ToLower(up.Tag)
-				if seenUp[up.Group][tagKey] {
-					return nil, fmt.Errorf("дубль upstream tag %q в группе %s", up.Tag, up.Group)
-				}
-				seenUp[up.Group][tagKey] = true
+			upstreams, err := profileUpstreams(prof.Upstreams)
+			if err != nil {
+				return nil, err
+			}
+			for _, up := range upstreams {
 				byGroup[up.Group] = append(byGroup[up.Group], up)
 			}
 			buildForwardDoc := func(pluginTag string, ups []store.Upstream, withConcurrent bool) string {
@@ -636,13 +650,6 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 func ensureEmptySlice(s []string) []string {
 	if s == nil {
 		return []string{}
-	}
-	return s
-}
-
-func ensureEmptyUpstreamSlice(s []store.Upstream) []store.Upstream {
-	if s == nil {
-		return []store.Upstream{}
 	}
 	return s
 }

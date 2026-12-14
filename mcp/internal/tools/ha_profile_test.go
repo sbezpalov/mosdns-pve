@@ -266,6 +266,22 @@ func TestProfileUpstreamYAMLStrings(t *testing.T) {
 	}
 }
 
+func TestProfileRejectsUnusableUpstreamsOnExport(t *testing.T) {
+	const file = "conf.d/forward-foreign.yaml"
+	for _, entries := range []string{
+		"{tag: dns, addr: 'https://user:private-marker@dns.example/query'}",
+		"{tag: dns, addr: 'https://dns.example/query', dial_addr: private-marker}",
+		"{tag: dns, addr: 'https://a.example/query'}, {tag: DNS, addr: 'https://b.example/query'}",
+	} {
+		files := profileFiles()
+		files[file] = "plugins: [{tag: forward_doh, args: {upstreams: [" + entries + "]}}]"
+		p, err := explainFixture(t, files).ExportProfile(t.Context())
+		if err == nil || strings.Contains(err.Error(), "private-marker") || len(p.Upstreams) != 0 {
+			t.Error("export should reject invalid upstreams without disclosing their addresses")
+		}
+	}
+}
+
 func TestProfileUsesValidatedUpstreams(t *testing.T) {
 	s := explainFixture(t, map[string]string{
 		"hosts-home.txt":               "",
