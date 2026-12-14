@@ -151,11 +151,25 @@ for d in account.xiaomi.com miot-spec.org ha.api.io.mi.com apple-cloudkit.com ap
   expect "$d -> есть ответ" '^NOERROR$' "$(status $d A)"
 done
 
+check_metrics() {
+  local response metrics
+  if ! response=$(curl -q -fsS --proto '=http' --noproxy '*' --max-time 5 \
+    -w '\n%{http_code}' "http://127.0.0.1:$API_PORT/metrics") || [ "${response##*$'\n'}" != 200 ]; then
+    say "  FAIL не получен полный ответ HTTP 200 от /metrics"
+    FAIL=$((FAIL + 1))
+    return
+  fi
+  metrics=${response%$'\n'*}
+  expect "метрики Prometheus (/metrics)" '^mosdns_cache_hit_total' \
+    "$(grep -m1 '^mosdns_cache_hit_total{' <<< "$metrics")"
+  expect "cache_main: есть попадания" '^yes$' \
+    "$(awk '$1 == "mosdns_cache_hit_total{tag=\"cache_main\"}" && $2+0 > 0 {print "yes"; exit}' <<< "$metrics")"
+  expect "metrics_collector main" '^mosdns_metrics_collector_query_total' \
+    "$(grep -m1 '^mosdns_metrics_collector_query_total{name="main"}[[:blank:]]' <<< "$metrics")"
+}
 say "== кеш и метрики"
 q +short example.com A >/dev/null
-expect "метрики Prometheus (/metrics)" 'mosdns_cache_hit_total' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep -m1 mosdns_cache_hit_total)"
-expect "cache_main: есть попадания" '[1-9]' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep 'mosdns_cache_hit_total{tag="cache_main"}' | awk '{print $2}')"
-expect "metrics_collector main" 'mosdns_metrics_collector_query_total' "$(curl -fsS "http://127.0.0.1:$API_PORT/metrics" | grep -m1 'mosdns_metrics_collector_query_total')"
+check_metrics
 
 say "== перепроверка по geoip RU (домен вне списка, внешний ответ — российский IP)"
 in_geoip_ru() { # in_geoip_ru IP — входит ли IP в lists/geoip-ru.txt

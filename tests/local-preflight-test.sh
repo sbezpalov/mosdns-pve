@@ -6,6 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/tests" "$work/tmp"
+export PATH="$work:$PATH"
 cp "$root/tests/local-test.sh" "$work/tests/"
 cat > "$work/tests/lib-python.sh" <<'SH'
 tests_ensure_python3() {
@@ -68,4 +69,36 @@ fi
   tests_ensure_python3 "$work/ready"
   [ "$(command -v python3)" = "$work/ready/python3" ] || exit 1
 )
-echo 'Подготовка локального теста проверена.'
+(
+  # shellcheck disable=SC1090
+  source <(sed -n '/^say() /p; /^expect() /,/^}/p; /^check_metrics() /,/^}/p' "$work/tests/local-test.sh")
+  export API_PORT=15354
+  unset -f curl
+  cat > "$work/curl" <<'SH'
+#!/bin/sh
+[ "$1" = -q ] || exit 90
+printf 'call\n' >> "$work/calls"
+printf 'mosdns_cache_hit_total{tag="cache_main"} %s\n' "$hits"
+printf 'mosdns_metrics_collector_query_total{name="main"} 2\n\n%s' "$code"
+exit "$transfer"
+SH
+  chmod +x "$work/curl"
+  export hits code transfer work
+  for scenario in valid partial redirect zero; do
+    PASS=0 FAIL=0 hits=1e+06 code=200 transfer=0
+    : > "$work/calls"
+    case $scenario in
+      partial) transfer=18 ;;
+      redirect) code=302 ;;
+      zero) hits=0e+01 ;;
+    esac
+    check_metrics > "$work/metrics.log"
+    [ "$(cat "$work/calls")" = call ] || exit 1
+    case $scenario in
+      valid) (( PASS == 3 && FAIL == 0 )) ;;
+      zero) (( PASS == 2 && FAIL == 1 )) ;;
+      *) (( PASS == 0 && FAIL == 1 )) ;;
+    esac
+  done
+)
+echo 'Подготовка и проверка метрик локального теста пройдены.'
