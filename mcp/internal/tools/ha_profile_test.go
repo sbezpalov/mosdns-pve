@@ -132,6 +132,26 @@ func TestProfileRejectsUnrepresentableRules(t *testing.T) {
 	}
 }
 
+func TestProfilePTRNetworks(t *testing.T) {
+	files := profileFiles()
+	for _, raw := range []string{"# empty\n", "192.0.2.1/24\n192.0.2.0/24\n", "192.0.2.0/24 other\n", "bad\n"} {
+		files["ptr-nets.txt"] = raw
+		if _, err := explainFixture(t, files).ExportProfile(t.Context()); err == nil || !strings.Contains(err.Error(), "ptr-nets.txt") {
+			t.Errorf("unexpected export result for %q: %v", raw, err)
+		}
+	}
+	files["ptr-nets.txt"] = "192.0.2.7/24 # home\n"
+	source := explainFixture(t, files)
+	p, err := source.ExportProfile(t.Context())
+	if err != nil || strings.Join(p.PTRNets, ",") != "192.0.2.0/24" {
+		t.Fatalf("PTR networks: %v, %v", p.PTRNets, err)
+	}
+	p.PTRNets = append(p.PTRNets, "192.0.2.8/24")
+	if _, err := source.ImportProfile(t.Context(), p, true, false, false); err == nil {
+		t.Fatal("duplicate PTR network accepted")
+	}
+}
+
 func TestProfileRoundTripWithAttachedComments(t *testing.T) {
 	files := profileFiles()
 	files["ad-zones.txt"] = "corp.example#ad\nCORP.example\nlab.example\n"

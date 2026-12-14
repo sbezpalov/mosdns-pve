@@ -117,6 +117,32 @@ func profileRules(file string, lines []string, fromFile bool) ([]string, error) 
 	return rules, nil
 }
 
+func profilePTRNets(lines []string, fromFile bool) ([]string, error) {
+	var networks []string
+	seen := make(map[string]bool)
+	for i, line := range lines {
+		if fromFile {
+			line, _, _ = strings.Cut(line, "#")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+		}
+		network, err := validate.CIDRv4(line)
+		if err != nil {
+			return nil, fmt.Errorf("ptr-nets.txt:%d: %w", i+1, err)
+		}
+		if seen[network] {
+			return nil, fmt.Errorf("ptr-nets.txt:%d: повторная сеть %s", i+1, network)
+		}
+		seen[network] = true
+		networks = append(networks, network)
+	}
+	if len(networks) == 0 {
+		return nil, fmt.Errorf("ptr-nets.txt: профиль должен содержать хотя бы одну сеть PTR")
+	}
+	return networks, nil
+}
+
 // ExportProfile выгружает канонический профиль для сверки drift и синхронизации пары DNS-узлов.
 func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 	hostsData, err := s.read("hosts-home.txt")
@@ -132,6 +158,10 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		return HAProfile{}, err
 	}
 	ptrData, err := s.read("ptr-nets.txt")
+	if err != nil {
+		return HAProfile{}, err
+	}
+	networks, err := profilePTRNets(strings.Split(string(ptrData), "\n"), true)
 	if err != nil {
 		return HAProfile{}, err
 	}
@@ -211,7 +241,7 @@ func (s *Service) ExportProfile(ctx context.Context) (HAProfile, error) {
 		AdsExceptions: exceptions,
 		SchemaVersion: 1,
 		Hosts:         sharedHosts,
-		PTRNets:       ensureEmptySlice(store.ListPTRNets(string(ptrData))),
+		PTRNets:       networks,
 		LocalZones:    ensureEmptyZoneSlice(zones),
 		ForwardZones:  ensureEmptySlice(adZones),
 		Allow:         allow,
@@ -259,8 +289,9 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 	if len(prof.LocalZones) == 0 || !hasActiveZone {
 		return ChangeResult{}, fmt.Errorf("профиль должен содержать хотя бы одну активную локальную зону")
 	}
-	if len(prof.PTRNets) == 0 {
-		return ChangeResult{}, fmt.Errorf("профиль должен содержать хотя бы одну сеть PTR")
+	networks, err := profilePTRNets(prof.PTRNets, false)
+	if err != nil {
+		return ChangeResult{}, err
 	}
 
 	return s.runMutation(ctx, dryRun, confirm, reload, func() ([]runtime.Change, error) {
@@ -388,13 +419,7 @@ func (s *Service) ImportProfile(ctx context.Context, prof HAProfile, dryRun, con
 		}
 
 		// 3. PTR-сети.
-		ptrText := "# Сети для локальных PTR.\n"
-		for _, cidr := range prof.PTRNets {
-			ptrText, err = store.MutatePTRNet(ptrText, "add", cidr)
-			if err != nil {
-				return nil, fmt.Errorf("ptr_nets: %w", err)
-			}
-		}
+		ptrText := "# Сети для локальных PTR.\n" + strings.Join(networks, "\n") + "\n"
 		changes = append(changes, runtime.Change{Rel: "ptr-nets.txt", Data: []byte(ptrText)})
 
 		// 4. AD-зоны.
