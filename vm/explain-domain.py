@@ -16,21 +16,27 @@ from pathlib import Path
 
 
 def read_regular_lines(path: Path):
-    """Read lines from a regular file safely, returning [] if missing."""
+    """Stream optional files with the same line limit as the MCP scanner."""
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(path, flags)
     except FileNotFoundError:
-        return []
-    except OSError:
-        return []
+        return
+    except OSError as err:
+        raise ValueError(f"не удалось открыть {path}: {err}") from err
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return []
-        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as handle:
+            raise ValueError(f"{path} должен быть обычным файлом")
+        with os.fdopen(fd, "rb") as handle:
             fd = -1
-            return handle.read().splitlines()
+            limit = 1 << 20
+            while raw := handle.readline(limit):
+                if len(raw) == limit and not raw.endswith(b"\n"):
+                    raise ValueError(f"{path}: превышен лимит буфера строки 1 МиБ")
+                yield raw.decode("utf-8").rstrip("\r\n")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ValueError(f"не удалось прочитать {path}: {err}") from err
     finally:
         if fd >= 0:
             os.close(fd)
@@ -365,7 +371,7 @@ def explain(config_dir: Path, raw_target: str, qtype: str = "A", resp_ip: str = 
     ads_match = find_domain_match(config_dir, ["extra-block.txt", "lists/ads-domains.txt"], qname)
     if ads_match:
         manual = ads_match["file"] == "extra-block.txt"
-        exception = None if manual else find_domain_match(config_dir, ["ads-exceptions.txt"], qname)
+        exception = None if manual or allow_match else find_domain_match(config_dir, ["ads-exceptions.txt"], qname)
         if allow_match:
             result["notes"].append(
                 f"Разблокировано белым списком {allow_match['file']}:{allow_match['line']} ({allow_match['rule']}) "

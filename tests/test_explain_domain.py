@@ -69,6 +69,29 @@ class ExplainDomainTests(unittest.TestCase):
         (self.dir / "lists/ads-domains.txt").write_bytes(b"# ADS_FILTER=off\n")
         self.assertIn("ADS_FILTER=off", MOD.explain(self.dir, "child.ads.example")["notes"])
 
+    def test_unreadable_threat_list(self):
+        path = self.dir / "lists/threat-domains.txt"
+        path.unlink(missing_ok=True)
+        self.assertEqual(MOD.explain(self.dir, "unknown.example")["verdict"], "ROUTE_FOREIGN")
+        path.mkdir()
+        with self.assertRaisesRegex(ValueError, "threat-domains.txt"):
+            MOD.explain(self.dir, "unknown.example")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = MOD.main([str(self.dir), "unknown.example", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("threat-domains.txt", stderr.getvalue())
+        path.rmdir()
+        for bad in (b"\xff", b"x" * (1 << 20)):
+            path.write_bytes(bad + b"\ndomain:unknown.example\n")
+            with self.assertRaisesRegex(ValueError, "threat-domains.txt"):
+                MOD.explain(self.dir, "unknown.example")
+            self.assertEqual(MOD.explain(self.dir, "wb.home.arpa")["verdict"], "LOCAL_HOST")
+        path.unlink()
+        (self.dir / "ads-exceptions.txt").mkdir()
+        self.assertEqual(MOD.explain(self.dir, "track.example")["route"], "block_domains")
+
     def test_hosts_priority(self):
         (self.dir / "hosts-override.txt").write_bytes((ROOT / "tests/fixtures/hosts-priority.txt").read_bytes())
         for name, kind, line, answers in [

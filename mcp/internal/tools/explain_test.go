@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +85,51 @@ alias.home.arpa. 300 IN CNAME text.home.arpa. ; comment
 		} else if got.Verdict != "LOCAL_RECORD" || got.Matched.RData != c.data {
 			t.Errorf("%s %s: got %+v", c.name, c.kind, got.Matched)
 		}
+	}
+}
+
+func TestExplainCanceledScan(t *testing.T) {
+	s := explainFixture(t, map[string]string{"extra-block.txt": "manual.example\n"})
+	if err := os.Mkdir(filepath.Join(s.Dir, "ads-exceptions.txt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := s.Explain(ctx, "manual.example", "A", ""); !errors.Is(err, context.Canceled) || got.Verdict != "" {
+		t.Fatalf("отменённый запрос: %+v, %v", got, err)
+	}
+	if got, err := s.Explain(t.Context(), "manual.example", "A", ""); err != nil || got.Route != "block_domains" {
+		t.Fatalf("ручной запрет не зависит от исключений: %+v, %v", got, err)
+	}
+}
+
+func TestExplainUnreadableThreatList(t *testing.T) {
+	s := explainFixture(t, map[string]string{"force-block.txt": "forced.example\n"})
+	if got, err := s.Explain(t.Context(), "unknown.example", "A", ""); err != nil || got.Verdict != "ROUTE_FOREIGN" {
+		t.Fatalf("отсутствующий фид: %+v, %v", got, err)
+	}
+	path := filepath.Join(s.Dir, "lists", "threat-domains.txt")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if got, err := s.Explain(t.Context(), "unknown.example", "A", ""); err == nil || !strings.Contains(err.Error(), "threat-domains.txt") || got.Verdict != "" {
+			t.Errorf("повреждённый фид: %+v, %v", got, err)
+		}
+		if got, err := s.Explain(t.Context(), "forced.example", "A", ""); err != nil || got.Verdict != "BLOCKED_FORCE" {
+			t.Errorf("приоритет ручного правила: %+v, %v", got, err)
+		}
+	}
+	check()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"\xff", strings.Repeat("x", 1<<20)} {
+		if err := os.WriteFile(path, []byte(bad+"\ndomain:unknown.example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check()
 	}
 }
 

@@ -3,6 +3,7 @@ package tools
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 )
 
 // ExplainMatch описывает конкретное правило и файл, повлиявшие на решение.
@@ -32,8 +36,24 @@ type ExplainView struct {
 	Notes   []string      `json:"notes,omitempty"`
 }
 
+// Ошибка чтения относится к одному запросу и исключает выдачу частичного результата.
+type explainReader struct {
+	*Service
+	ctx context.Context
+	err error
+}
+
 // Explain трассирует домен или IP/PTR по рабочим файлам конфигурации без перезапуска и чтения querylog.
-func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (ExplainView, error) {
+func (s *Service) Explain(ctx context.Context, target, qtype, respIP string) (ExplainView, error) {
+	reader := explainReader{Service: s, ctx: ctx}
+	view, err := reader.explain(target, qtype, respIP)
+	if reader.err != nil {
+		return ExplainView{}, reader.err
+	}
+	return view, err
+}
+
+func (s *explainReader) explain(target, qtype, respIP string) (ExplainView, error) {
 	if s.Dir == "" {
 		return ExplainView{}, fmt.Errorf("каталог конфигурации не задан")
 	}
@@ -233,9 +253,14 @@ func (s *Service) Explain(_ context.Context, target, qtype, respIP string) (Expl
 	}
 	if adsMatch, ok := s.findDomainMatch([]string{"extra-block.txt", "lists/ads-domains.txt"}, qname); ok {
 		manual := adsMatch.File == "extra-block.txt"
+		var ex ExplainMatch
+		var found bool
+		if !manual && !allowOK {
+			ex, found = s.findDomainMatch([]string{"ads-exceptions.txt"}, qname)
+		}
 		if allowOK {
 			view.Notes = append(view.Notes, fmt.Sprintf("Разблокировано белым списком %s:%d (%s) поверх %s:%d (%s)", allowMatch.File, allowMatch.Line, allowMatch.Rule, adsMatch.File, adsMatch.Line, adsMatch.Rule))
-		} else if ex, found := s.findDomainMatch([]string{"ads-exceptions.txt"}, qname); !manual && found && strings.EqualFold(ex.Rule, "full:"+qname) {
+		} else if found && strings.EqualFold(ex.Rule, "full:"+qname) {
 			view.Notes = append(view.Notes, fmt.Sprintf("Исключение для рекламы ads-exceptions.txt:%d (%s)", ex.Line, ex.Rule))
 		} else {
 			view.Verdict = "BLOCKED_ADS"
@@ -303,17 +328,32 @@ func stripLineComment(line string) string {
 	return strings.TrimSpace(line)
 }
 
-func scanRegularLines(path string, visit func(lineno int, cleaned string) bool) {
-	scanCleanLines(path, stripLineComment, visit)
+func (s *explainReader) scanRegularLines(path string, visit func(lineno int, cleaned string) bool) {
+	s.scanCleanLines(path, stripLineComment, visit)
 }
 
-func scanCleanLines(path string, clean func(string) string, visit func(lineno int, cleaned string) bool) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+func (s *explainReader) scanCleanLines(path string, clean func(string) string, visit func(lineno int, cleaned string) bool) {
+	if s.err != nil {
 		return
 	}
-	f, err := os.Open(path)
+	if s.err = s.ctx.Err(); s.err != nil {
+		return
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	if err != nil {
+		s.err = err
+		return
+	}
+	if !info.Mode().IsRegular() {
+		s.err = fmt.Errorf("%s должен быть обычным файлом без ссылки", path)
+		return
+	}
+	f, _, err := fileutil.OpenRegular(path)
+	if err != nil {
+		s.err = err
 		return
 	}
 	defer f.Close()
@@ -322,6 +362,13 @@ func scanCleanLines(path string, clean func(string) string, visit func(lineno in
 	lineno := 0
 	for scanner.Scan() {
 		lineno++
+		if s.err = s.ctx.Err(); s.err != nil {
+			return
+		}
+		if !utf8.Valid(scanner.Bytes()) {
+			s.err = fmt.Errorf("%s:%d: некорректный UTF-8", path, lineno)
+			return
+		}
 		cleaned := clean(scanner.Text())
 		if cleaned == "" {
 			continue
@@ -329,6 +376,9 @@ func scanCleanLines(path string, clean func(string) string, visit func(lineno in
 		if !visit(lineno, cleaned) {
 			return
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		s.err = fmt.Errorf("%s: %w", path, err)
 	}
 }
 
@@ -363,11 +413,11 @@ func matchExplainDomainRule(qname, rule string) bool {
 	}
 }
 
-func (s *Service) findDomainMatch(rels []string, qname string) (ExplainMatch, bool) {
+func (s *explainReader) findDomainMatch(rels []string, qname string) (ExplainMatch, bool) {
 	var found ExplainMatch
 	var matched bool
 	for _, rel := range rels {
-		scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
+		s.scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
 			fields := strings.Fields(cleaned)
 			if len(fields) == 0 {
 				return true
@@ -386,11 +436,11 @@ func (s *Service) findDomainMatch(rels []string, qname string) (ExplainMatch, bo
 	return ExplainMatch{}, false
 }
 
-func (s *Service) findIPMatch(rels []string, ip netip.Addr) (ExplainMatch, bool) {
+func (s *explainReader) findIPMatch(rels []string, ip netip.Addr) (ExplainMatch, bool) {
 	var found ExplainMatch
 	var matched bool
 	for _, rel := range rels {
-		scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
+		s.scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
 			fields := strings.Fields(cleaned)
 			if len(fields) == 0 {
 				return true
@@ -421,12 +471,12 @@ func (s *Service) findIPMatch(rels []string, ip netip.Addr) (ExplainMatch, bool)
 	return ExplainMatch{}, false
 }
 
-func (s *Service) findHostMatch(rels []string, qname, qtype string) (*ExplainMatch, error) {
+func (s *explainReader) findHostMatch(rels []string, qname, qtype string) (*ExplainMatch, error) {
 	var found *ExplainMatch
 	var priority, specificity int
 	var ambiguous bool
 	for _, rel := range rels {
-		scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
+		s.scanRegularLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), func(lineno int, cleaned string) bool {
 			fields := strings.Fields(cleaned)
 			if len(fields) < 2 {
 				return true
@@ -511,11 +561,11 @@ func nextZoneField(line string) (string, string) {
 	return line, ""
 }
 
-func (s *Service) findArbitraryMatch(rels []string, qname, qtype string) (ExplainMatch, bool) {
+func (s *explainReader) findArbitraryMatch(rels []string, qname, qtype string) (ExplainMatch, bool) {
 	var found ExplainMatch
 	var matched bool
 	for _, rel := range rels {
-		scanCleanLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), stripZoneComment, func(lineno int, cleaned string) bool {
+		s.scanCleanLines(filepath.Join(s.Dir, filepath.FromSlash(rel)), stripZoneComment, func(lineno int, cleaned string) bool {
 			owner, rest := nextZoneField(cleaned)
 			if strings.HasPrefix(owner, "$") || normalizeExplainName(owner) != qname {
 				return true
@@ -553,9 +603,9 @@ func isDigits(s string) bool {
 
 var rejectNoData = regexp.MustCompile(`\breject\s+0\b`)
 
-func (s *Service) isAAAABlocked() bool {
+func (s *explainReader) isAAAABlocked() bool {
 	blocked := false
-	scanRegularLines(filepath.Join(s.Dir, "conf.d", "aaaa-policy.yaml"), func(_ int, cleaned string) bool {
+	s.scanRegularLines(filepath.Join(s.Dir, "conf.d", "aaaa-policy.yaml"), func(_ int, cleaned string) bool {
 		if rejectNoData.MatchString(cleaned) {
 			blocked = true
 			return false
