@@ -102,6 +102,8 @@ def exec_reference(rule):
     argument = parts[1].strip() if len(parts) > 1 else ""
     if command.startswith("$"):
         return "call", command[1:]
+    if command == "mark":
+        return "mark", ""
     if command in {"jump", "goto"}:
         return command, argument
     return "", ""
@@ -112,8 +114,11 @@ def upstream_marks(plugins, sequences, calls, cached):
     # Only inspect the caller prefix leading to the cache. Filters applied to
     # the returned answer do not affect the cached value.
     callers = {}
+    setters = set()
     for tag, edges in calls.items():
-        for index, (_, target) in enumerate(edges):
+        for index, (op, target) in enumerate(edges):
+            if op == "mark":
+                setters.add(tag)
             if target:
                 callers.setdefault(target, []).append((tag, index))
     for tag, plugin in plugins.items():
@@ -121,6 +126,14 @@ def upstream_marks(plugins, sequences, calls, cached):
             args = plugin["args"]
             for branch in ("primary", "secondary"):
                 callers.setdefault(args[branch], []).append((tag, 0))
+    # A conditional call can delegate the mark to a nested sequence. Track
+    # both the call condition and the files read by that helper.
+    pending = list(setters)
+    while pending:
+        for tag, _ in callers.get(pending.pop(), ()):
+            if tag not in setters:
+                setters.add(tag)
+                pending.append(tag)
     pending = list(cached)
     visited = set()
     prefixes = {}
@@ -133,9 +146,9 @@ def upstream_marks(plugins, sequences, calls, cached):
             pending.append(tag)
             prefixes[tag] = max(prefixes.get(tag, 0), end)
     for tag, end in prefixes.items():
-        for rule in sequences.get(tag, ())[:end]:
-            if rule.get("exec", "").split(None, 1)[:1] == ["mark"]:
-                yield rule
+        for index, (op, target) in enumerate(calls.get(tag, ())[:end]):
+            if op == "mark" or target in setters:
+                yield sequences[tag][index], target
 
 
 def routing_files(config_dir, plugins, preserve_auto_lists=False):
@@ -157,7 +170,11 @@ def routing_files(config_dir, plugins, preserve_auto_lists=False):
                 goto_callers.setdefault(target, set()).add(caller)
     visited = set()
     files = set()
-    rules = list(upstream_marks(plugins, sequences, calls, pending))
+    rules = []
+    for rule, helper in upstream_marks(plugins, sequences, calls, pending):
+        rules.append(rule)
+        if helper:
+            pending.append(helper)
     # The cache wraps the rest of its sequence. Follow the branches that can
     # produce its response. A jump can return into the caller while a cache
     # fill is still running; a goto chain transfers execution into the cached

@@ -701,6 +701,16 @@ class RoutingTest(unittest.TestCase):
             "      - matches: qname &before-fallback.txt\n        exec: mark 1\n"
             "      - exec: $seq_public_resolve\n",
         )
+        helper_config = default.replace(
+            "  - tag: main\n",
+            "  - tag: classify\n    type: sequence\n    args:\n"
+            "      - matches: qname &classify.txt\n        exec: mark 1\n"
+            "  - tag: main\n",
+        ).replace(
+            "      - exec: $seq_public_resolve\n",
+            "      - matches: qname &enabled.txt\n        exec: $classify\n"
+            "      - exec: $seq_public_resolve\n",
+        )
         for config, relative, name, rule, before, after in (
             (custom_domains, "local domains.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
@@ -714,6 +724,10 @@ class RoutingTest(unittest.TestCase):
              "203.0.113.25", "192.0.2.15"),
             (fallback_config, "before-fallback.txt", "change-route.test", "change-route.test\n",
              "203.0.113.25", "192.0.2.15"),
+            (helper_config, "classify.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
+            (helper_config, "enabled.txt", "change-route.test", "change-route.test\n",
+             "203.0.113.25", "192.0.2.15"),
         ):
             with self.subTest(file=relative), self.restart_fixture() as tree:
                 local_config = tree / "conf.d/forward-local.yaml"
@@ -722,6 +736,9 @@ class RoutingTest(unittest.TestCase):
                         '  - tag: extra_local_domains\n    type: domain_set\n    args: {files: ["local domains.txt"]}\n'
                     )
                 (tree / "local domains.txt").touch()
+                if config == helper_config:
+                    for path in ("classify.txt", "enabled.txt"):
+                        (tree / path).write_text(rule, encoding="ascii")
                 rules = tree / relative
                 rules.write_text("", encoding="utf-8")
                 with router(self.binary, tree, config=config) as (port, api):

@@ -33,6 +33,12 @@ class PrepareCacheTests(unittest.TestCase):
                 "cache": {"type": "cache", "args": {"dump_file": str(MOD.CACHE_DUMP)}},
             }
             self.assertEqual(MOD.routing_files(Path(td), plugins), ["routes.txt"])
+            plugins["entry"]["args"][0] = {"matches": "qname &gate.txt", "exec": "$classify"}
+            plugins["classify"] = {"type": "sequence", "args": [{"exec": "$nested"}]}
+            plugins["nested"] = {"type": "sequence", "args": [
+                {"matches": "qname $routes", "exec": "mark 1"},
+            ]}
+            self.assertEqual(MOD.routing_files(Path(td), plugins), ["gate.txt", "routes.txt"])
 
     def test_special_profile_does_not_block_startup_or_preserve_auto_lists(self):
         with tempfile.TemporaryDirectory() as td:
