@@ -142,7 +142,7 @@ for addr in '192.0.2.20:8765' ':8765' '[::]:8765' '[::ffff:192.0.2.20]:8765'; do
 done
 # Существующий токен для нового conf.d должен подходить серверу даже при --no-start.
 mkdir -p "$MOSDNS_MCP_ETC_DIR"
-for invalid_token in '' ' leading-space' $'first\nsecond'; do
+for invalid_token in '' ' leading-space' $'first\nsecond' $'bad\x7fvalue' $'\xc2\xa0space'; do
   printf '%s\n' "$invalid_token" > "$MOSDNS_MCP_ETC_DIR/token"
   chmod 0600 "$MOSDNS_MCP_ETC_DIR/token"
   before=$(sha256sum "$MOSDNS_MCP_ETC_DIR/token")

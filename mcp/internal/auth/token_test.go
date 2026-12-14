@@ -77,3 +77,18 @@ func TestLoadTokenFile(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectInvalidHeaderToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	for _, secret := range []string{"one\ntwo", "one\rtwo", "one\x00two", "one\x7ftwo"} {
+		if err := os.WriteFile(path, []byte(secret+"\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadToken("", path); err == nil {
+			t.Error("file accepted an invalid HTTP header byte")
+		}
+		if _, err := LoadToken(secret, ""); err == nil {
+			t.Error("environment accepted an invalid HTTP header byte")
+		}
+	}
+}

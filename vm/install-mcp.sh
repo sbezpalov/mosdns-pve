@@ -313,7 +313,10 @@ try:
 except OSError:
     sys.exit("не удалось прочитать файл токена MCP")
 secret = raw.rstrip(b"\r\n")
-if len(raw) > 65536 or not secret or secret.strip() != secret or b"\n" in secret or b"\r" in secret:
+text = secret.decode("utf-8", "surrogateescape")
+if len(raw) > 65536 or not secret or text.strip() != text or any(
+    (b < 32 and b != 9) or b == 127 for b in secret
+):
     sys.exit("некорректное содержимое файла токена MCP")
 PY
 fi

@@ -40,6 +40,11 @@ func FromString(secret string) (Token, error) {
 	if trimmed != secret {
 		return Token{}, fmt.Errorf("токен не должен начинаться или заканчиваться пробелом")
 	}
+	for i := 0; i < len(secret); i++ {
+		if b := secret[i]; (b < 0x20 && b != '\t') || b == 0x7f {
+			return Token{}, fmt.Errorf("токен содержит недопустимый символ заголовка HTTP")
+		}
+	}
 	return Token{sum: sha256.Sum256([]byte(secret)), set: true}, nil
 }
 
