@@ -23,7 +23,7 @@ def should_preserve_auto_lists(config_dir: Path) -> bool:
     try:
         with open_regular(conf) as stream:
             text = stream.read().decode("utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):
         return False
     preserve = False
     for raw in text.splitlines():

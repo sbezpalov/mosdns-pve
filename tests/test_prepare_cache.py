@@ -3,6 +3,8 @@
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,32 @@ SPEC.loader.exec_module(MOD)
 
 
 class PrepareCacheTests(unittest.TestCase):
+    def test_special_profile_does_not_block_startup_or_preserve_auto_lists(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "state").mkdir()
+            dump = root / MOD.CACHE_DUMP
+            dump.write_bytes(b"warm")
+            (root / "state/cache-routes.sha256").write_bytes(b"relaxed")
+            open_regular = MOD.open_regular
+            with patch.object(MOD, "open_regular", side_effect=lambda _: open_regular(os.devnull)), \
+                    patch.object(MOD, "route_digest", return_value=b"strict") as digest:
+                MOD.prepare_cache(root)
+            self.assertFalse(digest.call_args.kwargs["preserve_auto_lists"])
+            self.assertFalse(dump.exists())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX named pipe")
+    def test_fifo_profile_uses_default_policy(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            os.mkfifo(root / "update-lists.conf")
+            (root / "state").mkdir()
+            binary = self._make_fake_mosdns(root)
+            config = root / "config.yaml"
+            config.write_bytes(b'{"plugins":[]}')
+            subprocess.run([sys.executable, "-B", MOD.__file__, root, config, binary], check=True, timeout=10)
+            self.assertTrue((root / "state/cache-routes.sha256").is_file())
+
     def test_matching_stamp_does_not_authorize_dump_link(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
