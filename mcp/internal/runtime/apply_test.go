@@ -307,6 +307,28 @@ func TestLastGoodRejectsDamagedSnapshotBeforeChangingFiles(t *testing.T) {
 	}
 }
 
+func TestEmptyLegacySnapshotPreservesConfig(t *testing.T) {
+	for _, name := range []string{"last-good", "last-good.previous"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, ".mcp-backup", name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.yaml")
+			const original = "plugins: []\n"
+			if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := RestoreLastGood(dir); ok || err == nil {
+				t.Errorf("пустой снимок принят: %v %v", ok, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != original {
+				t.Fatalf("конфигурация повреждена: %q %v", got, err)
+			}
+		})
+	}
+}
+
 func TestLastGoodRestoresLegacySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, ".mcp-backup", "last-good.previous")

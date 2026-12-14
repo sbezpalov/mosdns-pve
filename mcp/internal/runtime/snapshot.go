@@ -192,6 +192,7 @@ func snapshotBackups(snapshot string, versioned bool) (map[string]string, error)
 	}
 
 	backups := make(map[string]string, len(rels))
+	hasFiles := false
 	for _, rel := range rels {
 		digest, listed := manifest[rel]
 		if versioned && !listed {
@@ -219,6 +220,10 @@ func snapshotBackups(snapshot string, versioned bool) (map[string]string, error)
 			}
 		}
 		backups[rel] = path
+		hasFiles = true
+	}
+	if !versioned && !hasFiles {
+		return nil, fmt.Errorf("в снимке прежнего формата нет ни одного файла конфигурации")
 	}
 	return backups, nil
 }
