@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/metrics"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/mosdnsapi"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/runtime"
@@ -761,7 +762,7 @@ func (s *Service) read(rel string) ([]byte, error) {
 	if s.Dir == "" {
 		return nil, fmt.Errorf("каталог конфигурации не задан")
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir, rel))
+	data, err := fileutil.ReadRegular(filepath.Join(s.Dir, rel))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", rel, err)
 	}
@@ -890,21 +891,31 @@ func (s *Service) Rollback(ctx context.Context, previous, dryRun, confirm, reloa
 		for _, rel := range runtime.Editable() {
 			backupPath := backups[rel]
 			curPath := filepath.Join(s.Dir, filepath.FromSlash(rel))
+			info, statErr := os.Lstat(curPath)
+			if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+				return nil, fmt.Errorf("проверка %s: %w", rel, statErr)
+			}
+			if statErr == nil && !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s должен быть обычным файлом без ссылки", rel)
+			}
 			if backupPath == "" {
-				if _, statErr := os.Lstat(curPath); statErr == nil {
+				if statErr == nil {
 					changes = append(changes, runtime.Change{Rel: rel, Delete: true})
-				} else if !errors.Is(statErr, os.ErrNotExist) {
-					return nil, fmt.Errorf("проверка %s: %w", rel, statErr)
 				}
 				continue
 			}
-			snapData, err := os.ReadFile(backupPath)
+			snapData, err := fileutil.ReadRegular(backupPath)
 			if err != nil {
 				return nil, fmt.Errorf("чтение снимка %s: %w", rel, err)
 			}
-			curData, curErr := os.ReadFile(curPath)
-			if curErr == nil && bytes.Equal(curData, snapData) {
-				continue
+			if statErr == nil {
+				curData, err := s.read(rel)
+				if err != nil {
+					return nil, err
+				}
+				if bytes.Equal(curData, snapData) {
+					continue
+				}
 			}
 			changes = append(changes, runtime.Change{Rel: rel, Data: snapData})
 		}
