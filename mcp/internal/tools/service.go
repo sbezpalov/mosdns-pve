@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -346,14 +345,14 @@ func (s *Service) ShowRoutes(context.Context) (RoutesView, error) {
 		{List: "threat_domains", File: "lists/threat-domains.txt", Editable: false, Enabled: &tdEnabled},
 		{List: "threat_ips", File: "lists/threat-ips.txt", Editable: false, Enabled: &tiEnabled},
 	} {
-		count, err := store.CountRulesFile(filepath.Join(s.Dir, item.File))
+		stats, err := store.InspectRulesFile(filepath.Join(s.Dir, item.File))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			return RoutesView{}, fmt.Errorf("%s: %w", item.File, err)
 		}
-		item.Count = count
+		item.Count = stats.Rules
 		view.Rules = append(view.Rules, item)
 	}
 	return view, nil
@@ -517,25 +516,22 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 		"lists/threat-domains.txt",
 		"lists/threat-ips.txt",
 	) {
-		full := filepath.Join(s.Dir, rel)
-		info, err := os.Stat(full)
-		if err != nil {
+		stats, err := store.InspectRulesFile(filepath.Join(s.Dir, rel))
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		lines, err := countLinesFile(full)
 		if err != nil {
-			return StatusView{}, err
+			return StatusView{}, fmt.Errorf("%s: %w", rel, err)
 		}
-		rulesCount, _ := store.CountRulesFile(full)
-		modTime := info.ModTime()
+		modTime := stats.Info.ModTime()
 		if stampTime, ok := s.listUpdatedAt(rel); ok {
 			modTime = stampTime
 		}
 		view.Files = append(view.Files, FileInfo{
 			Name:     rel,
-			Bytes:    info.Size(),
-			Lines:    lines,
-			Rules:    rulesCount,
+			Bytes:    stats.Info.Size(),
+			Lines:    stats.Lines,
+			Rules:    stats.Rules,
 			Modified: modTime.UTC().Format(time.RFC3339),
 		})
 	}
@@ -726,37 +722,6 @@ func (s *Service) rollbackPending(ctx context.Context, pending *runtime.Pending,
 		return true, errors.Join(fmt.Errorf("%w; файлы возвращены из копии и служба перезагружена с прежней конфигурацией", cause), pending.Finish())
 	}
 	return true, errors.Join(fmt.Errorf("%w; файлы возвращены из копии", cause), pending.Finish())
-}
-
-func countLinesFile(path string) (int, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	buf := make([]byte, 32*1024)
-	lines := 0
-	var lastByte byte
-	hasData := false
-	for {
-		n, err := f.Read(buf)
-		if n > 0 {
-			hasData = true
-			chunk := buf[:n]
-			lines += bytes.Count(chunk, []byte{'\n'})
-			lastByte = chunk[n-1]
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return 0, err
-		}
-	}
-	if hasData && lastByte != '\n' {
-		lines++
-	}
-	return lines, nil
 }
 
 func (s *Service) requireReload() error {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sbezpalov/mosdns-pve/mcp/internal/fileutil"
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/validate"
 )
 
@@ -48,25 +49,33 @@ func ListRules(content string) []string {
 	return out
 }
 
-// CountRulesFile подсчитывает правила в файле потоково (без загрузки всего списка в память).
-func CountRulesFile(path string) (int, error) {
-	f, err := os.Open(path)
+// RuleFileStats связывает счётчики с той же версией файла, из которой они прочитаны.
+type RuleFileStats struct {
+	Info  os.FileInfo
+	Lines int
+	Rules int
+}
+
+// InspectRulesFile подсчитывает строки и правила за один проход.
+func InspectRulesFile(path string) (RuleFileStats, error) {
+	f, info, err := fileutil.OpenRegular(path)
 	if err != nil {
-		return 0, err
+		return RuleFileStats{}, err
 	}
 	defer f.Close()
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
-	count := 0
+	stats := RuleFileStats{Info: info}
 	for scanner.Scan() {
+		stats.Lines++
 		if _, ok := ruleToken(scanner.Text()); ok {
-			count++
+			stats.Rules++
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return 0, err
+		return RuleFileStats{}, err
 	}
-	return count, nil
+	return stats, nil
 }
 
 // MutateRule добавляет или удаляет домен. Повторное добавление не дублирует строку.
