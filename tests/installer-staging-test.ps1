@@ -62,6 +62,8 @@ try {
     }
   }
   $script:RepoRoot = $root
+  # Read only the checked-in defaults, even when invoked by another script.
+  $ParamsFile = ''
   $defaults = Read-ExampleDefault
   if (-not $defaults.ContainsKey('INSTALL_ZABBIX_AGENT') -or $defaults['INSTALL_ZABBIX_AGENT'] -ne 'no') {
     throw 'Read-ExampleDefault missing INSTALL_ZABBIX_AGENT default'
