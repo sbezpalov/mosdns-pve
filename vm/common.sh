@@ -397,14 +397,28 @@ confirm_startup_recovery() (
   retire_startup_recovery
 )
 
+require_trial_file() {
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+    log "ОШИБКА: для проверки нужен доступный обычный файл: $1"
+    return 1
+  fi
+}
+
 # copy_tree SRC DST — копия «живого» дерева конфигурации для пробного запуска
 # (без каталога state и служебных .update.*).
 copy_tree() {
   src=$1
   dst=$2
+  require_trial_file "$src/config.yaml" || return 1
   mkdir -p "$dst/lists" "$dst/generated" "$dst/state" "$dst/conf.d" || return 1
   cp -f "$src/config.yaml" "$dst/" || return 1
   if [ -d "$src/conf.d" ]; then
+    # cp -RP сохраняет ссылки, но может перенести в пробное дерево и FIFO.
+    special=$(find "$src/conf.d/." ! -type d ! -type f ! -type l -print) || return 1
+    if [ -n "$special" ]; then
+      log "ОШИБКА: специальный файл в конфигурации: $special"
+      return 1
+    fi
     cp -RP "$src/conf.d/." "$dst/conf.d/" || return 1
   fi
   for f in "$src"/*.txt "$src"/*.yaml "$src"/*.yml "$src"/*.json "$src"/*.pem "$src"/*.crt "$src"/*.key \
@@ -412,11 +426,13 @@ copy_tree() {
     [ -e "$f" ] || continue
     relative=${f#"$src"/}
     [ "$relative" != config.yaml ] || continue
+    require_trial_file "$f" || return 1
     cp -f "$f" "$dst/$relative" || return 1
   done
 }
 
 mosdns_config_json() {
+  require_trial_file "$1" || return 1
   "$MOSDNS_BIN" config conv -i "$1" -o "$2" >/dev/null 2>&1
 }
 
