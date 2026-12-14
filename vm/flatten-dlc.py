@@ -14,6 +14,7 @@ MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 SITE_NAME = re.compile(r"[a-z0-9!-]+", re.ASCII | re.IGNORECASE)
 ATTRIBUTE = re.compile(r"[a-z0-9!]+", re.ASCII | re.IGNORECASE)
 RULE_TYPES = {"domain", "full", "keyword", "regexp"}
+NO_ATTRIBUTES = frozenset()
 
 
 def site_name(name):
@@ -49,10 +50,12 @@ def read_categories(filename):
 
 
 def attributes(tokens, prefix):
+    if not tokens:
+        return NO_ATTRIBUTES
     values = frozenset(token[len(prefix):].lower() for token in tokens if token.startswith(prefix))
     if any(not ATTRIBUTE.fullmatch(value) for value in values):
         raise ValueError(f"invalid attributes: {tokens!r}")
-    return values
+    return values or NO_ATTRIBUTES
 
 
 def parse_categories(categories):
@@ -96,8 +99,7 @@ def flatten(entries, includes, root):
     # Keep one iterator per active category instead of copying the entire
     # inclusion path and consuming a Python call frame for each edge.
     active = {}
-    empty = frozenset()
-    stack = [(iter([(site_name(root), empty, empty)]), empty, empty)]
+    stack = [(iter([(site_name(root), NO_ATTRIBUTES, NO_ATTRIBUTES)]), NO_ATTRIBUTES, NO_ATTRIBUTES)]
     while stack:
         children, required, denied = stack[-1]
         child = next(children, None)
@@ -111,8 +113,10 @@ def flatten(entries, includes, root):
             raise ValueError(f"cyclic include: {' -> '.join((*active, name))}")
         if name not in entries:
             raise ValueError(f"unknown category: {name!r}")
-        required = required | wanted
-        denied = denied | banned
+        if wanted:
+            required = required | wanted
+        if banned:
+            denied = denied | banned
         key = (name, required, denied)
         if key in visited:
             continue

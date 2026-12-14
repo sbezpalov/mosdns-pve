@@ -1,4 +1,5 @@
 import io
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -54,6 +55,16 @@ class FlattenDlcTest(unittest.TestCase):
         self.assertEqual(self.ads.read_bytes(), (
             b"domain:other.example\ndomain:tracker.example\nfull:ads.example\n"
         ))
+
+    def test_unfiltered_rules_share_immutable_attributes(self):
+        parse = runpy.run_path(str(SCRIPT))["parse_categories"]
+        entries, _ = parse({"base": "one.example\ntwo.example &other\nthree.example @ads\n"})
+        rules = dict(entries["base"])
+        empty = rules["domain:one.example"]
+        self.assertIsInstance(empty, frozenset)
+        self.assertFalse(empty)
+        self.assertIs(empty, rules["domain:two.example"])
+        self.assertEqual(rules["domain:three.example"], {"ads"})
 
     def test_category_link_is_rejected(self):
         link = tarfile.TarInfo("fixture/data/category-ads-all")
