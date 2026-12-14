@@ -100,6 +100,28 @@ class FlattenDlcTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected_error, result.stderr)
 
+    def test_deep_includes_and_shared_categories(self):
+        depth = 1200
+        files = {f"c{i}": f"include:c{i + 1}\n" for i in range(depth)}
+        files.update({
+            "category-ru": "include:c0 @ru\ninclude:c0 @other\n",
+            "category-ads-all": "include:c0 @-ru\n",
+            f"c{depth}": "a.example @ru\nb.example @other\nc.example\n",
+        })
+        self.write_archive(files)
+        result = self.convert()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ru.read_bytes(), b"domain:a.example\ndomain:b.example\n")
+        self.assertEqual(self.ads.read_bytes(), b"domain:b.example\ndomain:c.example\n")
+
+        files[f"c{depth}"] = "include:c1199\n"
+        self.write_archive(files)
+        result = self.convert()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cyclic include", result.stderr)
+        self.assertEqual(self.ru.read_bytes(), b"domain:a.example\ndomain:b.example\n")
+        self.assertEqual(self.ads.read_bytes(), b"domain:b.example\ndomain:c.example\n")
+
 
 if __name__ == "__main__":
     unittest.main()

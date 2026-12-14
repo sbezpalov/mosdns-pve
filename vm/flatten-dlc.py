@@ -93,20 +93,33 @@ def flatten(entries, includes, root):
     visited = set()
     rules = set()
 
-    def walk(name, required, denied, active):
+    # Keep one iterator per active category instead of copying the entire
+    # inclusion path and consuming a Python call frame for each edge.
+    active = {}
+    empty = frozenset()
+    stack = [(iter([(site_name(root), empty, empty)]), empty, empty)]
+    while stack:
+        children, required, denied = stack[-1]
+        child = next(children, None)
+        if child is None:
+            stack.pop()
+            if stack:
+                active.popitem()
+            continue
+        name, wanted, banned = child
         if name in active:
             raise ValueError(f"cyclic include: {' -> '.join((*active, name))}")
         if name not in entries:
             raise ValueError(f"unknown category: {name!r}")
+        required = required | wanted
+        denied = denied | banned
         key = (name, required, denied)
         if key in visited:
-            return
+            continue
         visited.add(key)
         rules.update(rule for rule, attrs in entries[name] if required <= attrs and not denied & attrs)
-        for target, wanted, banned in includes[name]:
-            walk(target, required | wanted, denied | banned, (*active, name))
-
-    walk(site_name(root), frozenset(), frozenset(), ())
+        active[name] = None
+        stack.append((iter(includes[name]), required, denied))
     return sorted(rules)
 
 
