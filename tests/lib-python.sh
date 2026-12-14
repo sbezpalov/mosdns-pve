@@ -27,9 +27,9 @@ tests_ensure_python3() {
     return 1
   }
   [ "$resolved" = python3 ] && return 0
-  mkdir -p "$bindir"
-  printf '#!/bin/sh\nexec %s "$@"\n' "$resolved" > "$bindir/python3"
-  chmod +x "$bindir/python3"
+  mkdir -p -- "$bindir" || return 1
+  printf '#!/bin/sh\nexec %s "$@"\n' "$resolved" > "$bindir/python3" || return 1
+  chmod +x -- "$bindir/python3" || return 1
   case ":$PATH:" in
     *":$bindir:"*) ;;
     *) PATH="$bindir:$PATH" ;;

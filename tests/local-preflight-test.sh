@@ -35,4 +35,28 @@ if compgen -G "$work/tmp/mosdns-local-test.*" >/dev/null; then
   echo 'после отказа Python остался временный каталог' >&2
   exit 1
 fi
+(
+  # shellcheck source=tests/lib-python.sh
+  . "$root/tests/lib-python.sh"
+  tests_find_python() { printf '%s\n' python; }
+  original_path=$PATH
+  touch "$work/not-a-dir"
+  mkdir -p "$work/blocked/python3"
+  for dest in "$work/not-a-dir/bin" "$work/blocked"; do
+    if tests_ensure_python3 "$dest" 2>/dev/null; then
+      echo 'ошибка создания python3 проигнорирована' >&2
+      exit 1
+    fi
+    [ "$PATH" = "$original_path" ] || { echo 'после ошибки изменён PATH' >&2; exit 1; }
+  done
+  chmod() { return 1; }
+  if tests_ensure_python3 "$work/no-exec"; then
+    echo 'ошибка установки прав python3 проигнорирована' >&2
+    exit 1
+  fi
+  [ "$PATH" = "$original_path" ] || exit 1
+  unset -f chmod
+  tests_ensure_python3 "$work/ready"
+  [ "$(command -v python3)" = "$work/ready/python3" ] || exit 1
+)
 echo 'Подготовка локального теста проверена.'
