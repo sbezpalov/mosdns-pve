@@ -878,7 +878,7 @@ TI_CURL_FAIL=1 threat_updater "$domain_urls" "$ip_urls"
 grep -Fxq 'domain:malware.example' "$MOSDNS_DIR/lists/threat-domains.txt"
 touch -t 200001010000 "$cache/threat-domains.txt"
 threat_updater "$domain_urls" "$ip_urls"
-grep -Eq '^# mosdns-ti-cache-v2 [0-9a-f]{64} [0-9]+ [0-9]+$' "$cache/threat-domains.txt"
+grep -Eq '^# mosdns-ti-cache-v3 [0-9a-f]{64} [0-9]+ [0-9]+ [0-9a-f]{64}$' "$cache/threat-domains.txt"
 [ ! -e "$cache/threat-domains.urls" ]
 [ "$(cat "$RESTART_STATE")" = 3 ]
 [ "$(stat -c %Y "$marker")" = "$(stat -c %Y "$cache/threat-domains.txt")" ]

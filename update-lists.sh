@@ -655,8 +655,6 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
       return 0
     fi
   done
-  cache_hash=$(printf '%s' "$norm_urls" | python3 -c \
-    'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
   info "загрузка TI-фида $name"
   dl_ok=1
   idx=0
@@ -691,11 +689,8 @@ update_threat_layer() { # update_threat_layer NAME KIND URLS OUT
     fi
     if python3 "$THREAT_HELPER" "normalize-$kind" --out "$out" \
       --max-bytes "$THREAT_MAX_BYTES" --max-entries "$THREAT_MAX_ENTRIES" "$@"; then
-      payload_bytes=$(wc -c < "$out")
-      {
-        printf '# mosdns-ti-cache-v2 %s %s %s\n' "$cache_hash" "$((initial_budget - remaining))" "$payload_bytes"
-        cat "$out"
-      } > "$METADATA/threat-cache/$name.txt"
+      printf '%s' "$norm_urls" | python3 "$THREAT_HELPER" write-cache --file "$out" \
+        --raw-bytes "$((initial_budget - remaining))" --out "$METADATA/threat-cache/$name.txt" || return 1
       stage_threat_freshness "$name" "$METADATA/threat-cache/$name.txt"
       return 0
     fi

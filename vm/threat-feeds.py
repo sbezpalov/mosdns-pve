@@ -460,7 +460,27 @@ def cmd_normalize_ips(args: argparse.Namespace) -> None:
     out_path.write_text("".join(lines) if lines else _EMPTY_IPS + "\n", encoding="utf-8")
 
 
-def _cache_payload_size(args: argparse.Namespace, source: BinaryIO, size: int, urls: bytes) -> int:
+def cmd_write_cache(args: argparse.Namespace) -> None:
+    """Write only to the unpublished metadata directory of the current update."""
+    urls_hash = hashlib.sha256(sys.stdin.buffer.read()).hexdigest()
+    try:
+        with _open_regular(args.file) as source, open(args.out, "xb") as target:
+            size = os.fstat(source.fileno()).st_size
+            prefix = f"# mosdns-ti-cache-v3 {urls_hash} {args.raw_bytes} {size}".encode("ascii")
+            checksum = hashlib.sha256(prefix + b"\n")
+            target.write(prefix + b" " + b"0" * 64 + b"\n")
+            while chunk := source.read(65536):
+                checksum.update(chunk)
+                target.write(chunk)
+            if source.tell() != size:
+                raise ValueError("размер списка изменился при чтении")
+            target.seek(len(prefix) + 1)
+            target.write(checksum.hexdigest().encode("ascii"))
+    except (OSError, ValueError) as exc:
+        _fail(f"не удалось сохранить копию фида: {exc}")
+
+
+def _cache_metadata(args: argparse.Namespace, source: BinaryIO, size: int, urls: bytes) -> tuple[int, bytes, bytes]:
     header = source.readline(_CACHE_LINE_BYTES + 1)
     digest = hashlib.sha256(urls).hexdigest().encode("ascii")
     if header.startswith(b"# mosdns-ti-cache-"):
@@ -469,15 +489,18 @@ def _cache_payload_size(args: argparse.Namespace, source: BinaryIO, size: int, u
         fields = header.split()
         if len(fields) < 3 or fields[2] != digest:
             raise ValueError("изменились адреса источников")
-        if fields[1] == b"mosdns-ti-cache-v2" and len(fields) == 5 and all(
-            field.isdigit() for field in fields[3:]
-        ):
-            raw_size, payload_size = map(int, fields[3:])
+        if fields[1] in (b"mosdns-ti-cache-v2", b"mosdns-ti-cache-v3"):
+            has_checksum = fields[1] == b"mosdns-ti-cache-v3"
+            if len(fields) != (6 if has_checksum else 5) or not all(field.isdigit() for field in fields[3:5]):
+                raise ValueError("некорректный заголовок сохранённой копии")
+            raw_size, payload_size = map(int, fields[3:5])
             if raw_size > args.max_bytes:
                 raise ValueError("исходная загрузка превышает текущий лимит байтов")
             if size != len(header) + payload_size:
                 raise ValueError("размер сохранённого списка не совпадает с заголовком")
-            return payload_size
+            if has_checksum:
+                return payload_size, b" ".join(fields[:5]) + b"\n", fields[5]
+            return payload_size, b"", b""
         if fields[1] != b"mosdns-ti-cache-v1" or len(fields) != 3:
             raise ValueError("некорректный заголовок сохранённой копии")
         size -= len(header)
@@ -488,12 +511,15 @@ def _cache_payload_size(args: argparse.Namespace, source: BinaryIO, size: int, u
         source.seek(0)
     if size > args.max_bytes:
         raise ValueError("сохранённый список превышает текущий лимит байтов")
-    return size
+    return size, b"", b""
 
 
-def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: BinaryIO, remaining: int) -> None:
+def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: BinaryIO,
+                      remaining: int, prefix: bytes, expected: bytes) -> None:
     count = 0
+    checksum = hashlib.sha256(prefix)
     for raw_line in iter(lambda: source.readline(_CACHE_LINE_BYTES + 1), b""):
+        checksum.update(raw_line)
         remaining -= len(raw_line)
         if remaining < 0 or len(raw_line) > _CACHE_LINE_BYTES:
             raise ValueError("сохранённый список превышает допустимый размер")
@@ -521,6 +547,8 @@ def _copy_cache_rules(args: argparse.Namespace, source: BinaryIO, target: Binary
             target.write(line)
     if remaining:
         raise ValueError("размер сохранённого списка изменился при чтении")
+    if expected and checksum.hexdigest().encode("ascii") != expected:
+        raise ValueError("не совпала контрольная сумма сохранённой копии")
     if not count:
         empty = _EMPTY_DOMAINS if args.kind == "domains" else _EMPTY_IPS
         target.write((empty + os.linesep).encode("utf-8"))
@@ -539,10 +567,10 @@ def cmd_restore_cache(args: argparse.Namespace) -> None:
                 raise ValueError("время записи сохранённой копии в будущем")
             if args.max_days <= 0 or age > args.max_days * 86400:
                 raise ValueError("истёк срок хранения")
-            size = _cache_payload_size(args, source, metadata.st_size, urls)
+            size, prefix, expected = _cache_metadata(args, source, metadata.st_size, urls)
             output = Path(args.out)
             with tempfile.TemporaryFile(dir=output.parent) as staged:
-                _copy_cache_rules(args, source, staged, size)
+                _copy_cache_rules(args, source, staged, size, prefix, expected)
                 staged.seek(0)
                 with output.open("wb") as target:
                     shutil.copyfileobj(staged, target)
@@ -597,6 +625,11 @@ def main() -> None:
     p_ip.add_argument("--max-entries", type=int, default=250000)
     p_ip.add_argument("inputs", nargs="+")
 
+    p_write = sub.add_parser("write-cache", add_help=False)
+    p_write.add_argument("--file", required=True)
+    p_write.add_argument("--out", required=True)
+    p_write.add_argument("--raw-bytes", required=True, type=int)
+
     p_cache = sub.add_parser("restore-cache", add_help=False)
     p_cache.add_argument("--file", required=True)
     p_cache.add_argument("--legacy-urls", required=True)
@@ -618,6 +651,7 @@ def main() -> None:
         "build-ca-bundle": cmd_build_ca_bundle,
         "normalize-domains": cmd_normalize_domains,
         "normalize-ips": cmd_normalize_ips,
+        "write-cache": cmd_write_cache,
         "restore-cache": cmd_restore_cache,
         "curl-with-limit": cmd_curl_with_limit,
     }

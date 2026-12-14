@@ -33,6 +33,33 @@ def run_helper(*args, timeout=15, input_text=None):
 
 
 class ThreatFeedsHelperTest(unittest.TestCase):
+    def test_cache_checksum_covers_rules_and_download_size(self):
+        urls = "https://example.test/domains"
+        with tempfile.TemporaryDirectory() as tmp:
+            rules, cache, output = (Path(tmp) / name for name in ("rules", "cache", "out"))
+            payload = b"domain:test.example\r\n"
+            rules.write_bytes(payload)
+            result = run_helper("write-cache", "--file", str(rules), "--out", str(cache),
+                                "--raw-bytes", "13", input_text=urls)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            original = cache.read_bytes()
+            self.assertNotIn(urls.encode(), original)
+            args = ("restore-cache", "--file", str(cache), "--legacy-urls", str(Path(tmp) / "old.urls"),
+                    "--out", str(output), "--kind", "domains", "--drop-private", "yes",
+                    "--max-days", "7", "--max-entries", "1", "--max-bytes", "13")
+            result = run_helper(*args, input_text=urls)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_bytes(), payload)
+            for old, new in ((b"test.example", b"next.example"), (b" 13 ", b" 12 ")):
+                with self.subTest(field=old):
+                    self.assertIn(old, original)
+                    cache.write_bytes(original.replace(old, new))
+                    output.write_bytes(b"existing")
+                    result = run_helper(*args, input_text=urls)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("контрольная сумма", result.stderr)
+                    self.assertEqual(output.read_bytes(), b"existing")
+
     def test_cache_age_bounds_are_checked_before_rounding(self):
         helper = runpy.run_path(str(HELPER))
         urls = b"https://example.test/domains"
