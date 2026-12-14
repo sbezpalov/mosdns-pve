@@ -16,7 +16,7 @@ zabbix_export:
         Элементы Docker выключены: их включают на варианте compose вместе с макросом {$MOSDNS.DOCKER.MONITOR}.
       vendor:
         name: mosdns-pve
-        version: 7.0-8
+        version: 7.0-9
       groups:
         - name: Templates/Applications
       tags:
@@ -869,6 +869,12 @@ zabbix_export:
             - type: JSONPATH
               parameters:
                 - $.lists.ru_domains.age_sec
+              error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^[0-9]+$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000012
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ru_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
@@ -926,6 +932,12 @@ zabbix_export:
             - type: JSONPATH
               parameters:
                 - $.lists.ads_domains.age_sec
+              error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^[0-9]+$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000014
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.ads_domains.age)>{$MOSDNS.LISTS.STALE.SEC}'
@@ -969,6 +981,12 @@ zabbix_export:
             - type: JSONPATH
               parameters:
                 - $.lists.geoip_ru.age_sec
+              error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^[0-9]+$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000016
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.geoip_ru.age)>{$MOSDNS.LISTS.STALE.SEC}'
@@ -1026,6 +1044,12 @@ zabbix_export:
             - type: JSONPATH
               parameters:
                 - $.lists.threat_domains.age_sec
+              error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^[0-9]+$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de00000018
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_domains.age)>{$MOSDNS.THREAT.STALE.SEC}'
@@ -1083,6 +1107,12 @@ zabbix_export:
             - type: JSONPATH
               parameters:
                 - $.lists.threat_ips.age_sec
+              error_handler: DISCARD_VALUE
+            - type: REGEX
+              parameters:
+                - '^[0-9]+$'
+                - '\0'
+              error_handler: DISCARD_VALUE
           triggers:
             - uuid: 7b4c9e10a2f34d81b560c0de0000001a
               expression: 'last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.enabled)=1 and last(/Mosdns PVE by Zabbix agent 2/mosdns.lists.threat_ips.age)>{$MOSDNS.THREAT.STALE.SEC}'

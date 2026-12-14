@@ -255,6 +255,21 @@ def main():
         if "Mosdns PVE by Zabbix agent 2" not in expr and "{$MOSDNS." not in expr:
             fail(f"триггер без шаблона: {trig['name']}")
 
+    for name in ("ru_domains", "ads_domains", "geoip_ru", "threat_domains", "threat_ips"):
+        key = f"mosdns.lists.{name}.age"
+        item = next(item for item in items if item["key"] == key)
+        steps = item["preprocessing"]
+        if [step["type"] for step in steps] != ["JSONPATH", "REGEX"] or any(
+            step.get("error_handler") != "DISCARD_VALUE" for step in steps
+        ):
+            fail(f"{key}: пропущенные поля и null должны отбрасываться")
+        if steps[0]["parameters"] != [f"$.lists.{name}.age_sec"] or steps[1]["parameters"][1] != r"\0":
+            fail(f"{key}: ожидается возраст соответствующего списка без преобразования")
+        pattern = re.compile(steps[1]["parameters"][0])
+        for sample in ("0", "86400", "", "null", "-1", "1.5", "1s"):
+            if bool(pattern.search(sample)) != sample.isdigit():
+                fail(f"{key}: неверная обработка возраста {sample!r}")
+
     for metric in ("age", "rules"):
         key = f"mosdns.lists.ads_domains.{metric}"
         item = next(item for item in items if item["key"] == key)
