@@ -29,10 +29,21 @@ trap 'rm -rf -- "$work"' EXIT
 tests_ensure_python3 "$work/bin"
 export PYTHONUTF8=1
 
+download_release() {
+  local delay status
+  for delay in 0 1 2; do
+    if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
+      "$1" -o "$2" && return 0
+    status=$?
+    # Schannel can lose the TLS handshake before curl's transient retry logic applies.
+    [ "$status" -eq 35 ] || return "$status"
+  done
+  return "$status"
+}
+
 archive="$work/mosdns.zip"
-curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 \
-  "https://github.com/IrineSistiana/mosdns/releases/download/$version/mosdns-$target.zip" \
-  -o "$archive"
+download_release "https://github.com/IrineSistiana/mosdns/releases/download/$version/mosdns-$target.zip" "$archive"
 python3 -B -X utf8 - "$archive" "$work/$binary" "$digest" <<'PY'
 import hashlib
 import shutil

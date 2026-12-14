@@ -30,4 +30,40 @@ for script in build-template.sh vm/install-mosdns.sh vm/install-mcp.sh; do
     exit 1
   fi
 done
-echo 'Проверка изоляции curl пройдена.'
+# shellcheck disable=SC1090
+source <(sed -n '/^download_release() {/,/^}/p' tests/test-dns-release.sh)
+status=0
+download_release "$url" "$work/out" > "$work/stdout" 2> "$work/stderr" || status=$?
+[ "$status" -eq 1 ] && [ ! -s "$work/stdout" ] || exit 1
+(
+  export PATH="$work:$PATH" CURL_ATTEMPTS="$work/attempts"
+  printf '#!/bin/sh\nexit 0\n' > "$work/sleep"
+  cat > "$work/curl" <<'SH'
+#!/bin/sh
+attempts=$(cat "$CURL_ATTEMPTS")
+echo "$((attempts + 1))" > "$CURL_ATTEMPTS"
+if [ "$attempts" -lt "$CURL_FAILURES" ]; then exit "$CURL_ERROR"; fi
+for output do :; done
+printf 'bad archive' > "$output"
+exit 0
+SH
+  chmod +x "$work/sleep" "$work/curl"
+  check_attempts() {
+    local status=0
+    export CURL_ERROR=$1 CURL_FAILURES=$2
+    echo 0 > "$CURL_ATTEMPTS"
+    download_release https://example.invalid/release.zip "$work/out" || status=$?
+    [ "$(cat "$CURL_ATTEMPTS")" -eq "$3" ] && [ "$status" -eq "$4" ] || exit 1
+  }
+  check_attempts 35 2 3 0
+  check_attempts 35 3 3 35
+  check_attempts 60 1 1 60
+  check_attempts 22 1 1 22
+  unset MSYS2_ARG_CONV_EXCL
+  export CURL_ERROR=35 CURL_FAILURES=1
+  echo 0 > "$CURL_ATTEMPTS"
+  if bash tests/test-dns-release.sh > "$work/log" 2>&1; then exit 1; fi
+  grep -Fq 'SHA-256 архива не совпадает' "$work/log"
+  [ "$(cat "$CURL_ATTEMPTS")" -eq 2 ]
+)
+echo 'Проверка изоляции curl и повторов загрузки пройдена.'
