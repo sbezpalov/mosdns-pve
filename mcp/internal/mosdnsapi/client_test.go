@@ -72,11 +72,17 @@ func TestMetricsAndReady(t *testing.T) {
 
 func TestMetricsRejectsResponsesWithoutMosdnsSeries(t *testing.T) {
 	for name, body := range map[string]string{
-		"comments":  "# HELP mosdns_cache_hit_total cache hits\n",
-		"unrelated": "# HELP process_open_fds open files\nprocess_open_fds 10\n",
-		"label":     "app_state{name=\"mosdns_up\"} 1\n",
-		"malformed": "mosdns_cache_hit_total invalid\n",
-		"bad name":  "mosdns_cache-hits 1\n",
+		"comments":        "# HELP mosdns_cache_hit_total cache hits\n",
+		"unrelated":       "# HELP process_open_fds open files\nprocess_open_fds 10\n",
+		"label":           "app_state{name=\"mosdns_up\"} 1\n",
+		"malformed":       "mosdns_cache_hit_total invalid\n",
+		"bad name":        "mosdns_cache-hits 1\n",
+		"trailing text":   "mosdns_cache_hit_total 1 not-a-timestamp\n",
+		"extra fields":    "mosdns_cache_hit_total 1 1234 5678\n",
+		"duplicate label": "mosdns_cache_hit_total{tag=\"cache_main\",tag=\"cache_servfail\"} 1\n",
+		"missing comma":   "mosdns_cache_hit_total{tag=\"cache_main\"name=\"extra\"} 1\n",
+		"missing space":   "mosdns_cache_hit_total{tag=\"cache_main\"}1\n",
+		"empty label":     "mosdns_cache_hit_total{,} 1\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

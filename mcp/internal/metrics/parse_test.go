@@ -64,6 +64,14 @@ func TestParseRejectsBrokenLine(t *testing.T) {
 	}
 }
 
+func TestParseTimestampAndTrailingComma(t *testing.T) {
+	raw := "mosdns_cache_hit_total{tag=\"cache_main\",} 1e+06 1700000000000\n"
+	samples, err := Parse(strings.NewReader(raw))
+	if err != nil || len(samples) != 1 || samples[0].Value != 1e6 || samples[0].Labels["tag"] != "cache_main" {
+		t.Fatalf("метрика с меткой времени: %+v, %v", samples, err)
+	}
+}
+
 func TestParseQuotedBraceAndNaN(t *testing.T) {
 	raw := `
 mosdns_forward_query_total{tag="forward_local",upstream="a}b\"c\nd"} 5

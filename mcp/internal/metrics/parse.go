@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -83,11 +84,22 @@ func parseLine(line string) (Sample, error) {
 		if err != nil {
 			return Sample{}, fmt.Errorf("метки %s: %w", name, err)
 		}
-		rest = strings.TrimSpace(rest[end+1:])
+		rest = rest[end+1:]
+		if len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+			return Sample{}, fmt.Errorf("нет разделителя перед значением %s", name)
+		}
 	}
 	fields := strings.Fields(rest)
 	if len(fields) == 0 {
 		return Sample{}, fmt.Errorf("у ряда %s нет значения", name)
+	}
+	if len(fields) > 2 {
+		return Sample{}, fmt.Errorf("лишние поля ряда %s", name)
+	}
+	if len(fields) == 2 {
+		if _, err := strconv.ParseInt(fields[1], 10, 64); err != nil {
+			return Sample{}, fmt.Errorf("неверная метка времени ряда %s", name)
+		}
 	}
 	value, err := strconv.ParseFloat(fields[0], 64)
 	if err != nil {
@@ -136,20 +148,24 @@ func splitName(line string) (string, string, error) {
 	return "", "", fmt.Errorf("некорректный ряд %q", line)
 }
 
+var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
 func parseLabels(raw string) (map[string]string, error) {
 	out := map[string]string{}
 	rest := strings.TrimSpace(raw)
 	for rest != "" {
-		rest = strings.TrimLeft(rest, ", \t")
-		if rest == "" {
-			break
-		}
 		eq := strings.IndexByte(rest, '=')
 		if eq <= 0 {
 			return nil, fmt.Errorf("ожидалась метка в %q", raw)
 		}
-		key := rest[:eq]
-		rest = rest[eq+1:]
+		key := strings.TrimSpace(rest[:eq])
+		if !labelName.MatchString(key) {
+			return nil, fmt.Errorf("некорректное имя метки")
+		}
+		if _, exists := out[key]; exists {
+			return nil, fmt.Errorf("повторная метка %s", key)
+		}
+		rest = strings.TrimLeft(rest[eq+1:], " \t")
 		if !strings.HasPrefix(rest, `"`) {
 			return nil, fmt.Errorf("значение метки %s не в кавычках", key)
 		}
@@ -184,7 +200,13 @@ func parseLabels(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("незакрытое значение метки %s", key)
 		}
 		out[key] = b.String()
-		rest = rest[end+1:]
+		rest = strings.TrimLeft(rest[end+1:], " \t")
+		if rest != "" {
+			if rest[0] != ',' {
+				return nil, fmt.Errorf("после метки %s нужна запятая", key)
+			}
+			rest = strings.TrimLeft(rest[1:], " \t")
+		}
 	}
 	return out, nil
 }
