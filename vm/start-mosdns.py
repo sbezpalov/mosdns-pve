@@ -2,6 +2,7 @@
 """Run mosdns with the startup lock held until its configuration has been read."""
 
 import errno
+import ipaddress
 import json
 import os
 import re
@@ -81,6 +82,111 @@ def validate_ads_exceptions(path):
                 raise ValueError(f"{path}:{number}: ожидается full:имя.домен")
 
 
+def proxy_settings(path):
+    if path.is_symlink():
+        raise ValueError("dns-proxy.conf: символьная ссылка недопустима")
+    if not path.exists():
+        return None
+    if not path.is_file() or path.stat().st_size > 4096:
+        raise ValueError("dns-proxy.conf: ожидается обычный файл до 4096 байт")
+    settings = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key in settings or key not in {
+            "DNS_PROXY_MODE", "DNS_PROXY_ADDR", "DNS_PROXY_THRESHOLD_MS",
+        }:
+            raise ValueError(f"dns-proxy.conf:{number}: некорректное или повторное поле")
+        settings[key] = value
+    mode = settings.get("DNS_PROXY_MODE")
+    if mode == "direct":
+        return None
+    if mode != "proxy-fallback":
+        raise ValueError("DNS_PROXY_MODE должен быть direct или proxy-fallback")
+    endpoint = settings.get("DNS_PROXY_ADDR", "")
+    host, _, port = endpoint.rpartition(":")
+    try:
+        ip = ipaddress.IPv4Address(host)
+        if ip.is_unspecified or ip.is_multicast:
+            raise ValueError
+    except ValueError:
+        raise ValueError("DNS_PROXY_ADDR должен иметь формат IPv4:порт") from None
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+        raise ValueError("некорректный порт DNS_PROXY_ADDR")
+    delay = settings.get("DNS_PROXY_THRESHOLD_MS", "800")
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", delay) or int(delay) > 5000:
+        raise ValueError("DNS_PROXY_THRESHOLD_MS должен быть в диапазоне 1..5000")
+    return endpoint, int(delay)
+
+
+def proxy_chain(foreign, endpoint, delay):
+    plugins = foreign["plugins"]
+    groups = {p["tag"]: p for p in plugins if p.get("tag")}
+    route = groups["forward_foreign"]
+    if route["type"] != "fallback" or sum(p.get("tag") == "forward_foreign" for p in plugins) != 1:
+        raise ValueError("ожидался стандартный fallback forward_foreign")
+    added = []
+    for tag, scheme in (("forward_doh", "https://"), ("forward_dot", "tls://")):
+        group = groups[tag]
+        args = group["args"]
+        if group["type"] != "forward" or args.get("socks5") or args.get("enable_http3") or not args["upstreams"]:
+            raise ValueError(f"несовместимая группа {tag}")
+        for up in args["upstreams"]:
+            if not up["addr"].startswith(scheme) or up.get("socks5") or up.get("enable_http3"):
+                raise ValueError(f"нужен прямой TCP-канал для {tag}")
+        # Сохраняем dial_addr, имя для TLS и настройки каждого резолвера.
+        proxy_tag = "proxy_" + tag
+        added.append({"tag": proxy_tag, "type": "forward",
+                      "args": {**args, "socks5": endpoint}})
+        added.append({"tag": "seq_" + proxy_tag, "type": "sequence", "args": [
+            {"exec": "$" + proxy_tag}, {"matches": "!rcode 0 3", "exec": "drop_resp"},
+        ]})
+    route["tag"] = "direct_foreign"
+    added.append({"tag": "seq_direct_foreign", "type": "sequence", "args": [
+        {"exec": "$direct_foreign"}, {"matches": "!rcode 0 3", "exec": "drop_resp"},
+    ]})
+    added.append({"tag": "proxy_foreign", "type": "fallback", "args": {
+        "primary": "seq_proxy_forward_doh", "secondary": "seq_proxy_forward_dot", "threshold": 1200,
+    }})
+    added.append({"tag": "forward_foreign", "type": "fallback", "args": {
+        "primary": "seq_direct_foreign", "secondary": "proxy_foreign", "threshold": delay,
+    }})
+    pos = plugins.index(route) + 1
+    plugins[pos:pos] = added
+
+
+def prepare_proxy(binary, directory, data, stage, account):
+    settings = proxy_settings(directory / "conf.d/dns-proxy.conf")
+    if settings is None:
+        return
+    rel = "conf.d/forward-foreign.yaml"
+    includes = data.get("include")
+    # mosdns_kit.py разворачивает include при подготовке пробных слушателей.
+    if not includes:
+        try:
+            proxy_chain(data, *settings)
+        except (KeyError, TypeError, AttributeError) as error:
+            raise ValueError("несовместимый формат встроенных групп DNS") from error
+        return
+    if not isinstance(includes, list) or includes.count(rel) != 1:
+        raise ValueError("для proxy-fallback нужен один include conf.d/forward-foreign.yaml")
+    target = stage / "foreign.json"
+    subprocess.run([binary, "config", "conv", "-i", directory / rel, "-o", target],
+                   check=True, stdout=subprocess.DEVNULL, timeout=STARTUP_TIMEOUT)
+    foreign = json.loads(target.read_bytes())
+    try:
+        proxy_chain(foreign, *settings)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError("несовместимый формат forward-foreign.yaml") from error
+    target.write_text(json.dumps(foreign), encoding="utf-8")
+    target.chmod(0o640)
+    if account:
+        os.chown(target, 0, account.pw_gid)
+    includes[includes.index(rel)] = str(target)
+
+
 def start(binary, directory, config, trial_port=None, ready_file=None):
     import pwd
 
@@ -106,6 +212,7 @@ def start(binary, directory, config, trial_port=None, ready_file=None):
         api = data.get("api")
         if not isinstance(api, dict) or api.get("http") != expected_api:
             raise ValueError(f"API mosdns должен слушать только {expected_api}")
+        prepare_proxy(binary, Path(directory), data, stage, account)
         fifo = stage / "loaded"
         os.mkfifo(fifo, 0o640)
         # mosdns читает include до корневого списка plugins и загружает plugins по порядку.

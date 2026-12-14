@@ -26,4 +26,5 @@ mcp/certs/
 **/*.key
 *.ppk
 mosdns/threat-feed.token
+dns-proxy.conf
 *.token

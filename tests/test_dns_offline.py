@@ -2,8 +2,10 @@
 
 import contextlib
 import errno
+import json
 import random
 import re
+import runpy
 import shutil
 import socket
 import socketserver
@@ -368,6 +370,43 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(query(self.port, "98.10.10.10.in-addr.arpa", 12), (0, ["ad98.ad.test"]))
         # обратная ad-зона вне ptr-nets (частная сеть) тоже уходит на AD DNS
         self.assertEqual(query(self.port, "1.55.16.172.in-addr.arpa", 12), (0, ["ad55.ad.test"]))
+
+    def test_proxy_fallback(self):
+        helper = runpy.run_path(str(ROOT / "vm/start-mosdns.py"))
+        with self.restart_fixture() as tree:
+            rel = "conf.d/forward-foreign.yaml"
+            shutil.copyfile(ROOT / "mosdns" / rel, tree / rel)
+            policy = tree / "conf.d/dns-proxy.conf"
+            data = {"include": [rel]}
+            prepare = helper["prepare_proxy"]
+            prepare(self.binary, tree, data, tree, None)
+            self.assertEqual(data["include"], [rel])
+            base = "DNS_PROXY_MODE=proxy-fallback\nDNS_PROXY_ADDR=192.0.2.10:1080\n"
+            for invalid in (base + base, base.replace("1080", "65536"), base.replace("192.0.2.10", "host"),
+                            base + "DNS_PROXY_THRESHOLD_MS=0", base + "DNS_PROXY_THRESHOLD_MS=5001"):
+                policy.write_text(invalid, encoding="ascii")
+                with self.assertRaises(ValueError):
+                    prepare(self.binary, tree, data, tree, None)
+            policy.write_text(base, encoding="ascii")
+            prepare(self.binary, tree, data, tree, None)
+            target = Path(data["include"][0])
+            self.assertEqual(target, tree / "foreign.json")
+            config = (ROOT / "config.yaml").read_text(encoding="utf-8").replace(rel, target.name)
+            with router(self.binary, tree, config=config):
+                pass
+            inline = json.loads(target.read_bytes())
+            groups = {p["tag"]: p["args"] for p in inline["plugins"]}
+            self.assertEqual(groups["forward_foreign"], {
+                "primary": "seq_direct_foreign", "secondary": "proxy_foreign", "threshold": 800})
+            for name in ("forward_doh", "forward_dot"):
+                self.assertNotIn("socks5", groups[name])
+                self.assertEqual(groups["proxy_" + name], {**groups[name], "socks5": "192.0.2.10:1080"})
+            original = tree / "original.json"
+            subprocess.run([self.binary, "config", "conv", "-i", tree / rel, "-o", original], check=True)
+            inline = json.loads(original.read_bytes())
+            policy.write_text(base + "DNS_PROXY_THRESHOLD_MS=650", encoding="ascii")
+            prepare(self.binary, tree, inline, tree, None)
+            self.assertEqual(inline["plugins"][-1]["args"]["threshold"], 650)
 
     def test_ads_exception_syntax(self):
         import runpy
