@@ -8,6 +8,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 # shellcheck source=tests/lib-python.sh
 . "$ROOT/tests/lib-python.sh"
 tests_ensure_python3 "$WORK/bin"
+unset MOSDNS_MCP_VERSION MOSDNS_MCP_SHA256 REQUIRE_SHA256 GITHUB_API MOSDNS_MCP_REPO TEST_MCP_VERSION
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -23,7 +24,7 @@ mkdir -p "$PKG/openrc" "$PKG/scripts"
 cat > "$PKG/mosdns-mcp" <<'SH'
 #!/bin/sh
 case "${1:-}" in
-  version|--version) printf 'mosdns-mcp 0.2.0\n' ;;
+  version|--version) printf '%s\n' "${TEST_MCP_VERSION-mosdns-mcp 0.2.0}" ;;
   fingerprint) printf 'SHA256 Fingerprint=AA:BB:CC:DD\n' ;;
   *) exit 0 ;;
 esac
@@ -94,6 +95,41 @@ if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$BAD_SHA" > "$WOR
   fail "принят неверный SHA-256 архива mosdns-mcp"
 fi
 [ ! -e "$MOSDNS_MCP_BIN" ] || fail "бинарник установлен при неверном SHA-256"
+
+# Верная сумма архива не подтверждает версию вложенного бинарника.
+for reported in 'mosdns-mcp 0.1.9' 'another-tool 0.2.0' '' $'mosdns-mcp 0.2.0\nextra'; do
+  if TEST_MCP_VERSION="$reported" sh "$ROOT/vm/install-mcp.sh" --version v0.2.0 \
+    --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --no-start > "$WORK/version.log" 2>&1; then
+    fail "принята неверная версия бинарника mosdns-mcp"
+  fi
+  grep -Fq 'верси' "$WORK/version.log" || fail "нет диагностики версии бинарника"
+  [ ! -e "$VM" ] && [ ! -e "$RC_LOG" ] || fail "файлы или служба изменены до проверки версии"
+done
+
+# latest должен сверять версию с выбранным тегом, даже если сумма совпала.
+jq -n --arg digest "sha256:$GOOD_SHA" --arg arch "$arch" '[{
+  tag_name:"v0.2.1", draft:false, prerelease:false,
+  assets:[{name:("mosdns-mcp_0.2.1_linux_" + $arch + ".tar.gz"),
+           browser_download_url:"https://example.invalid/mcp.tar.gz", digest:$digest}]
+}]' > "$WORK/releases.json"
+if MOCK_RELEASES="$WORK/releases.json" MOCK_ARCHIVE="$ARCHIVE" sh -c '
+  curl() {
+    while [ "$#" -gt 3 ]; do shift; done
+    [ "$2" = -o ] || return 2
+    case "$1" in
+      https://api.github.com/*/releases\?*) cp "$MOCK_RELEASES" "$3" ;;
+      https://example.invalid/mcp.tar.gz) cp "$MOCK_ARCHIVE" "$3" ;;
+      *) return 2 ;;
+    esac
+  }
+  installer=$1
+  shift
+  . "$installer"
+' sh "$ROOT/vm/install-mcp.sh" --no-start > "$WORK/latest.log" 2>&1; then
+  fail "latest принял бинарник другой версии"
+fi
+grep -Fq 'v0.2.0 вместо v0.2.1' "$WORK/latest.log" || fail "latest не сверил версию с тегом"
+[ ! -e "$VM" ] && [ ! -e "$RC_LOG" ] || fail "публикация до сверки с тегом"
 
 if sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --acl 0.0.0.0/0 > "$WORK/badacl.log" 2>&1; then
   fail "принят открытый ACL 0.0.0.0/0"
@@ -185,7 +221,7 @@ for target in "$MOSDNS_MCP_INIT" "$MOSDNS_MCP_ETC_DIR/token" "$MOSDNS_MCP_CONFD"
 done
 rm -f -- "$MOSDNS_MCP_ETC_DIR/token"
 # 2. Loopback установка: токен 0600 создан, не утек в лог, TLS не создаётся
-sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
+sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" --version v0.2.0 \
   --listen 127.0.0.1:8765 --no-tls --acl '127.0.0.1/32,::ffff:192.0.2.20/128' > "$WORK/loop.log" 2>&1
 [ -x "$MOSDNS_MCP_BIN" ] || fail "mosdns-mcp не установлен"
 [ -s "$MOSDNS_MCP_ETC_DIR/token" ] || fail "не сгенерирован токен MCP"

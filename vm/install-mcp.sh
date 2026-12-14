@@ -74,8 +74,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+release_tag() {
+  case "$1" in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'
+}
+
 case "${REQUIRE_SHA256:-1}" in 0|1) ;; *) die "REQUIRE_SHA256 должен быть 0 или 1" ;; esac
-[ "$version" = latest ] || printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$' \
+[ "$version" = latest ] || release_tag "$version" \
   || die "версия должна быть latest или vX.Y.Z"
 
 need_cmd python3 sha256sum uname mktemp cp mv chmod mkdir
@@ -171,6 +177,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 tar_path=
+tag=$version
 if [ -n "$archive" ]; then
   [ -f "$archive" ] && [ ! -L "$archive" ] || die "некорректный архив: $archive"
   tar_path=$work/archive.tar.gz
@@ -194,6 +201,7 @@ else
     tag=$(jq -er 'select(.draft == false) | .tag_name' "$rel_json") \
       || die "релиз является черновиком или не содержит tag_name"
   fi
+  release_tag "$tag" || die "некорректная версия релиза mosdns-mcp"
   [ "$version" = latest ] || [ "$version" = "$tag" ] || die "получен релиз $tag вместо $version"
   ver=${tag#v}
   asset="mosdns-mcp_${ver}_linux_${arch}.tar.gz"
@@ -298,8 +306,14 @@ fi
 [ -n "$pkg_bin" ] && [ -f "$pkg_bin" ] || die "в архиве не найден бинарник mosdns-mcp"
 
 chmod 0755 "$pkg_bin"
-ver_out=$("$pkg_bin" version 2>/dev/null || "$pkg_bin" --version 2>/dev/null) || die "бинарник mosdns-mcp не запускается"
-log "проверен бинарник: $(printf '%s' "$ver_out" | head -n 1)"
+ver_out=$("$pkg_bin" version 2>/dev/null) || ver_out=$("$pkg_bin" --version 2>/dev/null) || die "бинарник mosdns-mcp не запускается"
+case "$ver_out" in
+  "mosdns-mcp "*) actual=v${ver_out#mosdns-mcp } ;;
+  *) die "неверный ответ на запрос версии mosdns-mcp" ;;
+esac
+release_tag "$actual" || die "некорректная версия бинарника mosdns-mcp"
+[ "$tag" = latest ] || [ "$actual" = "$tag" ] || die "версия бинарника mosdns-mcp $actual вместо $tag"
+log "проверен бинарник: $ver_out"
 
 need_cmd flock
 bin_dir=$(dirname -- "$MCP_BIN")
