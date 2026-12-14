@@ -611,7 +611,7 @@ dig @127.0.0.1 metrika.yandex.ru A +short
 
 ### Обновление списков
 
-Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter с поддержкой `@@||domain^` и `$important`), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`. Для `DLC_URLS`, `ADGUARD_URLS` и `GEOIP_RU_*_URLS` можно указать несколько зеркал через пробел, а флаг `USE_ETAG=yes` включает HTTP-кэш `If-None-Match` (`304 Not Modified`). При сбое загрузки базовых списков настроенные TI-фиды продолжают обновляться поверх действующей базы, не сбрасывая отметку свежести `.last-update`.
+Обновление списков: скрипт скачивает geosite RU (v2fly `category-ru`), реклама (`category-ads-all` и AdGuard DNS filter с поддержкой `@@||domain^` и `$important`), geoip RU и (если настроены в `update-lists.conf`) внешние фиды безопасности `threat-domains`/`threat-ips`. Парсер AdGuard игнорирует пробелы и табуляцию по краям строки, в том числе у исключений. Для `DLC_URLS`, `ADGUARD_URLS` и `GEOIP_RU_*_URLS` можно указать несколько зеркал через пробел, а флаг `USE_ETAG=yes` включает HTTP-кэш `If-None-Match` (`304 Not Modified`). При сбое загрузки базовых списков настроенные TI-фиды продолжают обновляться поверх действующей базы, не сбрасывая отметку свежести `.last-update`.
 Если штатного `/etc/mosdns/update-lists.conf` нет, обновлятор использует окружение
 и значения по умолчанию. Явно заданный `MOSDNS_UPDATE_CONF` должен указывать
 на доступный для чтения обычный файл. Относительный путь считается от текущего

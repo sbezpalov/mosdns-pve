@@ -243,6 +243,18 @@ class MosdnsKitTests(unittest.TestCase):
             self.assertEqual(mosdns_kit.main(args), 1)
             self.assertEqual(target.read_bytes(), b"original")
 
+    def test_adguard_indentation_preserves_exceptions_and_priorities(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "rules"
+            src.write_bytes(
+                b"||calendar.example^\r\n  @@||calendar.example^\t\r\n"
+                b"\t||ads.example^$important\r\n@@||ads.example^\r\n"
+                b"  plain.example \n\t127.0.0.1 host.example # comment\n"
+                b"  ! ignored.example\n  # ignored.example\n  ||wrong .example^\n"
+            )
+            self.assertEqual(mosdns_kit._parse_adguard_file(src),
+                             {"ads.example", "plain.example", "host.example"})
+
     def test_parse_adguard_exceptions_and_important(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

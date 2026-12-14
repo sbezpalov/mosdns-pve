@@ -457,8 +457,8 @@ def _parse_adguard_file(path: Path) -> set[str]:
     important_excepted: set[str] = set()
     with path.open(encoding="utf-8-sig", errors="replace") as stream:
         for raw in stream:
-            line = raw.rstrip("\r\n")
-            if not line or line.lstrip(" \t").startswith(("!", "#")):
+            line = raw.strip(" \t\r\n")
+            if not line or line.startswith(("!", "#")):
                 continue
             m = _ADGUARD_ALLOW_RE.match(line)
             if m:
