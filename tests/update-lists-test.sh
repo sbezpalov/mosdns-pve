@@ -111,6 +111,7 @@ case "$url" in
     fi
     if [ -n "$dump_hdr" ]; then
       if [ "$url" = "$DLC_URL" ] && [ -n "${DLC_FORCE_304:-}" ]; then
+        if [ -n "${DLC_CHANGE_CACHE:-}" ]; then printf 'broken' > "$DLC_CHANGE_CACHE"; fi
         printf 'HTTP/1.1 304 Not Modified\r\nETag: %s\r\n\r\n' "$DLC_FORCE_304" > "$dump_hdr"
         printf '304'
         : > "$out"
@@ -342,6 +343,21 @@ check_unexpected_304() {
   grep -Fq 'неподтверждённый ответ HTTP 304' "$WORK/no-tag.log"
   unchanged
   printf '"v1"\n' > "$cache/$key.etag"
+  # Старый формат без суммы не подтверждает локальную копию.
+  if USE_ETAG=yes DLC_FORCE_304='"v1"' updater > "$WORK/legacy-tag.log" 2>&1; then exit 1; fi
+  grep -Fq 'неподтверждённый ответ HTTP 304' "$WORK/legacy-tag.log"
+  unchanged
+  cp "$cache/$key.etag" "$cache/$key.etag-v2"
+  { printf '"v1"\n'; cat "$DLC_URL"; } | sha256sum | cut -c1-64 >> "$cache/$key.etag-v2"
+  printf 'wrong' > "$cache/$key.body"
+  if USE_ETAG=yes DLC_FORCE_304='"v1"' updater > "$WORK/corrupt-tag.log" 2>&1; then exit 1; fi
+  grep -Fq 'неподтверждённый ответ HTTP 304' "$WORK/corrupt-tag.log"
+  unchanged
+  cp "$DLC_URL" "$cache/$key.body"
+  if USE_ETAG=yes DLC_CHANGE_CACHE="$cache/$key.body" DLC_FORCE_304='"v1"' updater > "$WORK/changed-tag.log" 2>&1; then exit 1; fi
+  grep -Fq 'не совпала контрольная сумма ETag-кеша' "$WORK/changed-tag.log"
+  unchanged
+  cp "$DLC_URL" "$cache/$key.body"
   if USE_ETAG=yes DLC_FORCE_304='"v2"' updater > "$WORK/different-tag.log" 2>&1; then
     printf 'Принят HTTP 304 с чужой меткой.\n' >&2
     exit 1
@@ -362,19 +378,21 @@ check_etag_publication() {
   prepare
   mkdir -p "$cache"
   key=$(dlc_cache_key)
-  for scenario in body etag interrupted complete; do
+  for scenario in body etag-v2 interrupted complete; do
     mkdir -p "$stage"
     printf 'old\n' > "$cache/$key.body"
     printf '"old"\n' > "$cache/$key.etag"
-    printf '"new"\n' > "$stage/$key.etag"
+    printf '"old"\n' > "$cache/$key.etag-v2"
+    printf '"new"\n' > "$stage/$key.etag-v2"
     if [ "$scenario" != interrupted ]; then printf 'new\n' > "$stage/$key.body"; fi
     if FAIL_ETAG_PATH="$cache/$key.$scenario" BASE_FAIL_DLC=1 updater; then exit 1; fi
     [ ! -e "$MOSDNS_DIR/lists/.prev.pending" ]
+    [ ! -e "$cache/$key.etag" ]
     if [ "$scenario" = complete ]; then
-      grep -Fxq '"new"' "$cache/$key.etag"
+      grep -Fxq '"new"' "$cache/$key.etag-v2"
       grep -Fxq new "$cache/$key.body"
-    elif [ -f "$cache/$key.etag" ]; then
-      grep -Fxq '"old"' "$cache/$key.etag"
+    elif [ -f "$cache/$key.etag-v2" ]; then
+      grep -Fxq '"old"' "$cache/$key.etag-v2"
       grep -Fxq old "$cache/$key.body"
     fi
     unchanged
@@ -397,6 +415,7 @@ check_short_dlc_mirror() {
   [ "$(cat "$RESTART_STATE")" = 1 ]
   key=$(dlc_cache_key)
   [ ! -e "$MOSDNS_DIR/lists/.etag-cache/$key.etag" ]
+  [ ! -e "$MOSDNS_DIR/lists/.etag-cache/$key.etag-v2" ]
 }
 check_short_dlc_mirror
 

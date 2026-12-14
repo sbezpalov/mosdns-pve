@@ -173,15 +173,16 @@ finish_list_metadata() (
     if mkdir -p -- "$etag_dir"; then
       # Метка разрешает повторное использование тела. При сбое между
       # переименованиями следующая загрузка должна идти без If-None-Match.
-      for tag in "$staged_etag"/*.etag; do
+      for tag in "$staged_etag"/*.etag-v2; do
         [ -f "$tag" ] && [ ! -L "$tag" ] || continue
         key=${tag##*/}
-        key=${key%.etag}
+        key=${key%.etag-v2}
         body="$staged_etag/$key.body"
-        rm -f -- "$etag_dir/$key.etag" || continue
+        # Старый обновлятор при откате не должен передать сумму в HTTP-заголовке.
+        rm -f -- "$etag_dir/$key.etag" "$etag_dir/$key.etag-v2" || continue
         [ -f "$body" ] && [ ! -L "$body" ] || continue
         if ! mv -fT "$body" "$etag_dir/$key.body" ||
-          ! mv -fT "$tag" "$etag_dir/$key.etag"; then
+          ! mv -fT "$tag" "$etag_dir/$key.etag-v2"; then
           log 'ПРЕДУПРЕЖДЕНИЕ: не удалось сохранить пару ETag и тела ответа'
         fi
       done
@@ -286,6 +287,43 @@ etag_key() {
   printf '%s' "$1" | python3 -B -c 'import hashlib,sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
+etag_record() { # write BODY BUDGET TAG | read BODY BUDGET RECORD
+  python3 -B - "$@" <<'PY'
+import hashlib
+import re
+import sys
+
+mode, body, budget, value = sys.argv[1:]
+try:
+    if mode == "read":
+        with open(value, "rb") as record:
+            tag, expected, end = record.read(8192).split(b"\n")
+        if end:
+            sys.exit(1)
+    else:
+        tag = value.encode("utf-8")
+    if len(tag) > 8000 or not re.fullmatch(rb'(?:W/)?"[!#-~]*"', tag):
+        sys.exit(1)
+    digest = hashlib.sha256(tag + b"\n")
+    remaining = int(budget)
+    with open(body, "rb") as stream:
+        while chunk := stream.read(min(65536, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                sys.exit(1)
+            digest.update(chunk)
+    checksum = digest.hexdigest().encode("ascii")
+    if mode == "read":
+        if checksum != expected:
+            sys.exit(1)
+        sys.stdout.buffer.write(tag)
+    else:
+        sys.stdout.buffer.write(tag + b"\n" + checksum + b"\n")
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+}
+
 etag_header_value() {
   python3 -B - "$1" <<'PY'
 import sys
@@ -337,10 +375,10 @@ fetch_base() { # SOURCE URL OUT
   if [ "$USE_ETAG" = yes ]; then
     fb_key=$(etag_key "$2")
     fb_hdr=$WORK/hdr-$fb_key
-    fb_etag_file=$LISTS_DIR/.etag-cache/$fb_key.etag
+    fb_etag_file=$LISTS_DIR/.etag-cache/$fb_key.etag-v2
     fb_body_cache=$LISTS_DIR/.etag-cache/$fb_key.body
     if [ -f "$fb_etag_file" ] && [ ! -L "$fb_etag_file" ] && [ -f "$fb_body_cache" ] && [ ! -L "$fb_body_cache" ]; then
-      fb_etag=$(cat -- "$fb_etag_file" 2>/dev/null || true)
+      fb_etag=$(etag_record read "$fb_body_cache" "$base_remaining" "$fb_etag_file") || fb_etag=
     fi
   fi
   fb_code=$(
@@ -377,6 +415,11 @@ fetch_base() { # SOURCE URL OUT
       return 1
     fi
     cp -f "$fb_body_cache" "$3" || return 1
+    # Файл мог измениться за время HTTP-запроса. Проверяем именно рабочую копию.
+    if ! copied_tag=$(etag_record read "$3" "$base_remaining" "$fb_etag_file") || [ "$copied_tag" != "$fb_etag" ]; then
+      log "не совпала контрольная сумма ETag-кеша для $1"
+      return 1
+    fi
     base_remaining=$((base_remaining - received))
     return 0
   fi
@@ -393,8 +436,8 @@ fetch_base() { # SOURCE URL OUT
     new_etag=$(etag_header_value "$fb_hdr")
     if [ -n "$new_etag" ]; then
       if ! cp -f "$3" "$METADATA/etag-cache/$fb_key.body" ||
-        ! printf '%s\n' "$new_etag" > "$METADATA/etag-cache/$fb_key.etag"; then
-        rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body" || return 1
+        ! etag_record write "$METADATA/etag-cache/$fb_key.body" "$received" "$new_etag" > "$METADATA/etag-cache/$fb_key.etag-v2"; then
+        rm -f -- "$METADATA/etag-cache/$fb_key.etag-v2" "$METADATA/etag-cache/$fb_key.body" || return 1
       fi
     fi
   fi
@@ -421,7 +464,7 @@ fetch_geoip() { # fetch_geoip OUT FAMILY URL...
       fi
       log "$mirror вернуло некорректный список"
     fi
-    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag-v2" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$raw_geoip" || return 1
     base_remaining=$available
   done
@@ -456,7 +499,7 @@ fetch_dlc() { # fetch_dlc URL...
         log "$label вернуло некорректный архив"
       fi
     fi
-    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag-v2" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$WORK/dlc.tgz"
     base_remaining=$available
   done
@@ -478,7 +521,7 @@ fetch_adguard() { # fetch_adguard URL...
       fi
       log "$label вернуло пустой или некорректный список"
     fi
-    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag" "$METADATA/etag-cache/$fb_key.body"
+    [ -z "$fb_key" ] || rm -f -- "$METADATA/etag-cache/$fb_key.etag-v2" "$METADATA/etag-cache/$fb_key.body"
     rm -f -- "$WORK/adguard.txt"
     base_remaining=$available
   done
