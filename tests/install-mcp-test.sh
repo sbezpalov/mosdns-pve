@@ -56,6 +56,11 @@ SH
 cat > "$WORK/bin/rc-service-mock" <<'SH'
 #!/bin/sh
 printf 'rc-service\n' >> "$RC_LOG"
+if [ "${INTERRUPT_RESTART:-}" = yes ] && [ ! -e "$RC_LOG.interrupted" ]; then
+  : > "$RC_LOG.interrupted"
+  kill -TERM "$PPID"
+  exit 1
+fi
 if [ -n "${EXPECTED_BIN_SHA:-}" ]; then
   [ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$EXPECTED_BIN_SHA" ] || exit 1
   printf 'previous-version-started\n' >> "$RC_LOG"
@@ -154,6 +159,13 @@ grep -Fq "export MOSDNS_MCP_TLS_CERT='$MOSDNS_MCP_ETC_DIR/tls/cert.pem'" "$MOSDN
 # 5. OpenRC принимает только прежний бинарник. Установка должна сообщить об отказе.
 printf '\n# previous release\n' >> "$MOSDNS_MCP_BIN"
 previous_sha=$(sha256sum "$MOSDNS_MCP_BIN")
+status=0
+INTERRUPT_RESTART=yes EXPECTED_BIN_SHA="$previous_sha" sh "$ROOT/vm/install-mcp.sh" \
+  --archive "$ARCHIVE" --sha256 "$GOOD_SHA" > "$WORK/term.log" 2>&1 || status=$?
+[ "$status" -eq 143 ] || fail "не сохранён код SIGTERM ($status)"
+[ "$(sha256sum "$MOSDNS_MCP_BIN")" = "$previous_sha" ] || fail "после SIGTERM остался новый бинарник"
+grep -Fxq 'previous-version-started' "$RC_LOG" || fail "после SIGTERM не восстановлена служба"
+: > "$RC_LOG"
 if EXPECTED_BIN_SHA="$previous_sha" sh "$ROOT/vm/install-mcp.sh" --archive "$ARCHIVE" --sha256 "$GOOD_SHA" \
   > "$WORK/restart.log" 2>&1; then
   fail "скрыта ошибка запуска новой версии MCP"

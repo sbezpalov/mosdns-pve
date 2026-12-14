@@ -137,12 +137,28 @@ esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-mcp-install.XXXXXX") || die "не удалось создать временный каталог"
 stage_bin=
 backup_bin=
+rollback_pending=0
 cleanup() {
+  # Не передаём службе игнорирование сигналов при повторном запуске.
+  trap ':' INT TERM HUP
+  # После атомарного mv исходный путь исчезает, даже если сигнал пришёл
+  # до выполнения следующей команды оболочки.
+  if [ "$rollback_pending" -eq 1 ] && [ ! -e "$stage_bin" ]; then
+    if ! mv -fT "$backup_bin" "$MCP_BIN"; then
+      log "ОШИБКА: не удалось вернуть mosdns-mcp, копия сохранена в $backup_bin"
+    elif restart_mcp; then
+      log "прежняя версия mosdns-mcp восстановлена и запущена"
+    else
+      log "ОШИБКА: прежний бинарник mosdns-mcp восстановлен, но служба не запустилась"
+    fi
+    backup_bin=
+  fi
   if [ -n "$stage_bin" ]; then rm -f -- "$stage_bin"; fi
   if [ -n "$backup_bin" ]; then rm -f -- "$backup_bin"; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -419,14 +435,12 @@ if [ "$start_svc" -eq 1 ]; then
 fi
 
 # До завершения подготовки TLS и conf.d оставляем прежний бинарник на месте.
+if [ -n "$backup_bin" ]; then rollback_pending=1; fi
 mv -fT "$stage_bin" "$MCP_BIN"
-stage_bin=
 if [ "$start_svc" -eq 1 ] && ! restart_mcp; then
   [ -n "$backup_bin" ] || die "не удалось запустить mosdns-mcp, предыдущей копии нет"
-  previous=$backup_bin
-  backup_bin=
-  mv -fT "$previous" "$MCP_BIN" || die "не удалось вернуть mosdns-mcp, копия сохранена в $previous"
-  restart_mcp || die "прежний бинарник mosdns-mcp восстановлен, но служба не запустилась"
-  die "не удалось запустить новую версию mosdns-mcp, прежняя версия восстановлена и запущена"
+  die "не удалось запустить новую версию mosdns-mcp"
 fi
+rollback_pending=0
+stage_bin=
 log "установка mosdns-mcp завершена -> $MCP_BIN"
