@@ -126,7 +126,7 @@ OpenRC нужен, когда слушатель HTTP или unix-сокет д�
 | `MOSDNS_MCP_TRANSPORT` | `stdio` | `stdio` или `http` |
 | `MOSDNS_MCP_LISTEN` | `127.0.0.1:8765` | `host:port` или путь сокета (`/run/mosdns-mcp.sock`) |
 | `MOSDNS_MCP_SOCKET_MODE` | `0660` | режим сокета; запись для «остальных» отклоняется |
-| `MOSDNS_MCP_ACL` | `127.0.0.1/32,::1/128` | кто может открыть HTTP |
+| `MOSDNS_MCP_ACL` | `127.0.0.1/32,::1/128` | разрешённые IP и CIDR через запятую. Пустой элемент внутри списка, в начале или в конце приводит к ошибке запуска |
 | `MOSDNS_MCP_TOKEN` | пусто | bearer-токен; в Git не класть |
 | `MOSDNS_MCP_TOKEN_FILE` | пусто | файл токена, режим `0600`; если задан, важнее переменной |
 | `MOSDNS_MCP_TLS_CERT` / `MOSDNS_MCP_TLS_KEY` | пусто | пара для удалённого слушателя |

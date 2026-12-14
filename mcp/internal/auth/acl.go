@@ -22,10 +22,10 @@ func ParseACL(raw string) (ACL, error) {
 		raw = DefaultACL
 	}
 	var out ACL
-	for _, part := range strings.Split(raw, ",") {
+	for i, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			continue
+			return ACL{}, fmt.Errorf("пустой элемент ACL на позиции %d", i+1)
 		}
 		_, network, err := net.ParseCIDR(part)
 		if err != nil {
@@ -47,9 +47,6 @@ func ParseACL(raw string) (ACL, error) {
 			return ACL{}, fmt.Errorf("сеть %s открывает MCP всем адресам IPv4", network)
 		}
 		out.nets = append(out.nets, network)
-	}
-	if len(out.nets) == 0 {
-		return ACL{}, fmt.Errorf("ACL пустой")
 	}
 	return out, nil
 }

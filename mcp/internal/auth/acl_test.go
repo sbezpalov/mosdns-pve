@@ -42,6 +42,15 @@ func TestACLCustomAndRejectWorld(t *testing.T) {
 	}
 }
 
+func TestACLRejectsEmptyEntries(t *testing.T) {
+	for _, raw := range []string{",127.0.0.1", "127.0.0.1,", "127.0.0.1,,::1", "127.0.0.1,  ,::1"} {
+		acl, err := ParseACL(raw)
+		if err == nil || acl.Allow(net.ParseIP("127.0.0.1")) {
+			t.Errorf("ParseACL(%q) не отклонил список целиком", raw)
+		}
+	}
+}
+
 func TestIPFromRemoteAddr(t *testing.T) {
 	ip, ok := IPFromRemoteAddr("127.0.0.1:54321")
 	if !ok || !ip.Equal(net.ParseIP("127.0.0.1")) {
