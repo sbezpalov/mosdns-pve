@@ -172,10 +172,7 @@ func (c *Client) getOK(ctx context.Context, target string, allowNotFound bool) e
 	defer resp.Body.Close()
 	const maxFlushBytes = 4096
 	n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxFlushBytes+1))
-	if resp.StatusCode == http.StatusNotFound && allowNotFound {
-		return nil
-	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(allowNotFound && resp.StatusCode == http.StatusNotFound) {
 		return fmt.Errorf("GET %s вернул %s", target, resp.Status)
 	}
 	if readErr != nil {

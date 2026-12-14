@@ -356,7 +356,7 @@ curl -s http://127.0.0.1:9099/metrics | head
 | Включить зону `.lan` | `mosdns-ctl lan on` (и раскомментированные строки `#lan:` в `hosts-home.txt`) |
 | Не отвечать на AAAA | `mosdns-ctl aaaa block` (вернуть: `mosdns-ctl aaaa pass`) |
 | Восстановить файлы после прерванного переключения или записи MCP | `mosdns-ctl recover` |
-| Сбросить кеш | `mosdns-ctl flush` проверяет HTTP 200 для обоих кешей. HTTP 404 допускается только для необязательного `cache_servfail`. |
+| Сбросить кеш | `mosdns-ctl flush` проверяет HTTP 200 для обоих кешей. HTTP 404 допускается только для необязательного `cache_servfail`. В MCP для обоих кодов требуется полный ответ с телом до 4 КиБ включительно. |
 | Обновить списки сейчас | `mosdns-update-lists`. Журнал доступен через `logread \| grep mosdns-update-lists`. |
 | Добавить свой allow/block/RU или Split-Horizon | `/etc/mosdns/extra-allow.txt`, `extra-block.txt`, `extra-ru.txt`, `hosts-override.txt`, `local-records.txt`, затем `mosdns-ctl reload` |
 | Сменить зарубежные резолверы | `/etc/mosdns/conf.d/forward-foreign.yaml`, затем `mosdns-ctl reload` |

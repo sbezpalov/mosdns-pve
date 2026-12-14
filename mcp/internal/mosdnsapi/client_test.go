@@ -186,6 +186,36 @@ func TestFlushCacheResponseLimit(t *testing.T) {
 	}
 }
 
+func TestFlushCacheRequiresCompleteSecondaryNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		declared string
+		ok       bool
+	}{
+		{"at limit", 4096, "", true},
+		{"oversized", 4097, "", false},
+		{"truncated", 1, "100", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/plugins/cache_servfail/flush" {
+					if tc.declared != "" {
+						w.Header().Set("Content-Length", tc.declared)
+					}
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write(make([]byte, tc.size))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client := &Client{BaseURL: srv.URL}
+			if err := client.FlushCache(t.Context()); (err == nil) != tc.ok {
+				t.Fatalf("cache_servfail HTTP 404: %v", err)
+			}
+		})
+	}
+}
+
 func TestFlushCacheAllowsOnlyMissingSecondaryCache(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusFound, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
