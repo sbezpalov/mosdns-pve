@@ -184,11 +184,12 @@ check A NOERROR 192.0.2.20 0 1
 SH
 bash -eu -s "$work" <<'SH'
 WORK=$1 E=$1 PORT=15353 API_PORT=15354 MOSDNS_BIN=false PID=
-source <(sed -n '/^start() {/,/^}/p' "$WORK/tests/local-test.sh")
+source <(sed -n '/^status() /,/^}/p; /^start() {/,/^}/p' "$WORK/tests/local-test.sh")
 render_listener_config() { printf 'udp %s 1\n' "$2" > "$4"; }
 trial_ports_free() { [ -s "$1" ] && [ "$busy" = no ]; }
 # Имитируем ответ от другого сервиса после завершения нашего процесса.
-q() { wait "$PID" 2>/dev/null || :; return 0; }
+q() { printf ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n'; }
+kill() { wait "$PID" 2>/dev/null || :; builtin kill "$@"; }
 busy=yes
 if start || [ -n "$PID" ]; then echo 'запуск при занятом порте' >&2; exit 1; fi
 busy=no
@@ -207,6 +208,33 @@ if [ -n "$(status example.test A)" ]; then
 fi
 rc=0
 [ "$(status example.test A)" = NOERROR ]
+SH
+bash -eu -s "$work" <<'SH'
+WORK=$1 E=$1 PORT=15353 API_PORT=15354 MOSDNS_BIN=true PID=
+source <(sed -n '/^status() /,/^}/p; /^start() {/,/^}/p' "$WORK/tests/local-test.sh")
+render_listener_config() { printf 'udp %s 1\n' "$2" > "$4"; }
+trial_ports_free() { return 0; }
+kill() { [ "$1" = -0 ]; }
+sleep() { :; }
+q() {
+  if [ ! -e "$WORK/first-probe" ]; then
+    touch "$WORK/first-probe"
+    printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 1\n' "$first"
+  else
+    touch "$WORK/retry"
+    printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 2\n' "$next"
+  fi
+}
+check_start() {
+  local first=$1 next=$2
+  rm -f "$WORK/first-probe" "$WORK/retry"
+  start "$3"
+  wait "$PID"
+  [ -e "$WORK/retry" ] || { echo "первый статус $first ошибочно подтвердил запуск ($3)" >&2; exit 1; }
+}
+check_start SERVFAIL NXDOMAIN normal
+check_start REFUSED NOERROR normal
+check_start NOERROR REFUSED acl
 SH
 # Прогон fallback имеет смысл только с подменённым резолвером и без кеша.
 sed -n '/^say "== fallback:/,/^start ||/p' "$work/tests/local-test.sh" > "$work/fallback.sh"

@@ -120,16 +120,18 @@ sh "$ROOT/update-lists.sh" --no-restart || { say "update-lists.sh заверши
 wc -l "$E"/lists/*.txt
 
 start() {
+  local mode=${1:-normal} code
   # Включаем текущие версии фрагментов после каждого изменения в тесте.
   render_listener_config "$E/config.yaml" "$PORT" "$API_PORT" "$WORK/listeners" > "$E/config.run.json" || return 1
   trial_ports_free "$WORK/listeners" || return 1
   "$MOSDNS_BIN" start -c "$E/config.run.json" -d "$E" > "$WORK/mosdns.log" 2>&1 &
   PID=$!
   for _ in $(seq 1 30); do
-    if q probe.home.arpa +noall +comments >/dev/null 2>&1 && kill -0 "$PID" 2>/dev/null; then
-      return 0
-    fi
+    code=$(status probe.home.arpa 2>/dev/null) || code=
     kill -0 "$PID" 2>/dev/null || { cat "$WORK/mosdns.log"; return 1; }
+    case "$mode:$code" in
+      normal:NOERROR|normal:NXDOMAIN|acl:REFUSED) return 0 ;;
+    esac
     sleep 0.5
   done
   return 1
@@ -306,7 +308,7 @@ say "== ACL: клиент вне lan-clients.txt получает REFUSED"
 cp -T "$ROOT/tests/forward-local.test.yaml" "$E/conf.d/forward-local.yaml" || exit 1
 grep -v '^127\.0\.0\.0/8$' "$E/lan-clients.txt" > "$E/lan-clients.tmp" || exit 1
 mv "$E/lan-clients.tmp" "$E/lan-clients.txt" || exit 1
-start || { say "mosdns не стартовал (acl)"; exit 1; }
+start acl || { say "mosdns не стартовал (acl)"; exit 1; }
 expect "запрос с 127.0.0.1 без записи в lan-clients -> REFUSED" '^REFUSED$' "$(status example.com A)"
 stop
 
