@@ -140,8 +140,8 @@ if not ptr_lines:
 if not name_lines:
     name_lines.append("# empty")
 
-ptr_out.write_text("\n".join(ptr_lines) + "\n", encoding="utf-8")
-names_out.write_text("\n".join(name_lines) + "\n", encoding="utf-8")
+ptr_out.write_bytes(("\n".join(ptr_lines) + "\n").encode("utf-8"))
+names_out.write_bytes(("\n".join(name_lines) + "\n").encode("utf-8"))
 PY
   chmod 0644 "$tmp" "$tmp_names" || die "не удалось установить права файлов PTR"
   if [ -e "$out" ] || [ -L "$out" ]; then

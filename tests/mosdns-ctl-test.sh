@@ -320,6 +320,15 @@ cp "$ROOT/mosdns/local-records.txt" "$MOSDNS_DIR/local-records.txt"
 printf '_mqtt._tcp.home.arpa. 300 IN TXT "a;b" ; comment\n' >> "$MOSDNS_DIR/local-records.txt"
 printf 'short.home.arpa. TXT "ok"\n' >> "$MOSDNS_DIR/local-records.txt"
 ctl gen-ptr
+python3 -B - "$ptr" "$MOSDNS_DIR/generated/local-names.txt" <<'PY'
+import sys
+from pathlib import Path
+
+for path in map(Path, sys.argv[1:]):
+    data = path.read_bytes()
+    if b"\r" in data or not data.endswith(b"\n"):
+        sys.exit(f"expected LF line endings in {path.name}")
+PY
 grep -Fxq '2.10.10.10.in-addr.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq '2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa. 300 IN PTR wb.home.arpa.' "$ptr"
 grep -Fxq 'full:dns.home.arpa' "$MOSDNS_DIR/generated/local-names.txt"
