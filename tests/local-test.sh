@@ -54,7 +54,11 @@ expect() { # expect "описание" "regexp (bash ERE)" значение
     FAIL=$((FAIL + 1)); say "  FAIL $1  (ожидалось /$2/, получено: ${v:-<пусто>})"
   fi
 }
-status() { q "$@" +noall +comments | sed -n 's/.*status: \([A-Z]*\).*/\1/p'; }
+status() {
+  local response
+  response=$(q "$@" +noall +comments) || return 1
+  sed -n 's/^;; .*status: \([A-Z0-9]*\),.*/\1/p' <<< "$response"
+}
 
 check_absence() {
   local name=$1 type=$2 response code answers

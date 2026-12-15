@@ -194,6 +194,20 @@ if start || [ -n "$PID" ]; then echo 'запуск при занятом пор�
 busy=no
 if start || [ -z "$PID" ]; then echo 'ошибка проверки завершившегося процесса' >&2; exit 1; fi
 SH
+bash -eu -s "$work" <<'SH'
+source <(sed -n '/^status() /,/^}/p' "$1/tests/local-test.sh")
+q() {
+  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 10\n'
+  return "$rc"
+}
+rc=9
+if [ -n "$(status example.test A)" ]; then
+  echo 'статус из прерванного ответа dig принят' >&2
+  exit 1
+fi
+rc=0
+[ "$(status example.test A)" = NOERROR ]
+SH
 # Прогон fallback имеет смысл только с подменённым резолвером и без кеша.
 sed -n '/^say "== fallback:/,/^start ||/p' "$work/tests/local-test.sh" > "$work/fallback.sh"
 mkdir -p "$work/etc/conf.d" "$work/state" "$work/etc/state"
