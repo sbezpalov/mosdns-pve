@@ -114,16 +114,39 @@ restore_pending_kit() (
   lock_startup || exit 1
   [ -d "$kit_pending" ] && [ ! -L "$kit_pending" ] || exit 1
   rm -f -- "$kit_pending/.restart-ready" || exit 1
+  [ -f "$kit_pending/count" ] && [ ! -L "$kit_pending/count" ] || exit 1
   IFS= read -r count < "$kit_pending/count" || exit 1
   case "$count" in ''|0*|*[!0-9]*) exit 1 ;; esac
   [ "${#count}" -le 5 ] || exit 1
-  restored=1
+  # Проверяем весь снимок до первой замены. Ссылки допустимы только как копии.
+  printf '%s\n' "$count" | cmp -s - "$kit_pending/count" || exit 1
+  for entry in "$kit_pending"/path-* "$kit_pending"/orig-* "$kit_pending"/absent-*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    number=${entry##*-}
+    case "$number" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    [ "${#number}" -le 5 ] && [ "$number" -le "$count" ] || exit 1
+  done
+  set --
   idx=0
   while [ "$idx" -lt "$count" ]; do
     idx=$((idx + 1))
-    target=$(cat "$kit_pending/path-$idx" && printf '.') || { restored=0; continue; }
+    [ -f "$kit_pending/path-$idx" ] && [ ! -L "$kit_pending/path-$idx" ] || exit 1
+    target=$(cat "$kit_pending/path-$idx" && printf '.') || exit 1
     target=${target%.}
-    [ -n "$target" ] || { restored=0; continue; }
+    [ -n "$target" ] || exit 1
+    original=$kit_pending/orig-$idx
+    absent=$kit_pending/absent-$idx
+    if [ -L "$original" ] || [ -f "$original" ]; then
+      [ ! -e "$absent" ] && [ ! -L "$absent" ] || exit 1
+    else
+      [ ! -e "$original" ] && [ -f "$absent" ] && [ ! -L "$absent" ] || exit 1
+    fi
+    set -- "$@" "$target"
+  done
+  restored=1
+  idx=0
+  for target do
+    idx=$((idx + 1))
     original=$kit_pending/orig-$idx
     if [ -L "$original" ]; then
       if [ -L "$target" ] &&

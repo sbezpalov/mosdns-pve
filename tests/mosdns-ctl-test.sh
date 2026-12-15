@@ -115,6 +115,30 @@ pending=$MOSDNS_SBIN_DIR/.mosdns-upgrade.pending
 printf 'fixture PTR\n' > "$ptr"
 cp "$ptr" "$WORK/expected-ptr"
 
+# Повреждение второй записи не должно менять первый файл.
+for damage in missing conflict short-count extra-line; do
+  mkdir "$pending"
+  : > "$pending/.switch"
+  printf '2\n' > "$pending/count"
+  for i in 1 2; do
+    printf '%s' "$WORK/current-$i" > "$pending/path-$i"
+    printf 'new\n' > "$WORK/current-$i"
+    printf 'old\n' > "$pending/orig-$i"
+  done
+  case "$damage" in
+    missing) rm "$pending/orig-2" ;;
+    conflict) : > "$pending/absent-2" ;;
+    short-count) printf '1\n' > "$pending/count" ;;
+    extra-line) printf '2\n1\n' > "$pending/count" ;;
+  esac
+  if ctl recover >"$WORK/damaged.log" 2>&1; then fail "принят повреждённый снимок: $damage"; fi
+  [ -d "$pending" ] || fail "потерян повреждённый снимок: $damage"
+  for i in 1 2; do
+    grep -Fxq new "$WORK/current-$i" || fail "частичный откат файла $i: $damage"
+  done
+  mv "$pending" "$WORK/damaged-$damage"
+done
+
 # Контрольные запросы продолжаются после ошибки dig.
 ctl test >/dev/null
 if FAIL_DIG_NAME=wb.home.arpa ctl test > "$WORK/check-queries" 2>&1; then
