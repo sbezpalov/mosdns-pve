@@ -123,9 +123,15 @@ def proxy_settings(path):
 
 def proxy_chain(foreign, endpoint, delay):
     plugins = foreign["plugins"]
-    groups = {p["tag"]: p for p in plugins if p.get("tag")}
+    groups = {}
+    for plugin in plugins:
+        tag = plugin.get("tag")
+        if tag:
+            if tag in groups:
+                raise ValueError("повтор тега плагина в конфигурации proxy-fallback")
+            groups[tag] = plugin
     route = groups["forward_foreign"]
-    if route["type"] != "fallback" or sum(p.get("tag") == "forward_foreign" for p in plugins) != 1:
+    if route["type"] != "fallback":
         raise ValueError("ожидался стандартный fallback forward_foreign")
     added = []
     for tag, scheme in (("forward_doh", "https://"), ("forward_dot", "tls://")):
@@ -143,7 +149,6 @@ def proxy_chain(foreign, endpoint, delay):
         added.append({"tag": "seq_" + proxy_tag, "type": "sequence", "args": [
             {"exec": "$" + proxy_tag}, {"matches": "!rcode 0 3", "exec": "drop_resp"},
         ]})
-    route["tag"] = "direct_foreign"
     added.append({"tag": "seq_direct_foreign", "type": "sequence", "args": [
         {"exec": "$direct_foreign"}, {"matches": "!rcode 0 3", "exec": "drop_resp"},
     ]})
@@ -153,7 +158,13 @@ def proxy_chain(foreign, endpoint, delay):
     added.append({"tag": "forward_foreign", "type": "fallback", "args": {
         "primary": "seq_direct_foreign", "secondary": "proxy_foreign", "threshold": delay,
     }})
+    # forward_foreign replaces the original route. All other tags must be free.
+    reserved = {p["tag"] for p in added} - {"forward_foreign"}
+    reserved.add("direct_foreign")
+    if not reserved.isdisjoint(groups):
+        raise ValueError("занят тег, необходимый для proxy-fallback")
     pos = plugins.index(route) + 1
+    route["tag"] = "direct_foreign"
     plugins[pos:pos] = added
 
 

@@ -228,6 +228,25 @@ def router(binary, tree, *, ports=None, ready_rcode=3, config=None):
 
 
 class ProbeTest(unittest.TestCase):
+    def test_proxy_chain_rejects_tag_conflicts_before_mutation(self):
+        build = runpy.run_path(str(ROOT / "vm/start-mosdns.py"))["proxy_chain"]
+        for tag in ("forward_doh", "forward_dot", "forward_foreign", "direct_foreign",
+                    "proxy_foreign", "seq_direct_foreign", "proxy_forward_doh", "proxy_forward_dot",
+                    "seq_proxy_forward_doh", "seq_proxy_forward_dot"):
+            with self.subTest(tag=tag):
+                data = {"plugins": [
+                    {"tag": tag, "type": "sequence", "args": []},
+                    {"tag": "forward_doh", "type": "forward",
+                     "args": {"upstreams": [{"addr": "https://dns.example/dns-query"}]}},
+                    {"tag": "forward_dot", "type": "forward",
+                     "args": {"upstreams": [{"addr": "tls://dns.example"}]}},
+                    {"tag": "forward_foreign", "type": "fallback"},
+                ]}
+                original = json.dumps(data)
+                with self.assertRaises(ValueError):
+                    build(data, "192.0.2.10:1080", 800)
+                self.assertEqual(json.dumps(data), original)
+
     def test_client_cannot_query_its_own_port(self):
         with patch.object(socket, "socket") as factory:
             client = factory.return_value.__enter__.return_value
