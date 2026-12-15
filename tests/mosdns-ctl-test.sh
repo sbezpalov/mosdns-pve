@@ -183,6 +183,27 @@ for bad in hosts-home.txt generated/hosts-node.txt local-records.txt generated/l
   cmp "$WORK/expected-ptr" "$broken/generated/ptr-home.txt"
 done
 
+# Некорректная кодировка входа не должна попадать в производные файлы.
+for bad in hosts-home.txt generated/hosts-node.txt local-records.txt; do
+  broken="$WORK/encoding-$bad"
+  mkdir -p "$broken/generated"
+  printf 'ok.home.arpa 192.0.2.1\n' > "$broken/hosts-home.txt"
+  printf 'bad\377.home.arpa 192.0.2.2\n' > "$broken/$bad"
+  for output in ptr-home.txt local-names.txt; do
+    cp "$WORK/expected-ptr" "$broken/generated/$output"
+  done
+  if MOSDNS_DIR="$broken" ctl gen-ptr > "$WORK/encoding.log" 2>&1; then
+    fail "gen-ptr принял неверную кодировку $bad"
+  fi
+  grep -Fq "${bad##*/}" "$WORK/encoding.log"
+  for output in ptr-home.txt local-names.txt; do
+    cmp "$WORK/expected-ptr" "$broken/generated/$output"
+  done
+  if [ "$bad" != generated/hosts-node.txt ]; then
+    [ ! -e "$broken/generated/hosts-node.txt" ] || fail "ошибка разбора создала hosts-node.txt"
+  fi
+done
+
 # Ошибка публикации local-names.txt не должна оставлять новую версию PTR.
 (
   export REAL_MV

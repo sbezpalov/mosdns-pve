@@ -46,11 +46,6 @@ gen_ptr() (
     fi
   done
   (umask 022; mkdir -p -- "$MOSDNS_DIR/generated") || die "не удалось создать каталог PTR"
-  if [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; then
-    if ! printf '# Узловые имена экземпляра (создаётся cloud-init или Docker).\n' > "$node_hosts" || ! chmod 0644 "$node_hosts"; then
-      die "не удалось подготовить hosts-node.txt"
-    fi
-  fi
   need_cmd python3
   stage=$(mktemp -d "$MOSDNS_DIR/generated/.ptr.XXXXXX") || die "не удалось подготовить каталог PTR"
   trap 'rm -rf -- "$stage"' EXIT
@@ -67,6 +62,12 @@ seen_names = set()
 ptr_lines = []
 name_lines = []
 
+def read_lines(path):
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError:
+        sys.exit(f"{path.name}: некорректный UTF-8")
+
 def add_name(token):
     if token.startswith(("domain:", "keyword:", "regexp:")):
         if token not in seen_names:
@@ -82,9 +83,9 @@ def add_name(token):
         name_lines.append(rule)
 
 for src in (node_path, hosts_path):
-    if not src.is_file():
+    if src == node_path and not src.is_file():
         continue
-    for raw in src.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in read_lines(src):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -127,7 +128,7 @@ def strip_zone_comment(raw):
     return raw.strip()
 
 if arb_path.is_file():
-    for raw in arb_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in read_lines(arb_path):
         line = strip_zone_comment(raw)
         if not line or line.startswith("$"):
             continue
@@ -144,6 +145,11 @@ ptr_out.write_bytes(("\n".join(ptr_lines) + "\n").encode("utf-8"))
 names_out.write_bytes(("\n".join(name_lines) + "\n").encode("utf-8"))
 PY
   chmod 0644 "$tmp" "$tmp_names" || die "не удалось установить права файлов PTR"
+  if [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; then
+    if ! printf '# Узловые имена экземпляра (создаётся cloud-init или Docker).\n' > "$node_hosts" || ! chmod 0644 "$node_hosts"; then
+      die "не удалось подготовить hosts-node.txt"
+    fi
+  fi
   if [ -e "$out" ] || [ -L "$out" ]; then
     cp -pP "$out" "$stage/previous" || die "не удалось сохранить прежние PTR"
   fi
