@@ -216,6 +216,30 @@ esac
 chmod +x "$WORK/bin/"*
 
 export PATH="$WORK/bin:$PATH" RESTART_CMD=restart-test CHECK_PORT=15553
+
+# Противоречивая отметка в конце снимка не должна затрагивать другие списки.
+MOSDNS_DIR="$WORK/list recovery" sh -eus "$ROOT" <<'SH'
+lists="$MOSDNS_DIR/lists"
+mkdir -p "$lists/.pending"
+. "$1/vm/common.sh"
+for name in $mosdns_list_names; do
+  printf 'current\n' > "$lists/$name.txt"
+  printf 'old\n' > "$lists/.pending/$name.txt"
+done
+: > "$lists/.pending/threat-ips.absent"
+if restore_pending_lists "$lists"; then
+  printf 'принят снимок с копией и отметкой отсутствия одного списка\n' >&2
+  exit 1
+fi
+for name in $mosdns_list_names; do
+  grep -Fxq current "$lists/$name.txt"
+done
+rm "$lists/.pending/threat-ips.txt"
+restore_pending_lists "$lists"
+grep -Fxq old "$lists/ru-domains.txt"
+[ ! -e "$lists/threat-ips.txt" ]
+SH
+
 export DLC_URL="$WORK/dlc.tgz" ADGUARD_URL="$WORK/adguard" EXTRA_ADS_URLS="$WORK/extra-ads" GEOIP_RU_V4_URLS="$WORK/geo4"
 export GEOIP_RU_V6_URLS="$WORK/geo6-wrong-family $WORK/geo6"
 export MIN_RU_DOMAINS=1 MIN_ADS_DOMAINS=1 MIN_GEOIP_RANGES=1 CURL_OPTS=-fsS

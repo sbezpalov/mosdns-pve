@@ -333,10 +333,12 @@ restore_pending_lists() (
   # Готовим все файлы до первой подмены. Снимок остаётся на месте для повторного отката.
   for name in $mosdns_list_names; do
     old="$snapshot/$name.txt"
-    if [ -f "$old" ] || [ -L "$old" ]; then
+    absent="$snapshot/$name.absent"
+    if [ -L "$old" ] || [ -f "$old" ]; then
+      [ ! -e "$absent" ] && [ ! -L "$absent" ] || exit 1
       cp -pP "$old" "$stage/$name.txt" || exit 1
     else
-      [ -f "$snapshot/$name.absent" ] || exit 1
+      [ ! -e "$old" ] && [ -f "$absent" ] && [ ! -L "$absent" ] || exit 1
     fi
   done
   for name in $mosdns_list_names; do
