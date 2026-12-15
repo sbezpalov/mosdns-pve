@@ -463,6 +463,13 @@ class RoutingTest(unittest.TestCase):
                               encoding="ascii")
             # Malformed endpoints must not silently turn into a valid HTTPS target.
             original = route.read_text(encoding="ascii")
+            valid = {"tag": "forward_doh", "type": "forward", "args": {"upstreams": [
+                {"addr": "https://first.invalid/dns-query", "dial_addr": "192.0.2.1"},
+            ]}}
+            for plugins in ([valid, valid], [{**valid, "type": "sequence"}]):
+                with self.subTest(types=[item["type"] for item in plugins]):
+                    route.write_text(json.dumps({"plugins": plugins}), encoding="ascii")
+                    check(3)
             for addr, dial in (("first.invalid", "192.0.2.1:0"), ("first.invalid:0", "192.0.2.1"),
                                ("first.invalid:", "192.0.2.1"), ("first.invalid", "192.0.2.1:"),
                                ("first.invalid", "192.0.2.1/path")):

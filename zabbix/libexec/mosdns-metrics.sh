@@ -384,8 +384,10 @@ def targets(directory, binary):
         subprocess.run([binary, "config", "conv", "-i", directory / "conf.d/forward-foreign.yaml",
                         "-o", out], timeout=2, check=True, stdout=subprocess.DEVNULL)
         plugins = json.loads(out.read_bytes())["plugins"]
-    group = next(p for p in plugins if p.get("tag") == "forward_doh")
-    for up in group["args"]["upstreams"]:
+    groups = [p for p in plugins if p.get("tag") == "forward_doh"]
+    if len(groups) != 1 or groups[0].get("type") != "forward":
+        return
+    for up in groups[0]["args"]["upstreams"]:
         try:
             url = urlsplit(up["addr"])
             if url.scheme != "https" or not url.hostname or url.netloc.endswith(":") or url.port == 0:
