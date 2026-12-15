@@ -394,6 +394,12 @@ apply_switch() (
   lock_maintenance "$MAINTENANCE_LOCK"
   try_lock_kit_publication || die "не удалось получить блокировку переключения"
   lock_startup || die "не удалось получить блокировку запуска"
+  # gen_ptr создаёт отсутствующий hosts-node.txt при любом переключении.
+  node_hosts=$MOSDNS_DIR/generated/hosts-node.txt
+  if [ "$action" = switch_lan ] || { [ ! -e "$node_hosts" ] && [ ! -L "$node_hosts" ]; }; then
+    set -- "$@" "$node_hosts"
+  fi
+  set -- "$@" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
   backup=$(mktemp -d "$pending_root/.mosdns-ctl.XXXXXX")
   publishing=0
   # shellcheck disable=SC2329  # Вызывается обработчиком EXIT.
@@ -485,14 +491,10 @@ case "$cmd" in
     fi ;;
   aaaa)
     case "${1:-}" in block|pass) ;; *) usage ;; esac
-    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt" ;;
+    apply_switch switch_aaaa "$1" "$MOSDNS_DIR/conf.d/aaaa-policy.yaml" ;;
   lan)
     case "${1:-}" in on|off) ;; *) usage ;; esac
-    if [ -f "$MOSDNS_DIR/generated/hosts-node.txt" ]; then
-      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/hosts-node.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
-    else
-      apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
-    fi ;;
+    apply_switch switch_lan "$1" "$MOSDNS_DIR/local-zones.txt" "$MOSDNS_DIR/hosts-home.txt" ;;
   querylog)
     if [ "$confd" = /etc/conf.d/mosdns ] &&
       { [ "$RESTART_CMD" = /usr/local/sbin/mosdns-restart ] || [ -x /usr/local/sbin/docker-entrypoint.sh ]; }; then
@@ -516,7 +518,7 @@ case "$cmd" in
         ;;
       *) usage ;;
     esac
-    apply_switch switch_querylog "$action" "$confd" "$MOSDNS_DIR/generated/ptr-home.txt" "$MOSDNS_DIR/generated/local-names.txt"
+    apply_switch switch_querylog "$action" "$confd"
     if [ -n "$auto_off_mins" ]; then
       self_script=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
       (

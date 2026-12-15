@@ -268,12 +268,16 @@ cmp "$WORK/expected-ptr" "$ptr"
 [ ! -e "$pending" ]
 
 # Обрыв после публикации требует восстановления конфигурации и повторного перезапуска.
+node_hosts="$MOSDNS_DIR/generated/hosts-node.txt"
+rm -f "$node_hosts"
 if RESTART_SCENARIO=interrupt ctl aaaa block > "$WORK/interrupted-restart.log" 2>&1; then
   fail "прерванный перезапуск вернул успех"
 fi
+[ -f "$pending/.restart" ] || { cat "$WORK/interrupted-restart.log" >&2; fail "не достигнут перезапуск"; }
 cmp "$ROOT/mosdns/conf.d/aaaa-policy.block.yaml" "$aaaa"
-[ -f "$pending/.restart" ]
+[ -f "$node_hosts" ] || fail "gen-ptr не создал hosts-node.txt"
 if RESTART_SCENARIO=fail-always ctl recover; then fail "ошибка перезапуска подтвердила откат"; fi
+[ ! -e "$node_hosts" ] || fail "после отката остался новый hosts-node.txt"
 cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$aaaa"
 cmp "$WORK/expected-ptr" "$ptr"
 [ -d "$pending" ]
@@ -289,6 +293,7 @@ cmp "$WORK/expected-ptr" "$ptr"
 [ "$(cat "$RESTART_COUNT")" = 0 ]
 
 if RESTART_SCENARIO=fail ctl aaaa block; then exit 1; fi
+[ ! -e "$node_hosts" ] || fail "автоматический откат оставил новый hosts-node.txt"
 cmp "$ROOT/mosdns/conf.d/aaaa-policy.pass.yaml" "$aaaa"
 cmp "$WORK/expected-ptr" "$ptr"
 [ "$(cat "$RESTART_COUNT")" = 2 ]
