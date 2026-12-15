@@ -549,8 +549,16 @@ case "$cmd" in
     port=${CHECK_PORT:-${endpoint##* }}
     failed=0
     for q in "dns.home.arpa A" "wb.home.arpa A" "ya.ru A" "example.com A" "doubleclick.net A"; do
-      if answer=$(dig +time=3 +tries=1 +short -p "$port" "@$host" "${q% *}" "${q##* }"); then
-        printf '%-24s -> %s\n' "$q" "$(printf '%s' "$answer" | tr '\n' ' ')"
+      if answer=$(dig -r +time=3 +tries=1 +noall +comments +answer -p "$port" "@$host" "${q% *}" "${q##* }"); then
+        status=$(printf '%s\n' "$answer" | sed -n 's/^;; ->>HEADER<<- .*status: \([A-Z0-9]*\),.*/\1/p')
+        case "$status" in
+          NOERROR|NXDOMAIN)
+            records=$(printf '%s\n' "$answer" | awk '$3 == "IN" && ($4 == "A" || $4 == "CNAME") { printf " %s", $5 }')
+            printf '%-24s -> %s%s\n' "$q" "$status" "$records" ;;
+          *)
+            printf '%-24s -> %s\n' "$q" "${status:-нет статуса DNS}" >&2
+            failed=1 ;;
+        esac
       else
         printf '%-24s -> ошибка dig (%s) %s\n' "$q" "$?" "$answer" >&2
         failed=1

@@ -54,8 +54,19 @@ while :; do "$REAL_SLEEP" 0.1; done
 SH
 cat > "$WORK/bin/dig" <<'SH'
 #!/bin/sh
-if [ "${3:-}" = +short ]; then
-  [ "$7" != "${FAIL_DIG_NAME:-}" ] || exit 9
+if [ "${2:-}" = +time=3 ]; then
+  name=${10}
+  [ "$name" != "${FAIL_DIG_NAME:-}" ] || exit 9
+  status=NOERROR
+  case "$name" in
+    wb.home.arpa) status=${TEST_RCODE:-NOERROR} ;;
+    doubleclick.net) status=NXDOMAIN ;;
+  esac
+  [ "$status" != missing ] || exit 0
+  printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 100\n' "$status"
+  if [ "$status" = NOERROR ]; then
+    printf ';; ANSWER SECTION:\n%s. 60 IN A 192.0.2.1\n' "$name"
+  fi
   exit 0
 fi
 [ "$7" = "$CHECK_PORT" ] || [ "${TRIAL_SCENARIO:-}" != fail ] || exit 1
@@ -144,7 +155,15 @@ for damage in missing conflict short-count extra-line duplicate-path; do
 done
 
 # Контрольные запросы продолжаются после ошибки dig.
-ctl test >/dev/null
+for status in SERVFAIL REFUSED missing; do
+  if TEST_RCODE=$status ctl test > "$WORK/check-queries" 2>&1; then
+    fail "ctl test скрыл ошибку DNS: $status"
+  fi
+  grep -Fq 'doubleclick.net A' "$WORK/check-queries" || fail "ctl test остановился после $status"
+done
+ctl test > "$WORK/check-queries"
+grep -Fq '192.0.2.1' "$WORK/check-queries"
+grep -Fq 'NXDOMAIN' "$WORK/check-queries"
 if FAIL_DIG_NAME=wb.home.arpa ctl test > "$WORK/check-queries" 2>&1; then
   fail "ctl test скрыл ошибку dig"
 fi
