@@ -235,6 +235,34 @@ class PrepareCacheTests(unittest.TestCase):
             MOD.prepare_cache(root, root / "config.yaml", str(binary))
             self.assertFalse(dump.exists())
 
+    def test_preservation_with_shipped_profiles(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            conf = root / "update-lists.conf"
+            for name in ("update-lists.conf", "update-lists.security-only.conf"):
+                with self.subTest(name=name):
+                    base = (ROOT / "mosdns" / name).read_bytes()
+                    conf.write_bytes(base + b"\nFLUSH_CACHE_ON_LIST_UPDATE=no\n")
+                    self.assertTrue(MOD.should_preserve_auto_lists(root))
+                    conf.write_bytes(conf.read_bytes() + b"# bad encoding \xff\n")
+                    self.assertFalse(MOD.should_preserve_auto_lists(root))
+
+    def test_ambiguous_profile_keeps_default_invalidation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            conf = root / "update-lists.conf"
+            setting = "FLUSH_CACHE_ON_LIST_UPDATE=no"
+            for profile in (
+                f"NOTE='first line\n{setting}\nlast line'\n",
+                f"if false; then\n{setting}\nfi\n",
+                f"{setting}\nunset FLUSH_CACHE_ON_LIST_UPDATE\n",
+                f"# note\u2028{setting}\n",
+                f"\u00a0{setting}\n",
+            ):
+                with self.subTest(profile=profile):
+                    conf.write_bytes(profile.encode("utf-8"))
+                    self.assertFalse(MOD.should_preserve_auto_lists(root))
+
     def test_only_explicit_shell_assignment_preserves_auto_lists(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

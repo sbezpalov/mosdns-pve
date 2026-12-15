@@ -15,6 +15,11 @@ from pathlib import Path
 CACHE_DUMP = Path("state/public-cache.dump")
 FILE_MATCHERS = {"qname", "cname", "resp_ip", "client_ip", "ptr_ip"}
 AUTO_ROUTE_LISTS = {"lists/ru-domains.txt", "lists/geoip-ru.txt"}
+# Only standalone literal assignments can be interpreted without running sh.
+PROFILE_ASSIGNMENT = re.compile(
+    r"(?:export[ \t]+)?([A-Za-z_][A-Za-z_0-9]*)="
+    r"""('[^']*'|"[^"$`\\]*"|[^\s"'$`\\;|&()<>]*)(?:[ \t]+#.*)?"""
+)
 
 
 def should_preserve_auto_lists(config_dir: Path) -> bool:
@@ -22,26 +27,20 @@ def should_preserve_auto_lists(config_dir: Path) -> bool:
     conf = config_dir / "update-lists.conf"
     try:
         with open_regular(conf) as stream:
-            text = stream.read().decode("utf-8", errors="replace")
+            text = stream.read().decode("utf-8")
     except (OSError, ValueError):
         return False
     preserve = False
-    for raw in text.splitlines():
-        line = raw.strip()
+    for raw in text.split("\n"):
+        line = raw.removesuffix("\r").strip(" \t")
         if not line or line.startswith("#"):
             continue
-        if line.startswith("export ") or line.startswith("export\t"):
-            line = line[6:].lstrip()
-        if "=" not in line:
-            continue
-        key, raw_val = line.split("=", 1)
-        if key.strip() != "FLUSH_CACHE_ON_LIST_UPDATE":
-            continue
-        # In a shell assignment, an adjacent '#' belongs to the value.
-        # Only a literal opt-out may relax the default invalidation policy.
-        preserve = key == key.strip() and re.fullmatch(
-            r"""(?:no|'no'|"no")(?:[ \t]+#.*)?""", raw_val, re.IGNORECASE
-        ) is not None
+        assignment = PROFILE_ASSIGNMENT.fullmatch(line)
+        if assignment is None:
+            return False
+        key, value = assignment.groups()
+        if key == "FLUSH_CACHE_ON_LIST_UPDATE":
+            preserve = value.lower() in ("no", "'no'", '"no"')
     return preserve
 
 
