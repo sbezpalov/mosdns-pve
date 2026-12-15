@@ -116,7 +116,7 @@ printf 'fixture PTR\n' > "$ptr"
 cp "$ptr" "$WORK/expected-ptr"
 
 # Повреждение второй записи не должно менять первый файл.
-for damage in missing conflict short-count extra-line; do
+for damage in missing conflict short-count extra-line duplicate-path; do
   mkdir "$pending"
   : > "$pending/.switch"
   printf '2\n' > "$pending/count"
@@ -130,6 +130,10 @@ for damage in missing conflict short-count extra-line; do
     conflict) : > "$pending/absent-2" ;;
     short-count) printf '1\n' > "$pending/count" ;;
     extra-line) printf '2\n1\n' > "$pending/count" ;;
+    duplicate-path)
+      cp "$pending/path-1" "$pending/path-2"
+      rm "$pending/orig-2"
+      : > "$pending/absent-2" ;;
   esac
   if ctl recover >"$WORK/damaged.log" 2>&1; then fail "принят повреждённый снимок: $damage"; fi
   [ -d "$pending" ] || fail "потерян повреждённый снимок: $damage"

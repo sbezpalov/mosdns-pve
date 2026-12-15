@@ -134,6 +134,12 @@ restore_pending_kit() (
     target=$(cat "$kit_pending/path-$idx" && printf '.') || exit 1
     target=${target%.}
     [ -n "$target" ] || exit 1
+    for seen do
+      [ "$seen" != "$target" ] || {
+        log "ОШИБКА: повтор пути в записи $idx снимка"
+        exit 1
+      }
+    done
     original=$kit_pending/orig-$idx
     absent=$kit_pending/absent-$idx
     if [ -L "$original" ] || [ -f "$original" ]; then
