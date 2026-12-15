@@ -193,6 +193,17 @@ if ln -s "$policy_target" "$template" 2>/dev/null && [ -L "$template" ]; then
   cmp -s "$policy_target" "$WORK/policy-before.yaml" || fail "обновление изменило файл по ссылке"
 fi
 
+# Каталог на месте установленного скрипта нельзя заменить файлом.
+setup_vm
+mv "$MOSDNS_SBIN_DIR/mosdns-ctl" "$WORK/before-bad-target"
+mkdir "$MOSDNS_SBIN_DIR/mosdns-ctl"
+if upgrade --from "$ROOT" --dry-run > "$WORK/bad-target.log" 2>&1; then
+  fail "dry-run принял каталог вместо mosdns-ctl"
+fi
+grep -Fq "ожидался обычный файл назначения: $MOSDNS_SBIN_DIR/mosdns-ctl" "$WORK/bad-target.log"
+[ -d "$MOSDNS_SBIN_DIR/mosdns-ctl" ] || fail "повреждён каталог назначения"
+[ "$(cat "$RESTART_COUNT")" = 0 ] || fail "ошибка назначения вызвала перезапуск"
+
 # 1. --dry-run ничего не меняет и не перезапускает службу
 setup_vm
 dry_out=$(upgrade --from "$ROOT" --dry-run)

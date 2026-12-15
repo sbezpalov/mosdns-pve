@@ -403,6 +403,8 @@ add_plan() { # POLICY MODE SRC DEST SCOPE(etc|service|sys)
   action=
   if [ ! -e "$dest_file" ] && [ ! -L "$dest_file" ]; then
     action=ADD
+  elif [ -e "$dest_file" ] && [ ! -f "$dest_file" ]; then
+    die "ожидался обычный файл назначения: $dest_file"
   elif [ "$policy" = always ]; then
     if cmp -s "$src_file" "$dest_file"; then
       skip_count=$((skip_count + 1))
