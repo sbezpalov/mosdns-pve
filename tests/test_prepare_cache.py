@@ -86,6 +86,22 @@ class PrepareCacheTests(unittest.TestCase):
             self.assertFalse(dump.is_symlink())
             self.assertEqual(target.read_bytes(), b"untouched")
 
+    def test_stamp_directory_does_not_stop_dns_or_reuse_old_dump(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stamp = root / "state/cache-routes.sha256"
+            stamp.mkdir(parents=True)
+            sentinel = stamp / "unrelated"
+            sentinel.write_bytes(b"untouched")
+            dump = root / MOD.CACHE_DUMP
+            for digest in (b"routes", ValueError("invalid config"), b"routes"):
+                with self.subTest(digest=digest):
+                    dump.write_bytes(b"unverified cache")
+                    with patch.object(MOD, "route_digest", side_effect=[digest]):
+                        MOD.prepare_cache(root)
+                    self.assertFalse(dump.exists())
+                    self.assertEqual(sentinel.read_bytes(), b"untouched")
+
     def test_non_regular_dump_stops_startup_without_removing_directory(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

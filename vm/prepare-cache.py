@@ -290,6 +290,10 @@ def prepare_cache(config_dir, config_file=None, binary="/usr/local/bin/mosdns", 
         cache.unlink(missing_ok=True)
         print("Сброшен сохранённый DNS-кэш для изменившейся маршрутизации.", file=sys.stderr)
 
+    # A directory can never match the stamp on the next start. Keep its contents.
+    if not stamp.is_symlink() and stamp.is_dir():
+        print("Вместо cache-routes.sha256 найден каталог. Запуск с пустым кешем.", file=sys.stderr)
+        return
     if current is None:
         stamp.unlink(missing_ok=True)
         return
