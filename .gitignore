@@ -28,3 +28,6 @@ mcp/certs/
 mosdns/threat-feed.token
 dns-proxy.conf
 *.token
+
+# Local release builds
+/dist/

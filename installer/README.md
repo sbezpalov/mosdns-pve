@@ -1,4 +1,4 @@
-# Установщик mosdns-pve для Windows
+# Easy Home DNS — установщик для Windows
 
 `Install-MosdnsPve.ps1` запускается на Windows (Windows PowerShell 5.1 или PowerShell 7) и по SSH разворачивает mosdns на узле Proxmox VE. Сборку шаблона и cloud-init он не повторяет: вызывает скрипты комплекта.
 

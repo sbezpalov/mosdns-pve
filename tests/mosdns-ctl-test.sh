@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+for flag in --version version about; do
+  info=$(sh "$ROOT/vm/mosdns-ctl.sh" "$flag")
+  grep -Fx "Easy Home DNS $(cat "$ROOT/VERSION")" <<<"$info"
+  grep -Fx 'Created by Sergey Bezpalov' <<<"$info"
+done
 WORK=$(mktemp -d)
 listener_pid=
 stop_listener() {

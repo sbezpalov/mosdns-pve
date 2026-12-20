@@ -10,7 +10,7 @@ import (
 	"github.com/sbezpalov/mosdns-pve/mcp/internal/store"
 )
 
-var Version = "0.2.0"
+var Version = "1.0.0"
 
 // NewServer регистрирует инструменты. Проверка JSON Schema выполняется SDK до обработчика.
 func NewServer(service *Service) *mcp.Server {

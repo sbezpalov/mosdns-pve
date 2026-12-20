@@ -1,4 +1,4 @@
-# MCP-сервер mosdns
+# MCP-сервер Easy Home DNS
 
 Сервер даёт OpenClaw инструменты для домашнего DNS на гостевой Alpine (VM или LXC) узла Proxmox VE 9.2.32. Он читает и правит файлы каталога mosdns (`/etc/mosdns`), записывает изменения атомарно и проверяет через `mosdns-ctl check` с автоматическим откатом из копии при ошибке, а при `reload=true` (или `mosdns_reload`) перезагружает службу так же, как это уже делает комплект: `mosdns-ctl reload` (сборка PTR и перезапуск OpenRC). Метрики берутся с loopback API.
 

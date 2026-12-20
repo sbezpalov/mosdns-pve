@@ -3,6 +3,16 @@
 # Использование: mosdns-ctl {status|check|reload|recover|gen-ptr|aaaa block|pass|lan on|off|querylog on|off|flush|test}
 set -eu
 
+# Keep version and attribution available even before guest setup.
+if [ "$#" -eq 1 ]; then
+  case "$1" in
+    --version|version|about)
+      printf '%s\n' 'Easy Home DNS 1.0.0' 'Created by Sergey Bezpalov' 'Apache-2.0 | https://blog.bezpalov.com/'
+      exit 0
+      ;;
+  esac
+fi
+
 openrc_runtime=${OPENRC_RUNTIME:-/run/mosdns}
 if [ "${1:-}" = openrc-run ]; then
   MOSDNS_LIB=$openrc_runtime/common.sh
@@ -18,6 +28,7 @@ MOSDNS_LIB_DIR=${MOSDNS_LIB_DIR:-/usr/local/lib/mosdns}
 usage() {
   cat >&2 <<USAGE
 Использование: mosdns-ctl <команда>
+  --version, about     версия Easy Home DNS, автор и лицензия
   status           версия, состояние сервиса, возраст списков, число записей
   explain <имя>    офлайн-разбор маршрута и блокировок домена/IP без querylog
   check            пробный запуск текущей конфигурации на 127.0.0.1:$TRIAL_PORT

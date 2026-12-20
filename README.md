@@ -1,4 +1,16 @@
-# mosdns-pve — DNS-маршрутизатор mosdns в мини-VM на Proxmox VE
+# Easy Home DNS
+
+Локальный DNS для умного дома на Proxmox VE. Один адрес для Home Assistant, локальные имена устройств и фильтрация запросов на базе mosdns.
+
+**Автор** — [Sergey Bezpalov](https://blog.bezpalov.com/) и участники Easy Home DNS. [Обсудить внедрение](https://t.me/m/CKOqP9m5OWMy).
+
+Команды `mosdns-ctl --version` и `mosdns-ctl about` на гостевой системе выводят версию комплекта, автора и лицензию. Версию самого резолвера показывает `mosdns version`.
+
+## Переход на 1.0.0
+
+Easy Home DNS — новое имя комплекта `mosdns-pve`. Имена репозитория, архивов, служб, команд и каталогов сохранены. Версия комплекта независима от версии mosdns. Перед установкой проверьте [опубликованные релизы](https://github.com/sbezpalov/mosdns-pve/releases).
+
+В ветке 1.x совместимость распространяется на документированные параметры установщика, ключи `params.env`, команды `mosdns-ctl` и формат пользовательских DNS-записей. Внутренние файлы `generated/` не предназначены для ручного изменения. Перед обновлением с 0.2.0 сохраните конфигурацию, проверьте план и обновите один тестовый узел. Проверьте прямые и обратные запросы и восстановление перед переходом на второй узел.
 
 [![Checks](https://github.com/sbezpalov/mosdns-pve/actions/workflows/checks.yml/badge.svg)](https://github.com/sbezpalov/mosdns-pve/actions/workflows/checks.yml)
 [![Release](https://github.com/sbezpalov/mosdns-pve/actions/workflows/release.yml/badge.svg)](https://github.com/sbezpalov/mosdns-pve/releases)
@@ -985,6 +997,6 @@ VirtIO-диска до 2 ГиБ, запуск mosdns и Guest Agent через O
 
 ## Лицензия
 
-Проект распространяется под лицензией [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE) и [сведения об авторстве](NOTICE). При распространении передайте копию лицензии, отметьте изменения в изменённых файлах и сохраните применимые уведомления в соответствии с разделом 4.
 
 Сам [mosdns](https://github.com/IrineSistiana/mosdns) является отдельным проектом под лицензией GNU GPL v3.0, не входит в состав этого репозитория и загружается напрямую из релизов апстрима при развёртывании или сборке образа.

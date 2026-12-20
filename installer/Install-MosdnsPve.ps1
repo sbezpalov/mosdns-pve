@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Установщик mosdns-pve с Windows на узел Proxmox VE.
+  Установщик Easy Home DNS с Windows на узел Proxmox VE.
 .DESCRIPTION
   Копирует комплект на узел и запускает уже существующие скрипты.
   Режим Vm: build-template.sh и deploy-clone.sh.

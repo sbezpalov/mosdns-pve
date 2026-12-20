@@ -45,6 +45,9 @@ jobs:
             exit 1
           fi
           ver=${tag#v}
+          test "${ver%%-*}" = "$(cat VERSION)"
+          grep -Fx 'Created by Sergey Bezpalov' NOTICE
+          grep -Fx "var Version = \"$(cat VERSION)\"" mcp/internal/tools/server.go
           mkdir -p dist
           stage=$(mktemp -d)
           smoke=$(mktemp -d)
@@ -52,7 +55,7 @@ jobs:
 
           pkg="$stage/mosdns-pve-$ver"
           mkdir -p "$pkg"
-          cp -a LICENSE README.md SECURITY.md CHANGELOG.md .dockerignore \
+          cp -a LICENSE NOTICE VERSION README.md SECURITY.md CHANGELOG.md .dockerignore \
             build-template.sh deploy-clone.sh deploy-lxc.sh remote-upgrade.sh update-lists.sh \
             config.yaml params.env.example \
             lib cloud-init mosdns vm installer zabbix docker "$pkg/"
@@ -107,7 +110,7 @@ jobs:
                 -ldflags="-s -w -X github.com/sbezpalov/mosdns-pve/mcp/internal/tools.Version=${ver}" \
                 -o "$pkg/mosdns-mcp" ./cmd/mosdns-mcp
             )
-            cp LICENSE mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"
+            cp LICENSE NOTICE VERSION mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"
             cp mcp/openrc/mosdns-mcp "$pkg/openrc/mosdns-mcp"
             cp mcp/scripts/gen-self-signed-cert.sh "$pkg/scripts/gen-self-signed-cert.sh"
             chmod 0755 "$pkg/mosdns-mcp" "$pkg/openrc/mosdns-mcp" "$pkg/scripts/gen-self-signed-cert.sh"
@@ -116,6 +119,15 @@ jobs:
               -I 'gzip -n' -cf "dist/mosdns-mcp_${ver}_linux_${arch}.tar.gz" \
               -C "$stage" "mosdns-mcp_${ver}_linux_${arch}"
             rm -rf -- "$stage"
+          done
+
+      - name: Verify release attribution
+        run: |
+          set -euo pipefail
+          for archive in dist/*.tar.gz; do
+            for file in LICENSE NOTICE VERSION; do
+              tar -xOzf "$archive" --wildcards "*/$file" | cmp - "$file"
+            done
           done
 
       - name: Generate and verify SHA256SUMS
@@ -143,6 +155,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             dist/*.tar.gz dist/SHA256SUMS \
             --verify-tag \
-            --title "$GITHUB_REF_NAME" \
+            --title "Easy Home DNS $GITHUB_REF_NAME" \
             --generate-notes \
             "${release_args[@]}"

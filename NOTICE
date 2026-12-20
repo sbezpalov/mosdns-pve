@@ -1,0 +1,12 @@
+Easy Home DNS
+Copyright 2026 Sergey Bezpalov and Easy Home DNS contributors
+
+Created by Sergey Bezpalov
+https://blog.bezpalov.com/
+
+This product is licensed under the Apache License, Version 2.0.
+See the accompanying LICENSE file for the full license text.
+
+Easy Home DNS is a deployment and management kit for mosdns.
+The upstream mosdns engine and external data sources retain their own
+licenses and attribution. https://github.com/IrineSistiana/mosdns
