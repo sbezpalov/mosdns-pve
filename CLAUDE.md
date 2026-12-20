@@ -1,4 +1,4 @@
-# CLAUDE.md — mosdns-pve
+# CLAUDE.md — Easy Home DNS (mosdns-pve)
 
 Правила проекта лежат в `AGENTS.md`; импорт ниже подключает их в каждую сессию Claude Code.
 

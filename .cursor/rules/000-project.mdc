@@ -1,9 +1,9 @@
 ---
-description: Базовый контекст проекта mosdns-pve — ссылка на AGENTS.md
+description: Базовый контекст проекта Easy Home DNS (mosdns-pve) — ссылка на AGENTS.md
 alwaysApply: true
 ---
 
-# mosdns-pve
+# Easy Home DNS (mosdns-pve)
 
 Источник истины — `../../AGENTS.md` (прочитайте полностью). Этот файл и соседние `*.mdc`
 содержат только правила, специфичные для Cursor, и тематические подробности.

@@ -1,5 +1,5 @@
 name: Сообщить об ошибке
-description: Описать проблему в работе mosdns-pve, установщика, MCP или Zabbix
+description: Описать проблему в работе Easy Home DNS, установщика, MCP или Zabbix
 title: '[bug]: '
 labels:
   - bug
@@ -28,8 +28,8 @@ body:
     id: env
     attributes:
       label: Окружение и версии
-      description: Версия mosdns-pve (тег или коммит), Proxmox VE, Alpine, Windows PowerShell
-      placeholder: 'например: main, PVE 9.2.32, Alpine 3.25.0, mosdns v5.3.4'
+      description: Версия Easy Home DNS (mosdns-ctl --version, тег или коммит), Proxmox VE, Alpine, Windows PowerShell
+      placeholder: 'например: Easy Home DNS 1.0.0, PVE 9.2.32, Alpine 3.25.0, mosdns v5.3.4'
     validations:
       required: true
   - type: textarea
