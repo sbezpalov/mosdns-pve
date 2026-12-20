@@ -630,7 +630,7 @@ sed 's/^DOCKER_PUBLISH_IP=.*/DOCKER_PUBLISH_IP=/' "$WORK/params.env" > "$WORK/br
   "${DOCKER_BIN[@]}" compose --project-directory "$ROOT/docker" \
     -f "$ROOT/docker/docker-compose.bridge.yml" --env-file "$WORK/bridge-direct.env" config
 ) > "$WORK/bridge-direct.yml"
-python3 - "$WORK/bridge.yml" "$WORK/$relative_data" \
+python3 - "$WORK/bridge.yml" "$relative_data" \
   "$WORK/bridge-default.yml" "$WORK/bridge-direct.yml" <<'PY'
 import sys
 from pathlib import Path
@@ -660,7 +660,9 @@ for path in sys.argv[3:]:
 assert "lan" not in (doc.get("networks") or {})
 # Compose escapes literal dollar signs in its serialized YAML.
 volumes = {item["target"]: Path(item["source"].replace("$$", "$")) for item in svc["volumes"]}
-root = Path(sys.argv[2]).resolve()
+# Git Bash may leave a /tmp path containing a literal ${...} unconverted.
+# The generated YAML is in the directory from which config was invoked.
+root = (Path(sys.argv[1]).resolve().parent / sys.argv[2]).resolve()
 assert volumes == {
     "/etc/mosdns": root / "config",
     "/etc/mosdns/lists": root / "lists",
