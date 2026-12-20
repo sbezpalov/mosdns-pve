@@ -26,7 +26,10 @@
 
 ## Индекс артефактов
 
+Записи отражают состояние проекта на дату создания. Актуальные версии и результаты проверок приведены в [AGENTS.md](../AGENTS.md).
+
 | Артефакт | О чём |
 |---|---|
 | [`artifacts/2026-12-05-starter-kit-tidy.md`](artifacts/2026-12-05-starter-kit-tidy.md) | что взято из ai-tooling-starter-kit при наведении порядка, что нет и почему |
+| [`artifacts/2026-12-07-dialog-action-log.md`](artifacts/2026-12-07-dialog-action-log.md) | журнал диалога, команд и результатов за 7 декабря 2026 года |
 | [`artifacts/2026-12-07-production-readiness.md`](artifacts/2026-12-07-production-readiness.md) | подтверждённые исправления, локальные проверки и открытые риски готовности |

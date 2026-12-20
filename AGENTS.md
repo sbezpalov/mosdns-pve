@@ -1,4 +1,4 @@
-# AGENTS.md — mosdns-pve
+# AGENTS.md — Easy Home DNS (mosdns-pve)
 
 > Общие инструкции для ИИ-агентов и людей. Codex, Cursor, Kimi Code, Devin/Windsurf, OpenCode,
 > DeepSeek Harness, Copilot CLI и другие совместимые с AGENTS.md инструменты читают этот файл сами.
@@ -21,11 +21,11 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 - Bash — скрипты на хосте PVE (`build-template.sh`, `deploy-clone.sh`, `deploy-lxc.sh`, `remote-upgrade.sh`, `lib/`, `installer/remote/`) и на VM (`vm/`, `update-lists.sh`).
   Часть скриптов на VM и на узле PVE запускается под BusyBox `sh` / POSIX `sh` (Alpine, OpenRC): CI проверяет их и `shellcheck`, и `sh -n`.
 - PowerShell 5.1 / 7 — установщик для Windows (`installer/Install-MosdnsPve.ps1`, обязательна кодировка UTF-8 с BOM).
-- Python 3 — только стандартная библиотека для `vm/mosdns_kit.py`, `vm/explain-domain.py`, `vm/prepare-cache.py`, `vm/threat-feeds.py`, `vm/flatten-dlc.py` и базовых тестов; для проверки шаблонов и YAML (`tests/zabbix-template-test.py`, `tests/docker-test.sh`) дополнительно нужны `PyYAML` и `yamllint`.
+- Python 3 — только стандартная библиотека для `vm/start-mosdns.py`, `vm/mosdns_kit.py`, `vm/explain-domain.py`, `vm/prepare-cache.py`, `vm/threat-feeds.py`, `vm/flatten-dlc.py` и базовых тестов; для проверки шаблонов и YAML (`tests/zabbix-template-test.py`, `tests/docker-test.sh`) дополнительно нужны `PyYAML` и `yamllint`.
 - Go 1.25 — отдельный модуль `mcp/` (MCP-сервер, официальный `github.com/modelcontextprotocol/go-sdk`). В скрипты комплекта не входит.
 - YAML — конфигурация mosdns v5 (`config.yaml`, `mosdns/conf.d/`), шаблон cloud-init, шаблон Zabbix 7.0, compose Docker.
 - Alpine Linux (cloud-образ nocloud), cloud-init, OpenRC, Proxmox VE 8.x/9.x (`qm`, `pct`, `pvesm`).
-- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `mosdns/mosdns-release.sha256` и `tests/test-dns-release.sh`).
+- mosdns v5.3.4 в CI (версия и SHA-256 закреплены в `mosdns/mosdns-release.sha256`, который читает `tests/test-dns-release.sh`).
 - GitHub Actions (`ubuntu-24.04`), pre-commit (необязательно, повторяет проверки CI).
 
 ## 3. Структура
@@ -55,7 +55,8 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
 
 ## 4. Статус / текущий приоритет
 
-- Версия **0.2.0 (2026-12-10)**, см. `CHANGELOG.md`. В `main` влиты все 3 волны эволюции (HA-пара DNS, `explain`, Split-Horizon, zero-touch MCP/Zabbix, `mosdns_kit.py`, `PVE_FIREWALL`, `aarch64`, CLI `deploy-lxc.sh`/`remote-upgrade.sh`, Docker Zabbix sidecar) и исправления пост-аудита.
+- Easy Home DNS **1.0.0 (2026-12-20)**, см. [описание выпуска](docs/releases/v1.0.0.md). Добавлены профиль `security-only` для VM/LXC, резервный SOCKS5 для внешних DoH/DoT и команды `mosdns-ctl --version` и `about`.
+- В 0.2.0 вошли все 3 волны эволюции (HA-пара DNS, `explain`, Split-Horizon, zero-touch MCP/Zabbix, `mosdns_kit.py`, `PVE_FIREWALL`, `aarch64`, CLI `deploy-lxc.sh`/`remote-upgrade.sh`, Docker Zabbix sidecar) и исправления пост-аудита.
 - CI (`checks.yml`): `shellcheck`, `sh -n` + `busybox sh -n`, `yamllint`, офлайн-тесты, DNS-тест на `mosdns v5.3.4`, тесты `mcp/` и `Install-MosdnsPve.ps1` (PowerShell 5.1 и 7). Число тестов здесь не фиксируется: смотрите вывод запуска.
 - Проверено в QEMU на Alpine 3.25.0: загрузка, cloud-init, SSH, mosdns, Guest Agent, ежедневное обновление списков (`README.md`).
 - Развёртывание на настоящем Proxmox VE подтверждено (2026-12-05, база `0.1.0`) на двух узлах (PVE 9.2.32 и PVE 9.2.24;
@@ -63,8 +64,8 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   шаблон 9053 и клоны 153; проверки установщика и запросы по сети (локальная зона, PTR, блокировка, DoH, API `9099`
   только на `127.0.0.1`) прошли на обоих стендах.
 - Пока проверено только офлайн / через `--dry-run` и подставные команды (на живом стенде не гонялось): режим LXC установщика и `deploy-lxc.sh`, rolling-обновление `remote-upgrade.sh` по реальному SSH, профиль `PVE_FIREWALL`, образы `aarch64` и Docker `macvlan` / Zabbix sidecar в LAN.
-- Следующий шаг на вашем стенде: обновить существующие VM до `0.2.0` (`-Mode Upgrade` с `-TargetHost` массивом или `remote-upgrade.sh`), при необходимости — вписать адреса устройств в `mosdns/hosts-home.txt` / `hosts-override.txt` и проверить LXC / `PVE_FIREWALL` на узле.
-- MCP-сервер есть в `mcp/` (версия `0.2.0`), покрыт локальными тестами Go и проверен на живых гостях Alpine (2026-12-05, база `0.1.0`): служба `mosdns-mcp`
+- Версия 1.0.0 на реальном PVE не проверялась. При переходе с 0.2.0 сохраните конфигурацию и проверьте план обновления. Перед переходом на второй узел проверьте DNS и восстановление на тестовом узле.
+- MCP-сервер есть в `mcp/` (версия `1.0.0`), покрыт локальными тестами Go и проверен на живых гостях Alpine (2026-12-05, база `0.1.0`): служба `mosdns-mcp`
   (TLS + bearer-токен + ACL по ADR 0001) и подключение OpenClaw (`openclaw mcp doctor`: ok). На узле Proxmox VE как таковом
   он не запускался — ему там и не нужно. Офлайн проверены установка бинарника через `vm/install-mcp.sh`
   и установка вспомогательных файлов через `--with-mcp`. Этот флаг оставляет версию бинарника прежней.
@@ -73,7 +74,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   и активные проверки работают. Имя узла в Zabbix должно совпадать с коротким hostname агента (не FQDN), иначе активные
   проверки не находят узел.
 - 2026-12-14 в Zabbix 8.0.0 обновили шаблон с `7.0-4` до `7.0-7`. Обе VM унаследовали
-  `{$MOSDNS.SOCKS5.MONITOR}=2`. На каждой зафиксированы три успешных минутных опроса подряд,
+  `{$MOSDNS.SOCKS5.MONITOR}=2`. В репозитории шаблон `7.0-9`. Проверка на стенде относится к `7.0-7`. На каждой VM зафиксированы три успешных минутных опроса подряд,
   оба триггера SOCKS5 включены и в состоянии `OK`. Отказ проверили только на временной конфигурации
   сборщика. [Результаты и границы проверки](zabbix/README.md#socks5-verification).
 - Docker Compose есть в `docker/` (`mosdns` v5.3.4, `macvlan`, `bridge` и Zabbix sidecar `docker-compose.zabbix.yml` + `Dockerfile.zabbix`). Это не замена VM. Прогон macvlan и sidecar на домашнем LAN ещё не делался.
@@ -142,7 +143,7 @@ VM отвечает на локальную зону `home.arpa` и PTR, реж�
   - Без gcc (`CGO_ENABLED=0`) `go test -race` недоступен — локально запускайте `go test -count=1 ./...`.
 - Создание VM и всё остальное, что трогает хост PVE, проверяйте только через `--dry-run` и тесты с подставными командами.
 - Меняете логику — меняйте и тест; поведение, видимое пользователю, отражайте в `README.md` и `CHANGELOG.md` (раздел `Unreleased`).
-- Закреплённые значения (версия mosdns, SHA-256 в `tests/test-dns-release.sh`, SHA коммитов действий GitHub) обновляйте осознанно и вместе с проверкой суммы.
+- Закреплённые значения (версия mosdns, SHA-256 в `mosdns/mosdns-release.sha256`, SHA коммитов действий GitHub) обновляйте осознанно и вместе с проверкой суммы.
 - Не переписывайте рабочий код и логику ради стиля: правки минимальные, одна логическая правка на коммит (Conventional Commits: `fix:`, `docs:`, `chore:`).
 - Работайте непосредственно в локальной ветке `main`. Не создавайте отдельные ветки и PR без явной просьбы владельца.
 - Перед каждым коммитом убедитесь, что текущая ветка — `main`. Запустите проверки для этой правки и проверьте `git diff --cached`.

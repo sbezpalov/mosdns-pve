@@ -69,7 +69,9 @@ flowchart LR
 11. TTL нового ответа обычного апстрима ограничивается диапазоном 60–86400 с.
 12. Если IP в новом или кешированном ответе входит в `lists/threat-ips.txt`, mosdns возвращает `NXDOMAIN`. Исключения задают оба списка — `allow-domains.txt` и `extra-allow.txt`.
 
-## Состав комплекта
+## Состав репозитория
+
+Для установки скачайте основной архив из [релиза v1.0.0](https://github.com/sbezpalov/mosdns-pve/releases/tag/v1.0.0). Тесты, исходники Go и настройки CI доступны в репозитории. Бинарники MCP поставляются отдельно. Если в архиве 1.0.0 отсутствует документ, откройте [дерево исходников этой версии](https://github.com/sbezpalov/mosdns-pve/tree/v1.0.0).
 
 ```
 build-template.sh        создать шаблон VM на хосте PVE
@@ -124,13 +126,13 @@ tests/local-test.sh      локальный прогон конфигураци�
 | [`zabbix/README.md`](zabbix/README.md) | Zabbix Agent 2: метрики хоста и API mosdns, установка на Alpine, шаблон, макросы, триггеры |
 | [`docker/README.md`](docker/README.md) | Необязательный Docker: образ Alpine, macvlan или bridge, тома, API только на loopback |
 
-## Планы
+## Состояние проекта
 
-Порядок работ — в [`docs/roadmap.md`](docs/roadmap.md):
+[История и границы проверок](docs/roadmap.md) охватывают несколько версий. Для 1.0.0 развёртывание на реальном PVE не проверялось.
 
 1. Мониторинг Zabbix Agent 2 (метрики хоста, сокет Docker, API mosdns) — реализован в [`zabbix/README.md`](zabbix/README.md), импорт шаблона 7.0 и активные проверки подтверждены в живом Zabbix 8.0.
 2. Вариант развёртывания Docker через compose-файл — реализован в [`docker/README.md`](docker/README.md). Основной путь по-прежнему VM.
-3. Развёртывание на PVE 9.2.32/9.2.24 установщиком [`installer/Install-MosdnsPve.ps1`](installer/Install-MosdnsPve.ps1) — подтверждено в режиме Vm; прогон режима Lxc на живом узле ещё не делался.
+3. Развёртывание на PVE 9.2.32/9.2.24 установщиком [`installer/Install-MosdnsPve.ps1`](installer/Install-MosdnsPve.ps1) — проверено в режиме Vm на версии 0.1.0. Режим Lxc на живом узле не проверялся.
 
 [MCP-сервер для OpenClaw](mcp/README.md) поддерживает синхронизацию пары DNS-узлов.
 Для переноса нужна хотя бы одна уникальная IPv4-сеть PTR. В отпечаток входит адрес сети без битов хоста.
@@ -191,11 +193,22 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
 Требуется: PVE 8.x или новее (нужны `qm`, `pvesm`, `import-from` и штатный Perl-модуль хранилищ PVE), root на хосте, выход хоста в интернет
 (образ Alpine с `dl-cdn.alpinelinux.org`), VM выходит в интернет через шлюз (GitHub, зеркала Alpine).
 
-1. **Скопируйте комплект на хост PVE** и распакуйте:
+1. **Скопируйте и проверьте комплект на хосте PVE.** Скачайте `mosdns-pve_1.0.0.tar.gz` и `SHA256SUMS` из [одного релиза](https://github.com/sbezpalov/mosdns-pve/releases/tag/v1.0.0). Откройте каталог загрузки в PowerShell или терминале macOS/Linux с OpenSSH. Замените `PVE_HOST` адресом узла.
 
    ```sh
-   scp mosdns-pve.tar.gz root@PVE_HOST:/root/
-   ssh root@PVE_HOST 'tar xzf mosdns-pve.tar.gz && cd mosdns-pve && cp params.env.example params.env'
+   scp mosdns-pve_1.0.0.tar.gz SHA256SUMS root@PVE_HOST:/root/
+   ssh root@PVE_HOST
+   ```
+
+   На узле PVE выполните следующие команды для новой установки. Если каталог уже существует, используйте процедуру обновления.
+
+   ```sh
+   cd /root &&
+     grep -E '^[0-9a-f]{64}  mosdns-pve_1\.0\.0\.tar\.gz$' SHA256SUMS | sha256sum --check --strict - &&
+     test ! -e mosdns-pve-1.0.0 &&
+     tar xzf mosdns-pve_1.0.0.tar.gz &&
+     cd mosdns-pve-1.0.0 &&
+     cp params.env.example params.env
    ```
 
 2. **Включите тип содержимого `snippets`** в хранилище для user-data (по умолчанию `local`):
@@ -265,7 +278,7 @@ Zabbix Agent 2 на госте читает Prometheus mosdns с `127.0.0.1:9099
 4. **Создайте шаблон:**
 
    ```sh
-   cd /root/mosdns-pve
+   cd /root/mosdns-pve-1.0.0
    ./build-template.sh --dry-run   # проверить параметры и показать команды qm без сети и записи сниппета
    ./build-template.sh
    ```
@@ -810,14 +823,14 @@ mosdns-install v5.3.4     # конкретная версия
 Указывайте имена или IP явно. Скрипт отклоняет файловые маски и пропускает
 повторы, сохраняя порядок первого появления узлов.
 
-Чтобы обновить скрипты, шаблоны и `config.yaml` на уже развёрнутой VM без пересоздания клона:
+Для обновления без пересоздания клона скопируйте основной архив в `/root/` гостевой VM. На VM задайте `KIT_SHA256` равным сумме этого архива из опубликованного `SHA256SUMS`. Проверьте план перед запуском второй команды.
 
 ```sh
 # 1. Предварительный план (ничего не меняет)
-mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256> --dry-run
+mosdns-upgrade --from /root/mosdns-pve_1.0.0.tar.gz --sha256 "${KIT_SHA256:?}" --dry-run
 
 # 2. Обновление (или из распакованного каталога комплекта: sh ./vm/upgrade-kit.sh --from .)
-mosdns-upgrade --from /root/mosdns-pve.tar.gz --sha256 <SHA256>
+mosdns-upgrade --from /root/mosdns-pve_1.0.0.tar.gz --sha256 "${KIT_SHA256:?}"
 ```
 
 Если установленный `mosdns-upgrade` отклоняет рабочий YAML на пробном запуске, после проверки SHA-256 используйте `sh ./vm/upgrade-kit.sh --from . --keep-config` из распакованного нового комплекта.
@@ -905,7 +918,7 @@ VM с 512 МБ памяти работает с запасом; диск 2 ГБ 
 GitHub Actions проверяет shell-скрипты, YAML-файлы, PowerShell-установщик, Go-модуль `mcp/`, запускает офлайн-тесты и прогоняет DNS на mosdns v5.3.4 с закреплённой SHA-256.
 Задание Linux также собирает Docker-образ и проверяет DNS, изоляцию API, остановку и повторный запуск контейнера.
 На Windows и macOS CI проверяет переносимые Python-тесты и MCP. На Windows CI дополнительно запускает установщик в Windows PowerShell 5.1 и PowerShell 7, на macOS включает детектор гонок Go.
-Те же проверки можно запускать локально.
+Полный список команд для ShellCheck, `sh -n`, `busybox sh -n` и yamllint приведён в [AGENTS.md](AGENTS.md). Сценарий `tests/openrc-mosdns-test.sh` проходит синтаксическую проверку и запускается внутри Alpine в составе `tests/docker-test.sh`.
 
 | Команда | Что проверяет |
 |---|---|
@@ -987,7 +1000,7 @@ VirtIO-диска до 2 ГиБ, запуск mosdns и Guest Agent через O
 Локальные запросы UDP/TCP, PTR и блокировка работают с реальными списками. DNS отвечает и при задержке зеркала,
 а после ошибки загрузки служба продолжает работать с прежними списками.
 
-Развёртывание на настоящем узле Proxmox VE 9.2.32 подтверждено (2026-12-05): установщик в режиме Vm собрал шаблон
+Развёртывание на настоящем узле Proxmox VE 9.2.32 подтверждено (2026-12-05, версия 0.1.0): установщик в режиме Vm собрал шаблон
 и клон, cloud-init завершился, проверки установщика и запросы из LAN (локальная зона, PTR, блокировка рекламы,
 внешние имена через DoH, API только на `127.0.0.1:9099`) прошли.
 
