@@ -148,7 +148,12 @@ jobs:
             echo "Релиз $GITHUB_REF_NAME уже существует" >&2
             exit 1
           fi
-          release_args=()
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [[ -s "$notes" ]]; then
+            release_args=(--notes-file "$notes")
+          else
+            release_args=(--generate-notes)
+          fi
           case "$GITHUB_REF_NAME" in
             *-*) release_args+=(--prerelease) ;;
           esac
@@ -156,5 +161,4 @@ jobs:
             dist/*.tar.gz dist/SHA256SUMS \
             --verify-tag \
             --title "Easy Home DNS $GITHUB_REF_NAME" \
-            --generate-notes \
             "${release_args[@]}"
