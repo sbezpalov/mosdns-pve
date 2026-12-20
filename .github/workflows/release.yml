@@ -48,6 +48,7 @@ jobs:
           test "${ver%%-*}" = "$(cat VERSION)"
           grep -Fx 'Created by Sergey Bezpalov' NOTICE
           grep -Fx "var Version = \"$(cat VERSION)\"" mcp/internal/tools/server.go
+          sh vm/mosdns-ctl.sh --version | grep -Fx "Easy Home DNS $(cat VERSION)"
           mkdir -p dist
           stage=$(mktemp -d)
           smoke=$(mktemp -d)
@@ -60,6 +61,11 @@ jobs:
             config.yaml params.env.example \
             lib cloud-init mosdns vm installer zabbix docker "$pkg/"
           mkdir -p "$pkg/mcp/scripts" "$pkg/mcp/openrc"
+          mkdir -p "$pkg/docs/adr" "$pkg/docs/releases"
+          cp docs/roadmap.md "$pkg/docs/"
+          cp docs/adr/[0-9]*.md "$pkg/docs/adr/"
+          cp docs/releases/*.md "$pkg/docs/releases/"
+          cp mcp/README.md "$pkg/mcp/"
           for f in mcp/scripts/gen-self-signed-cert.sh mcp/openrc/mosdns-mcp mcp/logrotate-mosdns-mcp mcp/mosdns-mcp.env.example; do
             cp -a "$f" "$pkg/$f"
           done
@@ -67,6 +73,7 @@ jobs:
           find "$pkg" ! -type d \( -iname 'dns-proxy.conf' -o -iname '*.key' -o -iname '*.token' -o -iname '*.pem' \) \
             ! -path "$pkg/vm/inco-enterprise-ca.pem" -delete
           find "$pkg" ! -type d \( -iname 'params.env' -o -iname '.env' -o -iname '.env.*' -o -iname '*.local' -o -iname '*.ppk' \) -delete
+          python3 .github/scripts/package_docs.py "$pkg" .
 
           source_epoch=$(git log -1 --format=%ct)
           kit_tgz="dist/mosdns-pve_${ver}.tar.gz"
@@ -111,6 +118,7 @@ jobs:
                 -o "$pkg/mosdns-mcp" ./cmd/mosdns-mcp
             )
             cp LICENSE NOTICE VERSION mcp/README.md mcp/mosdns-mcp.env.example mcp/logrotate-mosdns-mcp "$pkg/"
+            python3 .github/scripts/package_docs.py "$pkg" mcp
             cp mcp/openrc/mosdns-mcp "$pkg/openrc/mosdns-mcp"
             cp mcp/scripts/gen-self-signed-cert.sh "$pkg/scripts/gen-self-signed-cert.sh"
             chmod 0755 "$pkg/mosdns-mcp" "$pkg/openrc/mosdns-mcp" "$pkg/scripts/gen-self-signed-cert.sh"
